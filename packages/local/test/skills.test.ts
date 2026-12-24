@@ -1,0 +1,244 @@
+/** Skills on a run (`docs/skills.md`): pinned at the start, handed out by the answer of a step, read from the store. */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { KodelError, type RunHandle } from "@kodel-ai/pipeline-core";
+import { LocalPipelineHost, LocalSkills, projectHome, readSkillDir } from "../src";
+
+let dir: string;
+let state: string;
+const env = () => ({ ...process.env, KODEL_STATE_DIR: state });
+const skills = () =>
+  new LocalSkills({
+    root: dir,
+    env: env(),
+    builtin: [
+      {
+        name: "design",
+        roles: ["worker", "manager"],
+        files: [
+          {
+            path: "SKILL.md",
+            text: "---\nname: design\ndescription: Design a pipeline.\n---\nBuilt in.\n",
+          },
+        ],
+      },
+    ],
+  });
+const host = () =>
+  new LocalPipelineHost({ root: dir, heartbeatMs: 0, environment: env(), skills: skills() });
+
+const md = (name: string, body: string, extra = "") =>
+  `---\nname: ${name}\ndescription: About ${name}.\n${extra}---\n${body}\n`;
+
+async function homeSkill(
+  name: string,
+  body: string,
+  extra = "",
+  more: Record<string, string> = {},
+) {
+  const home = await projectHome(dir, env());
+  const folder = join(home.folder, "skills", name);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "SKILL.md"), md(name, body, extra));
+  for (const [path, text] of Object.entries(more)) await writeFile(join(folder, path), text);
+}
+
+const pipeline = (stepSkills: string, top = "") =>
+  [
+    "version: 1",
+    "name: dev",
+    ...(top === "" ? [] : [`skills: ${top}`]),
+    "nodes:",
+    "  - slug: write",
+    "    kind: agent",
+    "    prompt: x",
+    ...(stepSkills === "" ? [] : [`    skills: ${stepSkills}`]),
+    "",
+  ].join("\n");
+
+beforeEach(async () => {
+  dir = await realpath(await mkdtemp(join(tmpdir(), "kodel-skills-")));
+  state = await realpath(await mkdtemp(join(tmpdir(), "kodel-skills-state-")));
+  await mkdir(join(dir, ".kodel", "pipelines"), { recursive: true });
+  await writeFile(
+    join(dir, ".kodel", "config.yaml"),
+    "worktree:\n  mode: off\nhistory:\n  changes:\n    enabled: false\n",
+  );
+});
+afterEach(async () => {
+  for (const d of [dir, state]) await rm(d, { recursive: true, force: true });
+});
+
+const readOf = (run: RunHandle) => {
+  const read = run.readSkill?.bind(run);
+  if (read === undefined) throw new Error("the run reads no skills");
+  return read;
+};
+
+const agentStep = (answer: unknown) => {
+  const node = (answer as { node?: Record<string, unknown> }).node;
+  if (node === undefined) throw new Error(`no step: ${JSON.stringify(answer)}`);
+  return node as { skills?: Record<string, unknown>[]; skills_instruction?: string };
+};
+
+describe("skl1a skills on a run", () => {
+  test("skl1a_pin_refuses_missing_skill", async () => {
+    await writeFile(join(dir, ".kodel", "pipelines", "dev.yaml"), pipeline('["project.gone"]'));
+    const refused = await host()
+      .start({ pipeline: "dev", task: "t", restart: false })
+      .catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(KodelError);
+    expect((refused as KodelError).code).toBe("SKILL_UNAVAILABLE");
+    expect((refused as KodelError).message).toContain("project.gone");
+    const optional = pipeline("[{ use: project.gone, optional: true }]");
+    await writeFile(join(dir, ".kodel", "pipelines", "dev.yaml"), optional);
+    expect((await host().start({ pipeline: "dev", task: "t", restart: false })).status).toBe(
+      "started",
+    );
+  });
+
+  test("skl1a_an_invoked_skill_comes_with_its_text_an_issued_one_by_name", async () => {
+    await homeSkill("migrations", "Write up and down.");
+    await homeSkill("review", "Read every file.");
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "dev.yaml"),
+      pipeline("[{ use: project.migrations, invoke: true }]", '["project.*"]'),
+    );
+    const started = await host().start({ pipeline: "dev", task: "t", restart: false });
+    const step = agentStep(await started.run.nextStep({ serve: {} }));
+    expect(step.skills_instruction).toContain("pipeline_skill_read");
+    const byName = new Map(step.skills?.map((s) => [s.name, s]));
+    expect(byName.get("project.migrations")).toMatchObject({
+      agent_name: "migrations",
+      invoked: true,
+    });
+    expect(String(byName.get("project.migrations")?.text)).toContain("Write up and down.");
+    expect(byName.get("project.review")).toMatchObject({ invoked: false });
+    expect(byName.get("project.review")?.text).toBeUndefined();
+    // Kodel's own skills are for sessions and buttons: never given implicitly to a step.
+    expect(byName.has("kodel.design")).toBe(false);
+  });
+
+  test("skl1a_a_changed_skill_does_not_change_what_a_running_run_gives", async () => {
+    await homeSkill("migrations", "Version one.");
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "dev.yaml"),
+      pipeline("[{ use: project.migrations, invoke: true }]"),
+    );
+    const h = host();
+    const started = await h.start({ pipeline: "dev", task: "t", restart: false });
+    await homeSkill("migrations", "Version two.");
+    const step = agentStep(await started.run.nextStep({ serve: {} }));
+    expect(String(step.skills?.[0]?.text)).toContain("Version one.");
+    const read = await readOf(started.run)({ name: "migrations" });
+    expect(read?.text).toContain("Version one.");
+  });
+
+  test("skl1a_two_versions_in_two_runs_are_told_apart_by_the_journal", async () => {
+    await homeSkill("migrations", "Version one.");
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "dev.yaml"),
+      pipeline("[{ use: project.migrations, invoke: true }]"),
+    );
+    const first = await host().start({ pipeline: "dev", task: "one", restart: false });
+    await first.run.nextStep({ serve: {} });
+    await homeSkill("migrations", "Version two.");
+    const second = await host().start({ pipeline: "dev", task: "two", restart: false });
+    await second.run.nextStep({ serve: {} });
+    const hashOf = async (runId: string) => {
+      const runDir = join(dir, ".kodel", "runs", runId);
+      const journal = (await readFile(join(runDir, "journal.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      const started = journal.find((r) => r.event === "run_started") as {
+        skills: { hash: string }[];
+      };
+      const served = await readdir(join(runDir, "served"));
+      const record = JSON.parse(
+        await readFile(join(runDir, "served", served[0] ?? ""), "utf8"),
+      ) as {
+        answer: { skills?: { hash: string; text?: string }[] };
+      };
+      const servedSkills = record.answer.skills ?? [];
+      expect(servedSkills.length).toBe(1);
+      // What the agent was shown is kept by version: no text in the record.
+      expect(servedSkills.every((s) => s.text === undefined)).toBe(true);
+      expect(servedSkills[0]?.hash).toBe(started.skills[0]?.hash);
+      return started.skills[0]?.hash;
+    };
+    const a = await hashOf(first.run.runId);
+    const b = await hashOf(second.run.runId);
+    expect(a).toBeDefined();
+    expect(a).not.toBe(b);
+    // Both versions stay in the store.
+    const store = skills().store;
+    expect(await store.get(a ?? "")).toBeDefined();
+    expect(await store.get(b ?? "")).toBeDefined();
+  });
+
+  test("skl1a_read_skill_gives_only_a_pinned_skill_of_an_open_step", async () => {
+    await homeSkill("migrations", "Main.", "", { "rules.md": "Rule one." });
+    await homeSkill("other", "Other.", "explicit: true\n");
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "dev.yaml"),
+      pipeline('["project.migrations"]'),
+    );
+    const started = await host().start({ pipeline: "dev", task: "t", restart: false });
+    await started.run.nextStep({ serve: {} });
+    const read = await readOf(started.run)({ name: "project.migrations", file: "rules.md" });
+    expect(read).toMatchObject({
+      path: "rules.md",
+      text: "Rule one.",
+      files: ["SKILL.md", "rules.md"],
+    });
+    const refused = async (input: { name: string; file?: string }) =>
+      ((await readOf(started.run)(input).catch((e: unknown) => e)) as KodelError).code;
+    expect(await refused({ name: "project.other" })).toBe("INVALID_ARGUMENTS");
+    expect(await refused({ name: "migrations", file: "../../etc/passwd" })).toBe(
+      "INVALID_ARGUMENTS",
+    );
+    expect(await refused({ name: "migrations", file: "gone.md" })).toBe("INVALID_ARGUMENTS");
+  });
+
+  test("skl1a_a_project_skill_in_the_repository_is_read_from_the_committed_head", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir });
+    git("init", "-q", "-b", "main");
+    await mkdir(join(dir, ".kodel", "skills", "migrations"), { recursive: true });
+    await writeFile(
+      join(dir, ".kodel", "skills", "migrations", "SKILL.md"),
+      md("migrations", "Committed."),
+    );
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "dev.yaml"),
+      pipeline("[{ use: project.migrations, invoke: true }]"),
+    );
+    git("add", "-A");
+    git("commit", "-q", "-m", "init");
+    // An agent's edit of the working tree is not what a run is given.
+    await writeFile(
+      join(dir, ".kodel", "skills", "migrations", "SKILL.md"),
+      md("migrations", "Edited by an agent."),
+    );
+    const started = await host().start({ pipeline: "dev", task: "t", restart: false });
+    const step = agentStep(await started.run.nextStep({ serve: {} }));
+    expect(String(step.skills?.[0]?.text)).toContain("Committed.");
+    expect((await skills().place())?.store).toBe("project");
+  });
+
+  test("skl1a_a_folder_that_breaks_a_rule_is_left_out_and_named", async () => {
+    await homeSkill("good", "Fine.");
+    const home = await projectHome(dir, env());
+    await mkdir(join(home.folder, "skills", "bad"), { recursive: true });
+    await writeFile(join(home.folder, "skills", "bad", "SKILL.md"), "no frontmatter");
+    const catalog = await skills().catalog("worker");
+    expect(catalog.skills.map((s) => s.ref)).toContain("project.good");
+    expect(catalog.skills.map((s) => s.ref)).toContain("kodel.design");
+    expect(catalog.problems.map((p) => p.ref)).toEqual(["project.bad"]);
+    expect("problems" in (await readSkillDir(join(home.folder, "skills", "missing")))).toBe(true);
+  });
+});

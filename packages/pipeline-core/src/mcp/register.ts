@@ -28,6 +28,8 @@ export interface RegisterOptions {
   taskLink?: boolean;
   /** The host keeps attachments (T-45): the three attachment tools are registered too. */
   attachments?: boolean;
+  /** The host's runs give skills: `pipeline_skill_read` is registered too. */
+  skills?: boolean;
   /** The host's runs reach a code host: the agent's CI tools are registered too. */
   code?: boolean;
   /** What the host offers (`HostCapabilities`): the tools of one it does not offer are not registered. */
@@ -56,6 +58,7 @@ export function registerPipelineTools(
       ...toolsFor({
         ...(options.taskLink === undefined ? {} : { taskLink: options.taskLink }),
         ...(options.attachments === undefined ? {} : { attachments: options.attachments }),
+        ...(options.skills === undefined ? {} : { skills: options.skills }),
         ...(options.code === undefined ? {} : { code: options.code }),
         ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
         ...(options.role === undefined ? {} : { role: options.role }),

@@ -157,6 +157,12 @@ export interface EngineStart {
    * an engine that serves its protocol on a port connects there. Absent: the same port.
    */
   reach?: (port: number) => Promise<number>;
+  /**
+   * The session's skills (`docs/skills.md`): `<dir>/.claude/skills/<name>/SKILL.md`, filled by kodel. The adapter
+   * gives the folder to the engine its way; a turn that begins with `/<name>` of one of them calls it. `personal`
+   * false: the engine leaves out the person's own skills where it can.
+   */
+  skills?: { dir: string; personal: boolean };
 }
 
 /** What the sandbox makes of one start of the engine's program. */
@@ -1684,6 +1690,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           ...(bridge === undefined ? {} : { mcp: { url: bridge.url, token: bridge.token } }),
           ...(wrap === undefined ? {} : { wrap }),
           ...(reach === undefined ? {} : { reach }),
+          ...(sdk.skills === undefined ? {} : { skills: sdk.skills }),
         },
         listener,
       );

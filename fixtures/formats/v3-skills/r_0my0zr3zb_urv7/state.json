@@ -1,0 +1,133 @@
+{
+  "v": 3,
+  "runId": "r_0my0zr3zb_urv7",
+  "epoch": 1,
+  "task": "t",
+  "specHash": "435f81f4a78111ff",
+  "status": "completed",
+  "startedAt": 1798082261110,
+  "nodes": {
+    "write": {
+      "slug": "write",
+      "status": "passed",
+      "outcome": "passed",
+      "attempt": 1,
+      "consecutiveFailures": 0,
+      "extraAttempts": 0,
+      "visitId": 1
+    }
+  },
+  "active": [],
+  "trail": [
+    "write"
+  ],
+  "pauses": [],
+  "nextVisitId": 2,
+  "seq": 10,
+  "project": "01a2a60d-efcf-74d2-8894-6530d0116f97",
+  "slug": "t",
+  "workdir": "/kodel-fixture/workdir/r_0my0zr3zb_urv7",
+  "baseBranch": "main",
+  "skills": [
+    {
+      "ref": "project.migrations",
+      "name": "migrations",
+      "agent_name": "migrations",
+      "source": "project",
+      "description": "How we write migrations.",
+      "hash": "f4b1fd89ba22feb2ddc6aa3607e2da332150747dea85a45714f8591f46bb77e2"
+    },
+    {
+      "ref": "project.review",
+      "name": "review",
+      "agent_name": "review",
+      "source": "project",
+      "description": "How we write review.",
+      "hash": "d20c5b67081364b75c01e78c204e3154b3b77d029dd2a1437d61c71639f460a9"
+    }
+  ],
+  "pipelineFile": ".kodel/pipelines/demo.yaml",
+  "history": {
+    "changes": {
+      "enabled": true,
+      "exclude": [],
+      "max_kb": 512
+    },
+    "output": {
+      "enabled": true,
+      "max_kb": 64
+    },
+    "prompts": {
+      "enabled": true
+    },
+    "executor": {
+      "enabled": true
+    },
+    "tool_log": {
+      "enabled": true
+    },
+    "agent_log": {
+      "enabled": true,
+      "mode": "full",
+      "preview_chars": {
+        "user": 4000,
+        "agent": 4000,
+        "tool_input": 4000,
+        "tool_result": 8000
+      },
+      "max_kb": 20480,
+      "interval_s": 10
+    },
+    "usage": {
+      "enabled": true,
+      "prices": {}
+    },
+    "tool_calls": {
+      "enabled": true,
+      "preview_chars": 200
+    }
+  },
+  "engineVersion": "unknown",
+  "served": {
+    "write:1": [
+      "996deab6a99ba55b"
+    ]
+  },
+  "agentLog": {
+    "nodes": [
+      "write"
+    ],
+    "sessions": {},
+    "ticks": 0,
+    "steps": 0,
+    "bytes": 0,
+    "cut": 0,
+    "failed": [
+      "session_unknown"
+    ],
+    "endedInStep": []
+  },
+  "usage": {
+    "sessions": {},
+    "attempts": {},
+    "unattributed": {
+      "models": {},
+      "passes": 0
+    },
+    "events": 0,
+    "failed": [
+      "session_unknown"
+    ],
+    "revisions": []
+  },
+  "toolCalls": {
+    "sessions": {},
+    "events": 0,
+    "rowBytes": 0,
+    "failed": [
+      "session_unknown"
+    ]
+  },
+  "servedEvents": 1,
+  "finishedAt": 1798082261744
+}

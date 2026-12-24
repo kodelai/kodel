@@ -58,6 +58,7 @@ import {
   workerWaitCommand,
 } from "./claude-worker";
 import { dataUrlOf, type EngineFileContent, engineFileLine, readEngineFile } from "./engine-files";
+import { sessionSkillCall, sessionSkillsRoot } from "./skills/session";
 
 export const CODEX_ENGINE = "codex";
 
@@ -1132,6 +1133,12 @@ export class CodexSdkAdapter implements EngineAdapter {
           capabilities: { experimentalApi: true, requestAttestation: false },
         });
         client.notify("initialized");
+        // The session's skills (`docs/skills.md`): the folder kodel filled is one more root of skills.
+        if (request.skills !== undefined) {
+          await client.request("skills/extraRoots/set", {
+            extraRoots: [sessionSkillsRoot(request.skills.dir)],
+          });
+        }
         // A read-only session (a manager) has no sandbox of kodel's around it: the person's servers are turned off
         // only by this list, so a config codex did not give means no thread.
         const config = await client
@@ -1228,6 +1235,15 @@ export class CodexSdkAdapter implements EngineAdapter {
               }
             });
         };
+        // `/<name>` of one of the session's skills calls it: codex takes the skill as an input of the turn.
+        const call = sessionSkillCall(said, request.skills);
+        if (call !== undefined && (files === undefined || files.length === 0)) {
+          start([
+            { type: "skill", name: call.name, path: call.path },
+            ...(call.rest === "" ? [] : textInput(call.rest)),
+          ]);
+          return;
+        }
         if (files === undefined || files.length === 0) {
           start(textInput(said));
           return;

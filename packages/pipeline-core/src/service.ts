@@ -232,6 +232,19 @@ export interface RunHandle {
    * host that has no such read leaves it out, and the service then has no state to show.
    */
   inspect?(): Promise<NextStep>;
+  /**
+   * A skill the run pinned and gives to a step that is open now (`pipeline_skill_read`): the text of one of its files,
+   * `SKILL.md` without `file`. Throws `KodelError` for a skill the run does not give now. A host whose runs give no
+   * skills leaves it out.
+   */
+  readSkill?(input: { name: string; file?: string }): Promise<{
+    name: string;
+    agent_name: string;
+    hash: string;
+    path: string;
+    text: string;
+    files: string[];
+  }>;
   /** The pipeline the run is on now: its text as it was kept, parsed, and its hash. */
   pinnedPipeline(): Promise<{ yaml: string; spec: PipelineSpec; hash: string }>;
   /**
@@ -369,6 +382,8 @@ export function withheldTools(capabilities: HostCapabilities | undefined): strin
 export interface PipelineHost extends HistoryHost {
   /** The runs of this host keep attachments (T-45): the tools and the check kind are offered. */
   readonly attachments?: boolean;
+  /** The runs of this host pin and give skills (`docs/skills.md`): `pipeline_skill_read` is offered. */
+  readonly givesSkills?: boolean;
   /** What else the host offers to an agent (`HostCapabilities`); absent, everything. */
   readonly capabilities?: HostCapabilities;
   /** The runs of this host reach the code host of their repository: the agent's CI tools are offered. */
@@ -1266,6 +1281,20 @@ export class PipelineService {
             }
           : {}),
       };
+    });
+  }
+
+  /** A skill the run gives to an open step: the text of `SKILL.md`, or of one of its files. */
+  skillRead(input: { run_id: string; name: string; file?: string }): Promise<ToolResult> {
+    return guarded(async () => {
+      const run = await this.run(input.run_id);
+      if (!run.readSkill)
+        return failure("INVALID_ARGUMENTS", "the runs of this server give no skills");
+      const found = await run.readSkill({
+        name: input.name,
+        ...(input.file === undefined ? {} : { file: input.file }),
+      });
+      return { ok: true, ...found };
     });
   }
 

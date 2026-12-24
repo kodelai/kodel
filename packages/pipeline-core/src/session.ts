@@ -235,6 +235,11 @@ export interface SessionSdk {
    * session (TASK-M4CA): the engine never starts kodel's server itself. Absent: the engine's argv says what it starts.
    */
   mcp?: { argv: string[]; env: Record<string, string> };
+  /**
+   * The session's skills (`docs/skills.md`): a folder kodel filled for it (`<dir>/.claude/skills/<name>/`), given to
+   * the engine its own way, and whether the person's own skills stay (`skills.personal` of the project's settings).
+   */
+  skills?: { dir: string; personal: boolean };
 }
 
 /** The sandbox a session's engine runs in (TASK-M4CA). An input of the holder, never stored. */

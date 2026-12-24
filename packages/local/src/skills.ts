@@ -1,0 +1,552 @@
+/**
+ * The skills of a project on this machine (`docs/skills.md`): where each source keeps its folders, how a folder is
+ * read and checked, the store that keeps every version a run pinned, and the catalog a role sees.
+ *
+ * - The project's own skills are under the state base (`<project folder>/skills/<name>/`, saved by a person or by an
+ *   accepted proposal) or in the repository (`.kodel/skills/<name>/`), as the person chose (`skills.store`); found as
+ *   the pipelines' place is when not chosen. In the repository they are read from the committed `HEAD`, never from
+ *   the working tree: an agent of a run can write the files, and what the next step or the manager is given must not
+ *   change with that.
+ * - The node's are under the state base (`<base>/skills/node/<name>/`).
+ * - Kodel's own come with the build (`kodel`), a plugin's with the plugin.
+ * - The store keeps every version a run pinned (`<base>/skills/store/<hash>.json`) and never removes one: a run is
+ *   given what it pinned, and the history can tell two versions apart.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  type CatalogSkill,
+  KodelError,
+  type PinnedSkill,
+  parseSkillHead,
+  redactText,
+  renderSkillText,
+  resolveSkillCatalog,
+  SKILL_FILE,
+  SKILL_MAX_BYTES,
+  SKILL_MAX_FILES,
+  type SkillCatalog,
+  type SkillEntry,
+  type SkillFile,
+  type SkillList,
+  type SkillRole,
+  type SkillSourceKind,
+  type SkillStore,
+  skillContentKey,
+  skillEntryRef,
+  skillFilesProblems,
+  skillsToPin,
+  skillToolNames,
+} from "@kodel-ai/pipeline-core";
+import type { SkillSettings } from "@kodel-ai/pipeline-core/node";
+import { parse } from "yaml";
+import { git } from "./git-run";
+import { type ProjectHome, projectHome, readProjectSettings } from "./project-settings";
+import { resolveBase } from "./storage-paths";
+
+/** The version of a skill: the sha256 of its files (`skillContentKey`). */
+export const skillHash = (files: readonly SkillFile[]): string =>
+  createHash("sha256").update(skillContentKey(files)).digest("hex");
+
+/** A skill's folder relative to its source: `.kodel/skills` in a repository. */
+export const PROJECT_SKILLS_DIR = ".kodel/skills";
+
+// ── reading a folder ────────────────────────────────────────────────────────
+
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+/** A folder's files as text, or why it cannot be a skill (a link, too many files or bytes, a file that is not text). */
+export async function readSkillDir(
+  dir: string,
+): Promise<{ files: SkillFile[] } | { problems: string[] }> {
+  const files: SkillFile[] = [];
+  const problems: string[] = [];
+  let bytes = 0;
+  const walk = async (at: string, prefix: string): Promise<void> => {
+    let names: string[];
+    try {
+      names = (await readdir(at)).sort();
+    } catch {
+      problems.push(`cannot read ${prefix === "" ? "the folder" : prefix}`);
+      return;
+    }
+    for (const name of names) {
+      if (files.length > SKILL_MAX_FILES || bytes > SKILL_MAX_BYTES) return;
+      const path = prefix === "" ? name : `${prefix}/${name}`;
+      const info = await lstat(join(at, name));
+      if (info.isSymbolicLink()) {
+        problems.push(`"${path}" is a link; a skill keeps files only`);
+      } else if (info.isDirectory()) {
+        await walk(join(at, name), path);
+      } else if (info.isFile()) {
+        bytes += info.size;
+        if (bytes > SKILL_MAX_BYTES) break;
+        const raw = await readFile(join(at, name));
+        try {
+          files.push({ path, text: decoder.decode(raw) });
+        } catch {
+          problems.push(`"${path}" is not text; a skill keeps text files only`);
+        }
+      }
+    }
+  };
+  await walk(dir, "");
+  if (files.length > SKILL_MAX_FILES) problems.push(`a skill has at most ${SKILL_MAX_FILES} files`);
+  if (bytes > SKILL_MAX_BYTES) problems.push(`a skill has at most ${SKILL_MAX_BYTES} bytes`);
+  return problems.length > 0 ? { problems } : { files };
+}
+
+/** The skills of a folder of the committed tree (`HEAD`), each as its files, with the problems of each. */
+async function readCommittedSkills(
+  root: string,
+  dir: string,
+): Promise<Map<string, { files: SkillFile[] } | { problems: string[] }>> {
+  const out = new Map<string, { files: SkillFile[] } | { problems: string[] }>();
+  let listing: string;
+  try {
+    listing = (await git(["ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", `${dir}/`], root))
+      .stdout;
+  } catch {
+    return out;
+  }
+  const byName = new Map<string, { mode: string; sha: string; path: string }[]>();
+  for (const line of listing.split("\0")) {
+    const m = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/.exec(line);
+    if (m === null) continue;
+    const rest = (m[4] ?? "").slice(dir.length + 1);
+    const slash = rest.indexOf("/");
+    if (slash < 0) continue;
+    const name = rest.slice(0, slash);
+    const list = byName.get(name) ?? [];
+    list.push({ mode: m[1] ?? "", sha: m[3] ?? "", path: rest.slice(slash + 1) });
+    byName.set(name, list);
+  }
+  for (const [name, list] of byName) {
+    const problems: string[] = [];
+    const files: SkillFile[] = [];
+    if (list.length > SKILL_MAX_FILES) {
+      out.set(name, { problems: [`a skill has at most ${SKILL_MAX_FILES} files`] });
+      continue;
+    }
+    let bytes = 0;
+    for (const item of list) {
+      if (item.mode === "120000") {
+        problems.push(`"${item.path}" is a link; a skill keeps files only`);
+        continue;
+      }
+      if (item.mode === "160000") continue;
+      const blob = await git(["cat-file", "blob", item.sha], root);
+      bytes += Buffer.byteLength(blob.stdout);
+      if (blob.stdout.includes("�") || blob.stdout.includes("\u0000")) {
+        problems.push(`"${item.path}" is not text; a skill keeps text files only`);
+        continue;
+      }
+      files.push({ path: item.path, text: blob.stdout });
+    }
+    if (bytes > SKILL_MAX_BYTES) problems.push(`a skill has at most ${SKILL_MAX_BYTES} bytes`);
+    out.set(name, problems.length > 0 ? { problems } : { files });
+  }
+  return out;
+}
+
+/** A skill's files as an entry of a source, or its problems. The folder's name is the skill's name. */
+export function skillEntryOf(
+  source: SkillSourceKind,
+  folder: string,
+  files: readonly SkillFile[],
+  options: { plugin?: string; roles?: SkillRole[]; explicit?: boolean } = {},
+): { entry: SkillEntry } | { problems: string[] } {
+  const problems = skillFilesProblems(files, (text) => redactText(text));
+  const head = files.find((f) => f.path === SKILL_FILE);
+  if (head === undefined) return { problems };
+  const parsed = parseSkillHead(head.text, (yaml) => parse(yaml));
+  if ("problems" in parsed) return { problems: [...problems, ...parsed.problems] };
+  if (parsed.head.name !== folder) {
+    problems.push(`the frontmatter names "${parsed.head.name}" and the folder is "${folder}"`);
+  }
+  if (problems.length > 0) return { problems };
+  const tools = files.flatMap((f) => skillToolNames(f.text));
+  return {
+    entry: {
+      source,
+      ...(options.plugin === undefined ? {} : { plugin: options.plugin }),
+      name: parsed.head.name,
+      description: parsed.head.description,
+      roles: options.roles ?? parsed.head.roles,
+      ...((options.explicit ?? parsed.explicit) ? { explicit: true } : {}),
+      hash: skillHash(files),
+      ...(tools.length === 0 ? {} : { tools: [...new Set(tools)] }),
+    },
+  };
+}
+
+// ── the store ───────────────────────────────────────────────────────────────
+
+const storedSchemaCheck = (raw: unknown): SkillFile[] | undefined => {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const { v, files } = raw as { v?: unknown; files?: unknown };
+  if (v !== 1 || !Array.isArray(files)) return undefined;
+  const out: SkillFile[] = [];
+  for (const f of files) {
+    if (typeof f !== "object" || f === null) return undefined;
+    const { path, text } = f as { path?: unknown; text?: unknown };
+    if (typeof path !== "string" || typeof text !== "string") return undefined;
+    out.push({ path, text });
+  }
+  return out;
+};
+
+/** Every version of a skill a run pinned, by its hash; a version that does not hash to its name is not given. */
+export class FileSkillStore implements SkillStore {
+  constructor(readonly dir: string) {}
+
+  async put(files: readonly SkillFile[]): Promise<string> {
+    const hash = skillHash(files);
+    const file = join(this.dir, `${hash}.json`);
+    try {
+      await lstat(file);
+      return hash;
+    } catch {
+      // not kept yet
+    }
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    const tmp = join(this.dir, `.${hash}.${randomUUID()}.tmp`);
+    await writeFile(tmp, JSON.stringify({ v: 1, files }), { mode: 0o600 });
+    await rename(tmp, file);
+    return hash;
+  }
+
+  async get(hash: string): Promise<SkillFile[] | undefined> {
+    if (!/^[0-9a-f]{64}$/.test(hash)) return undefined;
+    let text: string;
+    try {
+      text = await readFile(join(this.dir, `${hash}.json`), "utf8");
+    } catch {
+      return undefined;
+    }
+    let files: SkillFile[] | undefined;
+    try {
+      files = storedSchemaCheck(JSON.parse(text));
+    } catch {
+      return undefined;
+    }
+    return files !== undefined && skillHash(files) === hash ? files : undefined;
+  }
+}
+
+// ── the sources ─────────────────────────────────────────────────────────────
+
+/** A skill of kodel's own, as the build carries it. */
+export interface BuiltinSkill {
+  name: string;
+  files: SkillFile[];
+  roles?: SkillRole[];
+}
+
+/** A plugin's skills as the plugins list them: entries and their files. */
+export interface PluginSkills {
+  entries: SkillEntry[];
+  files(entry: SkillEntry): Promise<SkillFile[] | undefined>;
+}
+
+export interface LocalSkillsOptions {
+  /** The project's root; without it only the node's and kodel's skills are listed. */
+  root?: string;
+  env?: Record<string, string | undefined>;
+  /** The project's place under the state base, when the caller has it (a project of the node). */
+  home?: ProjectHome;
+  /** Kodel's own skills. */
+  builtin?: readonly BuiltinSkill[];
+  /** The skills of the project's trusted plugins. */
+  plugins?: () => Promise<PluginSkills>;
+}
+
+/** Where the project's own skills are, as the settings say or as found. */
+export interface ProjectSkillsPlace {
+  store: "home" | "project";
+  chosen: boolean;
+  /** `<project folder>/skills`. */
+  homeDir: string;
+  /** The repository's root, whose committed `.kodel/skills` is read. */
+  root: string;
+}
+
+interface Listed {
+  entry: SkillEntry;
+  files: () => Promise<SkillFile[] | undefined>;
+}
+
+export interface SkillProblem {
+  ref: string;
+  problems: string[];
+}
+
+/** The node's folder of skills and the store under the state base. */
+export const nodeSkillsDir = (base: string): string => join(base, "skills", "node");
+export const skillStoreDir = (base: string): string => join(base, "skills", "store");
+
+async function hasFolders(dir: string): Promise<boolean> {
+  try {
+    return (await readdir(dir, { withFileTypes: true })).some((d) => d.isDirectory());
+  } catch {
+    return false;
+  }
+}
+
+/** Everything a project's agents may be given, from every source, and the store of the versions. */
+export class LocalSkills {
+  readonly store: FileSkillStore;
+  private readonly base: string;
+
+  constructor(private readonly options: LocalSkillsOptions) {
+    this.base = resolveBase((options.env ?? process.env) as Record<string, string | undefined>);
+    this.store = new FileSkillStore(skillStoreDir(this.base));
+  }
+
+  private async home(): Promise<ProjectHome | undefined> {
+    if (this.options.home !== undefined) return this.options.home;
+    if (this.options.root === undefined) return undefined;
+    try {
+      return await projectHome(
+        this.options.root,
+        (this.options.env ?? process.env) as Record<string, string | undefined>,
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The person's settings of the project's skills; the defaults without a project. */
+  async settings(): Promise<SkillSettings> {
+    const home = await this.home();
+    if (home === undefined) return { engine_builtin: true, personal: true };
+    return (await readProjectSettings(home)).skills;
+  }
+
+  async place(): Promise<ProjectSkillsPlace | undefined> {
+    const home = await this.home();
+    if (home === undefined) return undefined;
+    const homeDir = join(home.folder, "skills");
+    const chosen = (await this.settings()).store;
+    let store = chosen;
+    if (store === undefined) {
+      const inRepo = (await readCommittedSkills(home.root, PROJECT_SKILLS_DIR)).size > 0;
+      store = inRepo && !(await hasFolders(homeDir)) ? "project" : "home";
+    }
+    return { store, chosen: chosen !== undefined, homeDir, root: home.root };
+  }
+
+  /** The folder a person's save or an accepted proposal writes a project's skill to (the state base's place). */
+  async projectHomeDir(): Promise<string | undefined> {
+    return (await this.place())?.homeDir;
+  }
+
+  nodeDir(): string {
+    return nodeSkillsDir(this.base);
+  }
+
+  private async fromDir(
+    source: "project" | "node",
+    dir: string,
+    out: Listed[],
+    bad: SkillProblem[],
+  ) {
+    let names: string[];
+    try {
+      names = (await readdir(dir, { withFileTypes: true }))
+        .filter((d) => d.isDirectory() && !d.name.startsWith("."))
+        .map((d) => d.name)
+        .sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const read = await readSkillDir(join(dir, name));
+      const made = "files" in read ? skillEntryOf(source, name, read.files) : read;
+      if ("problems" in made) {
+        bad.push({ ref: `${source}.${name}`, problems: made.problems });
+        continue;
+      }
+      const files = "files" in read ? read.files : [];
+      out.push({ entry: made.entry, files: async () => files });
+    }
+  }
+
+  /** Every skill of every source as it is now, and the folders that break a rule. */
+  async list(): Promise<{ listed: Listed[]; problems: SkillProblem[] }> {
+    const listed: Listed[] = [];
+    const problems: SkillProblem[] = [];
+    const place = await this.place();
+    if (place?.store === "home") {
+      await this.fromDir("project", place.homeDir, listed, problems);
+    } else if (place?.store === "project") {
+      for (const [name, read] of await readCommittedSkills(place.root, PROJECT_SKILLS_DIR)) {
+        const made = "files" in read ? skillEntryOf("project", name, read.files) : read;
+        if ("problems" in made) {
+          problems.push({ ref: `project.${name}`, problems: made.problems });
+          continue;
+        }
+        const files = "files" in read ? read.files : [];
+        listed.push({ entry: made.entry, files: async () => files });
+      }
+    }
+    await this.fromDir("node", this.nodeDir(), listed, problems);
+    for (const skill of this.options.builtin ?? []) {
+      // Kodel's skills are for sessions and buttons: a run's step gets one only where its pipeline names it.
+      const made = skillEntryOf("kodel", skill.name, skill.files, {
+        ...(skill.roles === undefined ? {} : { roles: skill.roles }),
+        explicit: true,
+      });
+      if ("problems" in made) {
+        problems.push({ ref: `kodel.${skill.name}`, problems: made.problems });
+        continue;
+      }
+      listed.push({ entry: made.entry, files: async () => skill.files });
+    }
+    if (this.options.plugins !== undefined) {
+      try {
+        const plugins = await this.options.plugins();
+        for (const entry of plugins.entries) {
+          listed.push({ entry, files: () => plugins.files(entry) });
+        }
+      } catch {
+        // A plugin that cannot list its skills gives none; its own screen says why.
+      }
+    }
+    return { listed, problems };
+  }
+
+  /** The catalog of a role (every role without one), as the person's settings resolve it. */
+  async catalog(
+    role?: SkillRole,
+  ): Promise<SkillCatalog & { problems: SkillProblem[]; settings: SkillSettings }> {
+    const settings = await this.settings();
+    const { listed, problems } = await this.list();
+    const catalog = resolveSkillCatalog(
+      listed.map((l) => l.entry),
+      {
+        ...(role === undefined ? {} : { role }),
+        ...(settings.precedence === undefined ? {} : { precedence: settings.precedence }),
+        ...(settings.disabled === undefined ? {} : { disabled: settings.disabled }),
+      },
+    );
+    return { ...catalog, problems, settings };
+  }
+
+  /** The files of a skill of the catalog as it is now. */
+  async filesOf(ref: string): Promise<SkillFile[] | undefined> {
+    const { listed } = await this.list();
+    const found = listed.find((l) => skillEntryRef(l.entry) === ref);
+    return found === undefined ? undefined : found.files();
+  }
+
+  /**
+   * Pin the skills a run's steps may be given: every version is put in the store first, so the run never names one
+   * the store lacks. `missing` are the references no skill of the worker's catalog meets.
+   */
+  async pin(
+    lists: Iterable<SkillList | undefined>,
+  ): Promise<{ pinned: PinnedSkill[]; missing: string[] }> {
+    const settings = await this.settings();
+    const { listed } = await this.list();
+    const catalog = resolveSkillCatalog(
+      listed.map((l) => l.entry),
+      {
+        role: "worker",
+        ...(settings.precedence === undefined ? {} : { precedence: settings.precedence }),
+        ...(settings.disabled === undefined ? {} : { disabled: settings.disabled }),
+      },
+    );
+    const { pinned, missing } = skillsToPin(lists, catalog.skills);
+    const kept: PinnedSkill[] = [];
+    for (const p of pinned) {
+      const from = listed.find((l) => skillEntryRef(l.entry) === p.ref);
+      const files = from === undefined ? undefined : await from.files();
+      if (files === undefined) {
+        missing.push(p.ref);
+        continue;
+      }
+      const hash = await this.store.put(files);
+      kept.push({ ...p, hash });
+    }
+    return { pinned: kept, missing };
+  }
+
+  /**
+   * Fill the folder of a session's skills (`docs/skills.md`, "Sessions"): every skill of the role's catalog, as
+   * `<dir>/.claude/skills/<agent name>/`, its frontmatter naming it as the agent calls it. What was there is replaced.
+   * Returns the names an agent calls the skills by.
+   */
+  async writeSessionCatalog(
+    dir: string,
+    role: SkillRole,
+    toolName?: (plugin: string, tool: string) => string,
+  ): Promise<string[]> {
+    const catalog = await this.catalog(role);
+    const root = join(dir, ".claude", "skills");
+    await rm(root, { recursive: true, force: true });
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const names: string[] = [];
+    for (const skill of catalog.skills) {
+      const files = await this.filesOf(skill.ref);
+      if (files === undefined) continue;
+      const rendered = files.map((f) =>
+        f.path === SKILL_FILE
+          ? {
+              ...f,
+              text: renderSkillText(f.text, skill.agent_name, (tool) =>
+                skill.plugin === undefined || toolName === undefined
+                  ? undefined
+                  : toolName(skill.plugin, tool),
+              ),
+            }
+          : f,
+      );
+      await writeSkillDir(join(root, skill.agent_name), rendered);
+      names.push(skill.agent_name);
+    }
+    return names;
+  }
+
+  /** A pinned version's files from the store. */
+  async pinnedFiles(skill: Pick<PinnedSkill, "hash">): Promise<SkillFile[] | undefined> {
+    return this.store.get(skill.hash);
+  }
+}
+
+/** The text of a skill's `SKILL.md` among its files. */
+export const skillMainText = (files: readonly SkillFile[]): string | undefined =>
+  files.find((f) => f.path === SKILL_FILE)?.text;
+
+/** Refuse a start whose pipeline names skills no source has. */
+export function skillsUnavailableError(missing: readonly string[]): KodelError {
+  return new KodelError(
+    "SKILL_UNAVAILABLE",
+    `the pipeline names skills there are none of: ${missing.join(", ")}. Add them (a project's or the node's skill), turn them back on in the project's settings, or mark the entries optional`,
+  );
+}
+
+/** Write a skill's files into a folder, replacing what was there (a person's save, an accepted proposal). */
+export async function writeSkillDir(dir: string, files: readonly SkillFile[]): Promise<void> {
+  const tmp = `${dir}.${randomUUID()}.tmp`;
+  await mkdir(tmp, { recursive: true, mode: 0o700 });
+  for (const file of files) {
+    const path = join(tmp, ...file.path.split("/"));
+    await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
+    await writeFile(path, file.text, { mode: 0o600 });
+  }
+  const old = `${dir}.${randomUUID()}.old`;
+  let had = false;
+  try {
+    await rename(dir, old);
+    had = true;
+  } catch {
+    // nothing there yet
+  }
+  await mkdir(join(dir, ".."), { recursive: true, mode: 0o700 });
+  await rename(tmp, dir);
+  if (had) await rm(old, { recursive: true, force: true });
+}
+
+export type { CatalogSkill };

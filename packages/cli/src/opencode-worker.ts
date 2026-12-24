@@ -59,6 +59,7 @@ import {
   workerWaitCommand,
 } from "./claude-worker";
 import { dataUrlOf, engineFileLine, readEngineFile } from "./engine-files";
+import { sessionSkillCall, skillCallAsText } from "./skills/session";
 
 export const OPENCODE_ENGINE = "opencode";
 
@@ -1510,7 +1511,10 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       ready,
       send: (message, files) => {
         if (http === undefined || !readyNow) throw new Error("opencode has no session yet");
-        void prompt(message, undefined, files).then((taken) => {
+        // opencode takes no folder of skills from kodel: `/<name>` of one of the session's is its text in the turn.
+        const call = sessionSkillCall(message, request.skills);
+        const said = call === undefined ? message : skillCallAsText(call);
+        void prompt(said, undefined, files).then((taken) => {
           if (taken || gone) return;
           listener.event({ type: "error", message: "opencode did not take the message" });
           listener.event({ type: "turn.completed", status: "error" });

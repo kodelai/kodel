@@ -681,6 +681,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "GATE_RERUN_RUNNING",
       "NOT_AT_GATE",
       "CONNECTOR_UNAVAILABLE",
+      "SKILL_UNAVAILABLE",
       "CONNECTOR_NOT_IN_STEP",
       // The code host surface of plugins (the bundled GitHub plugin).
       "CODE_AUTH_FAILED",

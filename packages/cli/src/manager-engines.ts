@@ -59,6 +59,7 @@ import {
 } from "./manager-service";
 import { opencodeModel } from "./opencode-worker";
 import { sessionIdleStopMs } from "./session-idle";
+import { projectSkills } from "./skills";
 import { findOnPath } from "./worker-launcher-session";
 
 /** The variables a manager's MCP server passes on to the agents it starts: not keys, not tokens. */
@@ -219,6 +220,7 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(await managerSkills(deps)),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           ...(settings?.wake === false
             ? {}
@@ -300,6 +302,7 @@ export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef 
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(await managerSkills(deps)),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           ...(settings?.wake === false
@@ -401,6 +404,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           // an idle conversation frees its process; the next message continues it
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(await managerSkills(deps)),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4),
@@ -527,5 +531,24 @@ export async function managerConnectorTools(
     return names;
   } catch {
     return [];
+  }
+}
+
+/**
+ * The skills of the node's manager (`docs/skills.md`, "Sessions"): the manager's catalog of the node and of kodel, in
+ * a folder of the manager's home filled at every start. The person's own skills stay out, as everything of theirs does
+ * from the manager.
+ */
+async function managerSkills(
+  deps: Pick<NodeManagersDeps, "base" | "environment">,
+): Promise<{ skills?: { dir: string; personal: boolean } }> {
+  const skills = projectSkills({ env: { ...deps.environment, KODEL_STATE_DIR: deps.base } });
+  if (skills === undefined) return {};
+  try {
+    const dir = join(ensureManagerHome(deps.base), "kodel-skills");
+    await skills.writeSessionCatalog(dir, "manager");
+    return { skills: { dir, personal: false } };
+  } catch {
+    return {};
   }
 }

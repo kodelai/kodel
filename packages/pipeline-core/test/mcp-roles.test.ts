@@ -125,7 +125,7 @@ function surface(setup: Setup) {
     ...(setup.overrides === undefined ? {} : { overrides: setup.overrides }),
     readOnly: setup.readOnly === true,
     available: [
-      ...toolsFor({ taskLink, attachments, code: attachments }),
+      ...toolsFor({ taskLink, attachments, skills: attachments, code: attachments }),
       ...decisionTools(flags, decider, { lookWith }),
       ...HISTORY_TOOLS,
       ...managerTools,
@@ -140,6 +140,7 @@ function surface(setup: Setup) {
         ...toolsFor({
           taskLink,
           attachments,
+          skills: attachments,
           code: attachments,
           ...(setup.role === undefined ? {} : { role: setup.role }),
           served: only,
@@ -185,6 +186,7 @@ describe("5m9d the role tables", () => {
         "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
+        "pipeline_skill_read",
         "pipeline_attachment_write",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
@@ -378,7 +380,7 @@ describe("5m9d the role tables", () => {
 
 describe("5m9d the marks", () => {
   const everyTool = (): ToolSpec[] => [
-    ...toolsFor({ taskLink: true, attachments: true, code: true }),
+    ...toolsFor({ taskLink: true, attachments: true, skills: true, code: true }),
     ...decisionTools({ ...BOTH, cancelRun: true }, decider, { lookWith: "manager_inbox" }),
     ...HISTORY_TOOLS,
     ...MANAGER_TOOLS,
@@ -406,7 +408,7 @@ describe("5m9d the marks", () => {
     expect(sorted([...PIPELINE_TOOL_NAMES, ...HISTORY_TOOL_NAMES])).toEqual(
       sorted(
         [
-          ...toolsFor({ attachments: true, code: true }),
+          ...toolsFor({ attachments: true, skills: true, code: true }),
           ...decisionTools(BOTH, decider),
           ...HISTORY_TOOLS,
         ]

@@ -108,6 +108,8 @@ export function serverToolSet(input: {
   agentDecisions?: AgentDecisionFlags;
   /** The host keeps attachments: only then can their tools be served. */
   attachments?: boolean;
+  /** The host's runs give skills: only then can `pipeline_skill_read` be served. */
+  skills?: boolean;
   /** The host's runs reach a code host: only then can the agent's CI tools be served. */
   code?: boolean;
 }): ResolvedToolSet {
@@ -120,6 +122,7 @@ export function serverToolSet(input: {
       ...toolsFor({
         taskLink,
         attachments: input.attachments === true,
+        skills: input.skills === true,
         code: input.code === true,
       }),
       ...(input.agentDecisions?.gate === true
@@ -225,6 +228,8 @@ export function createServer(
   const agentDecisions = humans === undefined ? {} : (options.agentDecisions ?? {});
   // The attachment tools, and the rule about them, only on a host whose runs keep attachments.
   const attachments = host.attachments === true;
+  // The tool that reads a skill only on a host whose runs give skills.
+  const skills = host.givesSkills === true;
   // The agent's CI tools only on a host whose runs reach a code host.
   const code = host.code === true;
   const taskLink = tasks !== undefined && runLink !== undefined;
@@ -246,6 +251,7 @@ export function createServer(
       ...toolsFor({
         taskLink,
         attachments,
+        skills,
         code,
         ...(host.capabilities === undefined ? {} : { capabilities: host.capabilities }),
         ...(role === undefined ? {} : { role }),
@@ -319,6 +325,7 @@ export function createServer(
     ...(role === undefined ? {} : { role }),
     only: served,
     attachments,
+    skills,
     code,
     ...(humans && dialog
       ? {

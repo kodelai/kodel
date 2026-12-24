@@ -443,7 +443,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     if (conversation === undefined) {
       throw new Error("claude is started with the id of its conversation (new or continued)");
     }
-    const child: ChildProcess = await spawnEngine(claudeOverHttp(request), [
+    const child: ChildProcess = await spawnEngine(claudeWithSkills(claudeOverHttp(request)), [
       "pipe",
       "pipe",
       "pipe",
@@ -650,6 +650,20 @@ const sentOf = (line: string): Record<string, unknown> | undefined => {
     return undefined;
   }
 };
+
+/**
+ * The start with the session's skills (`docs/skills.md`): the folder kodel filled is an added directory, whose
+ * `.claude/skills` claude reads and calls by `/<name>`. Without the person's own skills claude reads only the
+ * project's and the local settings, not the user's (`--setting-sources`); a start that names its sources keeps them.
+ */
+export function claudeWithSkills(request: EngineStart): EngineStart {
+  if (request.skills === undefined) return request;
+  const argv = [...request.argv, "--add-dir", request.skills.dir];
+  if (!request.skills.personal && !request.argv.includes("--setting-sources")) {
+    argv.push("--setting-sources", "project,local");
+  }
+  return { ...request, argv };
+}
 
 /**
  * The start with kodel's server served by the holder (TASK-M4CA): `--mcp-config` names the HTTP endpoint, and the

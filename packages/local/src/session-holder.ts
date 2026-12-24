@@ -108,6 +108,11 @@ const holderInputSchema = z.object({
         .object({ argv: z.array(z.string()).min(1), env: z.record(z.string()) })
         .strict()
         .optional(),
+      /** The session's skills: the folder kodel filled, and whether the person's own stay. */
+      skills: z
+        .object({ dir: z.string().min(1), personal: z.boolean() })
+        .strict()
+        .optional(),
     })
     .strict()
     .optional(),

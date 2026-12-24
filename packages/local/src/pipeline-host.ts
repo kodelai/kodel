@@ -29,6 +29,7 @@ import {
   MAX_PIPELINE_PROPOSALS,
   measurePatch,
   type NodeDiff,
+  type PinnedSkill,
   type PipelineChoice,
   type PipelineHost,
   type PipelineInfo,
@@ -52,6 +53,7 @@ import {
   type ServedSurface,
   type StartOutcome,
   type StartWorkspace,
+  skillListsOfPipeline,
   summarizeRun,
   type ToolList,
   toolListsOfPipeline,
@@ -87,6 +89,7 @@ import {
   type VersionAuthor,
   withPipelineLock,
 } from "./pipeline-store";
+import { skillsUnavailableError } from "./skills";
 import { resolveBase, type StoragePlace, samePlace } from "./storage-paths";
 import {
   FileStore,
@@ -290,6 +293,9 @@ export interface PipelineProposalView {
 export class LocalPipelineHost implements PipelineHost {
   /** Runs keep attachments in their own folder (T-45). */
   readonly attachments = true;
+  get givesSkills(): boolean {
+    return this.options.skills !== undefined;
+  }
   /** Runs reach the code host of their repository: the agent's CI tools are offered. */
   readonly code: boolean;
   /** The work of the code-host nodes and the agent's CI tools, unless the caller gave its own. */
@@ -1081,6 +1087,7 @@ export class LocalPipelineHost implements PipelineHost {
       }
     }
     await this.assertConnectors(found.spec, { task: input.task, restart });
+    const skills = await this.pinSkills(found.spec, { task: input.task, restart });
     const { run, reused, terminal, workdir } = await this.hostFor(
       found.spec,
       found.source,
@@ -1109,6 +1116,7 @@ export class LocalPipelineHost implements PipelineHost {
       ...(input.driver_engine === undefined ? {} : { driverEngine: input.driver_engine }),
       ...(input.surface === undefined ? {} : { surface: input.surface }),
       ...(input.origin === undefined ? {} : { origin: input.origin }),
+      ...(skills === undefined ? {} : { skills }),
     });
     // An existing run goes on with the pipeline it started with, which may no longer be the file's.
     const known = reused || terminal ? await this.open(run.runId) : this.guard(run);
@@ -1233,6 +1241,25 @@ export class LocalPipelineHost implements PipelineHost {
   async blockingConnectors(pipeline: string): Promise<ConnectorAccess[]> {
     const found = await this.find(pipeline);
     return found === undefined ? [] : this.blockingOf(found.spec);
+  }
+
+  /**
+   * The skills a new run may give, pinned before anything is made (`docs/skills.md`): every version put in the store,
+   * and a start whose pipeline names a skill no source has refused (`SKILL_UNAVAILABLE`). A run that goes on keeps
+   * what it pinned. Undefined without skills on this host.
+   */
+  private async pinSkills(
+    spec: PipelineSpec,
+    input: { task: string; restart: boolean },
+  ): Promise<PinnedSkill[] | undefined> {
+    const skills = this.options.skills;
+    if (skills === undefined) return undefined;
+    if (await this.runExists(spec.name, input)) return undefined;
+    const { pinned, missing } = await skills.pin(
+      skillListsOfPipeline(spec, this.registry).values(),
+    );
+    if (missing.length > 0) throw skillsUnavailableError(missing);
+    return pinned;
   }
 
   /** Only a named plugin or connector that is not optional can block: the implicit grant and `*` never do. */

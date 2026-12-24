@@ -179,6 +179,7 @@ import { checkOverride, overrideCheckOf, overrideLine } from "./override-run";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
 import { registerQueueCommands } from "./queue-command";
+import { projectSkills } from "./skills";
 import { checkSkip, checkSkipMark, dependentLines, markSkipStep, skipStep } from "./skip-run";
 import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
@@ -819,11 +820,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         root,
         ...(env.environment === undefined ? {} : { env: env.environment }),
       }).catch(() => undefined);
+      const skills = projectSkills({ root, env: env.environment ?? process.env });
       return new LocalPipelineHost({
         root,
         storeRoot: dataDir,
         storage: await storagePlace(),
         ...(pluginSteps === undefined ? {} : { pluginSteps }),
+        ...(skills === undefined ? {} : { skills }),
         ...engineHostOptions("human", {
           root,
           ...(env.environment === undefined ? {} : { environment: env.environment }),
@@ -1594,6 +1597,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       overrides,
       // The local host keeps attachments with its runs, and its runs reach their code host.
       attachments: true,
+      skills: true,
       code: true,
       ...(tasks === undefined ? {} : { tasks }),
       ...(runLink === undefined ? {} : { runLink }),
@@ -1605,10 +1609,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       env: env.environment ?? process.env,
       onProblem: (message) => env.err(`kodel: ${plain(message)}\n`),
     }).catch(() => undefined);
+    const skills = projectSkills({ root: resolved.root, env: env.environment ?? process.env });
     const local = new LocalPipelineHost({
       root: resolved.root,
       storeRoot: resolved.dataDir,
       ...(pluginSteps === undefined ? {} : { pluginSteps }),
+      ...(skills === undefined ? {} : { skills }),
       // The node's proposals of plugins (TASK-YX58), named by the project the node registered at this root.
       proposePlugin: async (ask) => {
         const base = resolveBase(env.environment ?? process.env);
@@ -5430,6 +5436,91 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       } else {
         env.out("an image is not printed; a person at a terminal is told where it is kept\n");
       }
+    });
+
+  // ── skills (docs/skills.md) ─────────────────────────────────────────────────
+
+  const skill = withPlural(program.command("skill")).description(
+    "The skills an agent of the project may be given: the project's, the node's, kodel's and the plugins' (read-only)",
+  );
+
+  const projectSkillsOf = async () => {
+    const { root } = await project();
+    const found = projectSkills({ root, env: env.environment ?? process.env });
+    if (found === undefined)
+      throw new UserError("the state base cannot be placed; no skill can be read");
+    return found;
+  };
+
+  skill
+    .command("ls")
+    .description("The skills of the project, by source, with the role each is offered to")
+    .option("--role <role>", "only the skills offered to this role: worker or manager")
+    .option("--json", "print JSON")
+    .action(async (opts: { role?: string; json?: boolean }) => {
+      if (opts.role !== undefined && opts.role !== "worker" && opts.role !== "manager") {
+        throw new UserError(`--role takes worker or manager, not "${plain(opts.role)}"`);
+      }
+      const skills = await projectSkillsOf();
+      const catalog = await skills.catalog(opts.role as "worker" | "manager" | undefined);
+      const place = await skills.place();
+      if (opts.json === true) {
+        env.out(
+          `${JSON.stringify(
+            {
+              skills: catalog.skills.map((s) => ({
+                ref: s.ref,
+                agent_name: s.agent_name,
+                source: s.source,
+                ...(s.plugin === undefined ? {} : { plugin: s.plugin }),
+                description: s.description,
+                roles: s.roles,
+                ...(s.explicit === true ? { explicit: true } : {}),
+                version: s.hash.slice(0, 12),
+              })),
+              shadowed: catalog.shadowed,
+              problems: catalog.problems,
+              ...(place === undefined ? {} : { project_store: place.store }),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        return;
+      }
+      if (catalog.skills.length === 0) env.out("no skills\n");
+      for (const s of catalog.skills) {
+        const flags = [s.roles.join("+"), ...(s.explicit === true ? ["explicit"] : [])].join(", ");
+        env.out(`${plain(s.ref)}  /${plain(s.agent_name)}  (${flags})  ${plain(s.description)}\n`);
+      }
+      for (const s of catalog.shadowed) {
+        env.out(`${plain(s.ref)}: not given, ${plain(s.by)} has the same name and comes first\n`);
+      }
+      for (const bad of catalog.problems) {
+        env.out(`${plain(bad.ref)}: left out: ${bad.problems.map(plain).join("; ")}\n`);
+      }
+    });
+
+  skill
+    .command("show <ref>")
+    .description("Print a skill's SKILL.md (or one of its files) as it is now")
+    .option("--file <path>", "a file of the skill, relative to its folder")
+    .action(async (ref: string, opts: { file?: string }) => {
+      const skills = await projectSkillsOf();
+      const catalog = await skills.catalog();
+      const found = catalog.skills.find((s) => s.ref === ref || s.agent_name === ref);
+      if (found === undefined)
+        throw new UserError(`no skill "${plain(ref)}"; kodel skill ls lists them`);
+      const files = await skills.filesOf(found.ref);
+      const path = opts.file ?? "SKILL.md";
+      const file = files?.find((f) => f.path === path);
+      if (file === undefined)
+        throw new UserError(`the skill ${plain(found.ref)} has no file "${plain(path)}"`);
+      env.err(
+        `${plain(found.ref)} (/${plain(found.agent_name)}), version ${found.hash.slice(0, 12)}, files: ${(files ?? []).map((f) => plain(f.path)).join(", ")}\n`,
+      );
+      const text = file.text.split("\n").map(plain).join("\n");
+      env.out(text.endsWith("\n") || text === "" ? text : `${text}\n`);
     });
 
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────
