@@ -19,7 +19,9 @@ import {
   liveUsersAmong,
   MERGE_WATCH_MS,
   newMergeWatchMemory,
+  type PacedServeTasks,
   type ProjectRoot,
+  pacedServeTasks,
   projectHome,
   projectRemote,
   pullRequestReader,
@@ -146,6 +148,8 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const place = await scope.storagePlace().catch(() => undefined);
   const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
   let tasks: ServeTasksPort | undefined;
+  /** The serve cycle's own reads of the tasks: a remote tracker is read at most every 30 s (`pacedServeTasks`). */
+  let paced: PacedServeTasks | undefined;
   // One service for the build: the page's routes, the serve loop and the inbox share its adapters and what they keep.
   const openTasks = () =>
     sharedTaskService(scope, {
@@ -156,6 +160,8 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   try {
     const opened = await openTasks();
     tasks = serveTasksOf(opened.service);
+    const remote = opened.service.sourceInfo().some((source) => source.kind !== "local");
+    paced = pacedServeTasks(tasks, { now: Date.now, remote: () => remote });
   } catch (error) {
     input.log(
       `the tracker cannot be opened (${error instanceof Error ? error.message : String(error)}); no task is started`,
@@ -186,10 +192,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     id: entry.id,
     api: built.api,
     redact: built.redact,
-    // A task written through the node (its pages, its MCP) is seen by the next inbox and the next window at once.
+    // A task written through the node (its pages, its MCP) is read by the next inbox, window and serve cycle.
     tasksChanged: () => {
       reads.tasksChanged?.();
       built.dropTasks?.();
+      paced?.drop();
     },
     inbox: async (): Promise<InboxItem[]> => {
       const data = await reads.inbox?.();
@@ -278,7 +285,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         // The limit line of an agent's feed and a failed launch's words go through the project's own redaction.
         launcher: serveLauncherOf(launcher, { redact: built.redact }),
         redact: built.redact,
-        ...(tasks === undefined ? {} : { tasks }),
+        ...(paced === undefined ? {} : { tasks: paced.tasks, dropTasks: paced.drop }),
         ...(slots === undefined ? {} : { slots }),
         ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
         // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).
