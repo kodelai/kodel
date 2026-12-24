@@ -131,6 +131,7 @@ import type {
   SettingsApplied,
   SettingsChangeBody,
   SetupTryView,
+  SkillProposalView,
   SkillsAnswer,
   SourceCountView,
   SourcePoliciesInput,
@@ -1678,6 +1679,20 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** The skills agents proposed, waiting for the person (`docs/skills.md`, "Proposals"). */
+    skillProposals: () =>
+      call<{ proposals: SkillProposalView[] }>("GET", "/v1/skills/proposals").then(
+        (r) => r.proposals,
+      ),
+    /** Accepts a proposal: the skill is written where its source keeps it. `commit`: written in the repository. */
+    acceptSkillProposal: (id: string) =>
+      call<{ ref: string; commit?: string }>(
+        "POST",
+        `/v1/skills/proposals/${encodeURIComponent(id)}/accept`,
+        {},
+      ),
+    discardSkillProposal: (id: string) =>
+      call<{ ok: true }>("POST", `/v1/skills/proposals/${encodeURIComponent(id)}/discard`, {}),
     /** The skills of the node's manager: the `/` menu of a manager conversation (`docs/skills.md`). */
     managerSkills: () => call<SkillsAnswer & { ok: true }>("GET", "/v1/managers/skills"),
     /**

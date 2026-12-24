@@ -346,6 +346,10 @@ export const SCOPE = [
   { method: "GET", path: "/v1/settings", auth: "device" },
   { method: "POST", path: "/v1/settings", auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
+  // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
+  { method: "GET", path: "/v1/skills/proposals", auth: "device" },
+  { method: "POST", path: "/v1/skills/proposals/{proposal}/accept", auth: "device" },
+  { method: "POST", path: "/v1/skills/proposals/{proposal}/discard", auth: "device" },
   { method: "GET", path: "/v1/settings/proposals/{proposal}", auth: "device" },
   { method: "POST", path: "/v1/settings/proposals/{proposal}/accept", auth: "device" },
   { method: "POST", path: "/v1/settings/proposals/{proposal}/discard", auth: "device" },

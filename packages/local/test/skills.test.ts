@@ -5,7 +5,16 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KodelError, type RunHandle } from "@kodel-ai/pipeline-core";
-import { LocalPipelineHost, LocalSkills, projectHome, readSkillDir } from "../src";
+import {
+  acceptSkillProposal,
+  discardSkillProposal,
+  LocalPipelineHost,
+  LocalSkills,
+  listSkillProposals,
+  projectHome,
+  proposeSkill,
+  readSkillDir,
+} from "../src";
 
 let dir: string;
 let state: string;
@@ -240,5 +249,59 @@ describe("skl1a skills on a run", () => {
     expect(catalog.skills.map((s) => s.ref)).toContain("kodel.design");
     expect(catalog.problems.map((p) => p.ref)).toEqual(["project.bad"]);
     expect("problems" in (await readSkillDir(join(home.folder, "skills", "missing")))).toBe(true);
+  });
+});
+
+describe("skl3 proposals of skills", () => {
+  const ask = {
+    scope: "project" as const,
+    project: "app",
+    name: "migrations",
+    description: "How we write migrations.",
+    body: "Every migration has an up and a down step.",
+    why: "The last two runs wrote migrations without a down step.",
+    by: { role: "manager" as const },
+  };
+
+  test("skl3_a_proposal_waits_and_no_agent_is_given_it_before_it_is_accepted", async () => {
+    const kept = await proposeSkill(state, ask);
+    expect(kept.id).toMatch(/^sp_/);
+    expect((await listSkillProposals(state)).map((p) => p.id)).toEqual([kept.id]);
+    expect((await skills().catalog("worker")).skills.map((s) => s.ref)).not.toContain(
+      "project.migrations",
+    );
+    const done = await acceptSkillProposal(state, kept.id, skills());
+    expect(done.ref).toBe("project.migrations");
+    expect(done.commit).toBeUndefined();
+    const catalog = await skills().catalog("worker");
+    expect(catalog.skills.map((s) => s.ref)).toContain("project.migrations");
+    expect(await listSkillProposals(state)).toEqual([]);
+  });
+
+  test("skl3_a_node_skill_goes_to_the_node_and_a_dropped_one_nowhere", async () => {
+    const node = await proposeSkill(state, {
+      ...ask,
+      scope: "node",
+      project: undefined,
+      name: "triage",
+      roles: ["manager"],
+    });
+    await acceptSkillProposal(state, node.id);
+    expect((await skills().catalog("manager")).skills.map((s) => s.ref)).toContain("node.triage");
+    const dropped = await proposeSkill(state, { ...ask, name: "other" });
+    expect(await discardSkillProposal(state, dropped.id)).toBe(true);
+    expect(await discardSkillProposal(state, dropped.id)).toBe(false);
+  });
+
+  test("skl3_a_bad_name_or_a_secret_is_refused_not_kept", async () => {
+    const refused = async (over: Partial<typeof ask>) =>
+      ((await proposeSkill(state, { ...ask, ...over }).catch((e: unknown) => e)) as KodelError)
+        .code;
+    expect(await refused({ name: "Bad Name" })).toBe("INVALID_ARGUMENTS");
+    expect(await refused({ name: "kodel-mine" })).toBe("INVALID_ARGUMENTS");
+    expect(await refused({ body: "Use the key AKIAIOSFODNN7EXAMPLE to reach the bucket." })).toBe(
+      "INVALID_ARGUMENTS",
+    );
+    expect(await listSkillProposals(state)).toEqual([]);
   });
 });

@@ -14163,3 +14163,48 @@ span.ct-shot {
   margin: 6px 0 0;
   font-size: 12px;
 }
+
+/* The skills of a project (docs/skills.md): the catalog and the proposals that wait. */
+.ws-skill-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.ws-skill-meta {
+  display: flex;
+  gap: 12px;
+  color: var(--ws-muted);
+}
+.ws-skill-proposals {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.ws-skill-h {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ws-skill-file {
+  display: grid;
+  gap: 4px;
+}
+.ws-skill-text {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ws-skill-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

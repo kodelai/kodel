@@ -9,6 +9,7 @@ import { stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
+  acceptSkillProposal,
   addProject,
   addProjectRepository,
   addRepositoryToWorkspace,
@@ -19,6 +20,7 @@ import {
   closeForward,
   committedAgentRights,
   createManagerReads,
+  discardSkillProposal,
   enginesAgainstHead,
   findOwnManagerSession,
   findProjectRoot,
@@ -31,6 +33,7 @@ import {
   LocalPipelineHost,
   type LocalRun,
   listForwards,
+  listSkillProposals,
   listWorkspaceRecords,
   liveUsersAmong,
   loadAgentHints,
@@ -50,6 +53,7 @@ import {
   readProjectIdentity,
   readRegistry,
   readServeStatus,
+  readSkillProposal,
   readWorkspaceRecord,
   realPath,
   removeProject,
@@ -57,6 +61,7 @@ import {
   removeWorkspace,
   resolveBase,
   resolveStoragePlace,
+  type SkillProposal,
   type StoragePlace,
   servePlace,
   serveTasksOf,
@@ -2563,6 +2568,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
+      proposeSkill: async (ask) =>
+        (await import("@kodel-ai/local")).proposeSkill(base, {
+          ...ask,
+          by: {
+            role: "manager",
+            ...(input.session === undefined ? {} : { session: input.session }),
+          },
+        }),
       // Read and proposed here; only the node's own process writes a setting (TASK-9W9E).
       settings: (await import("./settings-node")).nodeSettingsService({ base }),
     };
@@ -3701,6 +3714,40 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               voice,
               dictation,
               talks,
+              // The skills agents proposed (`docs/skills.md`): a person accepts or drops each in the window.
+              skillProposals: {
+                list: async () =>
+                  (await listSkillProposals(base)).map((p) => ({
+                    id: p.id,
+                    scope: p.scope,
+                    ...(p.project === undefined ? {} : { project: p.project }),
+                    name: p.name,
+                    change: p.changes !== undefined,
+                    why: p.why,
+                    files: p.files,
+                    by: p.by.role,
+                    proposed_at: p.proposed_at,
+                  })),
+                accept: async (id) => {
+                  const proposal = await readSkillProposal(base, id);
+                  const root =
+                    proposal?.scope === "project"
+                      ? (await readRegistry(base).catch(() => undefined))?.projects.find(
+                          (p) => p.id === proposal.project,
+                        )?.path
+                      : undefined;
+                  const skills =
+                    root === undefined
+                      ? undefined
+                      : projectSkills({ root, env: { ...environment, KODEL_STATE_DIR: base } });
+                  const done = await acceptSkillProposal(base, id, skills);
+                  return {
+                    ref: done.ref,
+                    ...(done.commit === undefined ? {} : { commit: done.commit }),
+                  };
+                },
+                discard: (id) => discardSkillProposal(base, id),
+              },
               // The settings of the node and its projects (TASK-9W9E): this process is the one that writes them.
               settings: (await import("./settings-node")).nodeSettingsService({
                 base,
@@ -5529,6 +5576,72 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       );
       const text = file.text.split("\n").map(plain).join("\n");
       env.out(text.endsWith("\n") || text === "" ? text : `${text}\n`);
+    });
+
+  const skillProposals = skill
+    .command("proposals")
+    .description("The skills an agent proposed, waiting for a person to accept or drop them");
+
+  const skillProposalText = (p: SkillProposal): string =>
+    [
+      `${p.id}  ${p.scope === "node" ? "node" : `project ${plain(p.project ?? "")}`}  ${plain(p.name)}${p.changes === undefined ? " (new)" : " (a change)"}`,
+      `why: ${plain(p.why)}`,
+      ...p.files.map((f) => `--- ${plain(f.path)}\n${f.text.split("\n").map(plain).join("\n")}`),
+    ].join("\n");
+
+  skillProposals
+    .command("show [id]", { isDefault: true })
+    .description("List the proposals, or show one whole")
+    .action(async (id: string | undefined) => {
+      const base = resolveBase(env.environment ?? process.env);
+      if (id === undefined) {
+        const waiting = await listSkillProposals(base);
+        if (waiting.length === 0) env.out("no skill proposal waits\n");
+        for (const p of waiting) {
+          env.out(`${p.id}  ${p.scope}  ${plain(p.name)}  ${plain(p.why).slice(0, 80)}\n`);
+        }
+        return;
+      }
+      const p = await readSkillProposal(base, id);
+      if (p === undefined) throw new UserError(`there is no skill proposal ${plain(id)}`);
+      env.out(`${skillProposalText(p)}\n\nTo accept it: kodel skill proposals apply ${p.id}\n`);
+      env.out(`To drop it:   kodel skill proposals discard ${p.id}\n`);
+    });
+
+  skillProposals
+    .command("apply <id>")
+    .description("Accept a proposal: the skill is written where its source keeps it")
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const p = await readSkillProposal(base, id);
+      if (p === undefined) throw new UserError(`there is no skill proposal ${plain(id)}`);
+      await mustConfirm(
+        `${skillProposalText(p)}\n\nAccept it? Agents will follow these instructions.`,
+      );
+      const skills = p.scope === "project" ? await projectSkillsOf() : undefined;
+      const done = await acceptSkillProposal(base, id, skills).catch((error: unknown) => {
+        if (error instanceof KodelError) throw new UserError(plain(error.message));
+        throw error;
+      });
+      env.out(
+        done.commit === undefined
+          ? `accepted: ${plain(done.ref)}\n`
+          : `accepted: ${plain(done.ref)}, written to ${plain(done.commit)}; agents are given it once it is committed\n`,
+      );
+    });
+
+  skillProposals
+    .command("discard <id>")
+    .description("Drop a proposal")
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const p = await readSkillProposal(base, id);
+      if (p === undefined) throw new UserError(`there is no skill proposal ${plain(id)}`);
+      await mustConfirm(`Drop the proposal of the skill ${plain(p.name)}?`);
+      await discardSkillProposal(base, id);
+      env.out(`dropped: ${p.id}\n`);
     });
 
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────

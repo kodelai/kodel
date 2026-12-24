@@ -8,6 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import { SettingsProposalBody } from "./card-settings";
 import { useClient } from "./context";
 import { SectionHead } from "./settings-frame";
+import { SkillProposalsList } from "./skills-section";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -31,8 +32,9 @@ export function SettingsProposalsSection() {
     <div id="ws-settings-proposals">
       <SectionHead
         title="Proposals"
-        lead="Changes of settings a manager proposed. Nothing changes until you accept one here or in its card."
+        lead="Changes of settings and skills a manager proposed. Nothing changes until you accept one."
       />
+      <SkillProposalsList />
       {error !== undefined ? <p class="ws-bad">{error}</p> : null}
       {notice !== undefined ? <p class="ws-faint">{notice}</p> : null}
       {list === undefined ? (

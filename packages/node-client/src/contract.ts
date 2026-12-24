@@ -839,6 +839,21 @@ export interface SkillView {
   title?: string;
 }
 
+/** A skill an agent proposed (`docs/skills.md`, "Proposals"), waiting for the person. */
+export interface SkillProposalView {
+  id: string;
+  scope: "project" | "node";
+  project?: string;
+  name: string;
+  /** A change of a skill that exists; a new skill otherwise. */
+  change: boolean;
+  why: string;
+  files: { path: string; text: string }[];
+  /** Who proposed it: the node's manager or the agent of a run. */
+  by: "manager" | "worker";
+  proposed_at: string;
+}
+
 /** The skills of a role, with the ones another source shadows and the folders that break a rule. */
 export interface SkillsAnswer {
   skills: SkillView[];

@@ -61,6 +61,7 @@ export * from "./session-records";
 export * from "./session-sdk";
 export * from "./session-socket";
 export * from "./settings";
+export * from "./skill-proposals";
 export * from "./skills";
 export * from "./storage";
 export * from "./storage-paths";

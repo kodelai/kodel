@@ -41,6 +41,7 @@ import {
   type RunOverrideView,
   type RunSkipView,
   type RunStopView,
+  type SkillProposalView,
   type SkillsAnswer,
   type TaskDraftView,
   type WebDiff,
@@ -502,6 +503,12 @@ export interface HandlerOptions {
   dictation?: NodeDictation;
   /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
   settings?: SettingsService;
+  /** The skills agents proposed (`docs/skills.md`); without it those routes answer 404. */
+  skillProposals?: {
+    list(): Promise<SkillProposalView[]>;
+    accept(id: string): Promise<{ ref: string; commit?: string }>;
+    discard(id: string): Promise<boolean>;
+  };
   /** What was said with the voice of each conversation. */
   talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
@@ -4987,6 +4994,41 @@ export function createHandler(options: HandlerOptions): Handler {
    * proposal accepted (with the person's edits) or discarded from its card. A credential's value comes in a body and
    * goes to its store; no audit line, answer or note carries it.
    */
+  /** The skills agents proposed (`docs/skills.md`, "Proposals"): only a person accepts or drops one, here. */
+  const skillProposalRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const proposals = options.skillProposals;
+    if (!proposals) return fail(404, "not_found", "This node keeps no proposals of skills.");
+    const who = callerOf(device, request);
+    try {
+      switch (key) {
+        case "GET /v1/skills/proposals":
+          return json(200, { ok: true, proposals: await proposals.list() });
+        case "POST /v1/skills/proposals/{proposal}/accept": {
+          const done = await proposals.accept(params.proposal ?? "");
+          options.audit(`${who} accepted the skill proposal ${params.proposal ?? ""}: ${done.ref}`);
+          return json(200, { ok: true, ...done });
+        }
+        case "POST /v1/skills/proposals/{proposal}/discard": {
+          if (!(await proposals.discard(params.proposal ?? ""))) {
+            return fail(404, "not_found", "There is no such skill proposal.");
+          }
+          options.audit(`${who} dropped the skill proposal ${params.proposal ?? ""}`);
+          return json(200, { ok: true });
+        }
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      if (error instanceof KodelError) return fail(409, "refused", redactText(error.message));
+      throw error;
+    }
+  };
+
   const settingsRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -5619,6 +5661,9 @@ export function createHandler(options: HandlerOptions): Handler {
       if (SANDBOX_ROUTES.has(key)) return await sandboxRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
+      if (key.startsWith("GET /v1/skills/") || key.startsWith("POST /v1/skills/")) {
+        return await skillProposalRoute(key, request, device, params);
+      }
       if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
