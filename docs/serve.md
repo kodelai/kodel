@@ -190,7 +190,14 @@ serve`), see `docs/run-formats.md`.
    exit code 75 (the host, the tracker and the launcher are built once; the service manager starts it again).
 2. Read the runs (a finished run is read once and remembered: later cycles list it but do not read its state
    again) and the worker records (`kodel agent ls`). If the records cannot be read, the cycle does nothing.
-3. When a start is possible, check the environment (at most once a minute) and read the task list.
+3. When a start is possible, check the environment (at most once a minute) and read the task list. A tracker
+   other than the local one (a plugin's: GitHub, ORION) is read at most every 30 seconds: one read serves the
+   cycles in between. The next cycle reads again after a task written through the node (its window, its MCP),
+   a comment of the daemon's, a run that started or ended, and a change of the Queue the daemon did not make
+   (that cycle also takes nothing out of the Queue as gone). The local tracker is read every cycle. A start
+   reads its task again from the tracker whatever the list said, so a list up to 30 seconds old starts nothing
+   a fresh one would not; a task made or changed in the tracker itself (or approved with `kodel task approve`)
+   waits up to 30 seconds longer to be started.
 4. Plan: one pure function (`planServe`) decides what to note, resume and start, in that order.
 5. Act on each item; a failed item is logged and the next one runs.
 6. Write the daemon's record (below).
