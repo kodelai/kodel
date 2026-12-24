@@ -13,7 +13,7 @@ import type {
   WorkerEngine,
   WorkerView,
 } from "@kodel-ai/node-client";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AnalysisBadge, BacklogLane, Lane, useAnalysis } from "./analyzer";
 import { TASKS_CHANGED_EVENT } from "./approve";
 import { AttachButton, type AttachOps, ChipRow, useAttachments } from "./attachments";
@@ -74,6 +74,7 @@ import {
   useQueueView,
   WaitingLimit,
 } from "./queue-ui";
+import { Refreshing, useAgainWhile } from "./refreshing";
 import { RestartButton, useOpenSession } from "./start";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
@@ -94,7 +95,7 @@ const TASKS_SETTLE_MS = 1_500;
 export function useTasks(
   data: NodeData,
   projects: string[],
-): [ReadonlyMap<string, TaskRow[] | undefined>, () => void] {
+): [ReadonlyMap<string, TaskRow[] | undefined>, () => void, boolean] {
   const api = useClient();
   const [tasks, setTasks] = useState<ReadonlyMap<string, TaskRow[] | undefined>>(new Map());
   const [asked, setAsked] = useState(0);
@@ -109,10 +110,27 @@ export function useTasks(
     },
     [],
   );
+  // The projects whose last answer came from what the node kept while it reads the tracker again (GH-181).
+  const waiting = useRef(new Set<string>());
+  const [refreshing, setRefreshing] = useState(false);
   const readProject = useMemo(
     () =>
       tasksReader(
-        (id) => api.tasks(id).then((load) => (load.status === "ready" ? load.rows : undefined)),
+        (id) =>
+          api.tasks(id).then(
+            (load) => {
+              if (load.status === "ready" && load.refreshing === true) waiting.current.add(id);
+              else waiting.current.delete(id);
+              if (mounted.current) setRefreshing(waiting.current.size > 0);
+              return load.status === "ready" ? load.rows : undefined;
+            },
+            (error: unknown) => {
+              // A failed ask ends the wait for this project: the next change of the runs asks again.
+              waiting.current.delete(id);
+              if (mounted.current) setRefreshing(waiting.current.size > 0);
+              throw error;
+            },
+          ),
         (id, rows) => setTasks((old) => tasksAfterRead(old, id, rows)),
         (id) => mounted.current && shown.current.includes(id),
       ),
@@ -121,6 +139,9 @@ export function useTasks(
   const key = projects.join("\n");
   const said = tasksReadKey(data.projects, projects);
   useEffect(() => {
+    // A project the board no longer shows is not waited for.
+    for (const id of [...waiting.current]) if (!projects.includes(id)) waiting.current.delete(id);
+    setRefreshing(waiting.current.size > 0);
     const t = setTimeout(
       () => {
         for (const id of projects) readProject(id);
@@ -140,13 +161,12 @@ export function useTasks(
     window.addEventListener(TASKS_CHANGED_EVENT, again);
     return () => window.removeEventListener(TASKS_CHANGED_EVENT, again);
   }, []);
-  return [
-    tasks,
-    () => {
-      read.current = false;
-      setAsked((n) => n + 1);
-    },
-  ];
+  const again = useCallback(() => {
+    read.current = false;
+    setAsked((n) => n + 1);
+  }, []);
+  useAgainWhile(refreshing, again, tasks);
+  return [tasks, again, refreshing];
 }
 
 /**
@@ -1400,7 +1420,7 @@ export function Home(props: {
   const projects = data.projects
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
-  const [tasks] = useTasks(data, projects);
+  const [tasks, , refreshing] = useTasks(data, projects);
   const startsEmpty = useEmptyBoard(data, filter, tasks);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
@@ -1437,6 +1457,7 @@ export function Home(props: {
       <header class="ws-head" data-tauri-drag-region>
         <h1>New session</h1>
         <span class="ws-faint">{filter.all ? "all projects" : filter.project}</span>
+        <Refreshing on={refreshing} />
         <span class="ws-sp" />
         {canCreate ? (
           <button

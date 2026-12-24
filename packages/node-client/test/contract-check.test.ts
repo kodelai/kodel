@@ -453,6 +453,16 @@ describe("the contract of /v1 as a check", () => {
     ]);
   });
 
+  test("gh181_tasks_contract_accepts_answer_without_refreshing", async () => {
+    // The list in `answers()` has no `refreshing`; one that says so is read as well, and a wrong type is named.
+    expect(await named(answers())).toEqual([]);
+    const body = answers();
+    at<{ tasks: Obj }>(body, "/v1/projects/app/tasks").tasks.refreshing = true;
+    expect(await named(body)).toEqual([]);
+    at<{ tasks: Obj }>(body, "/v1/projects/app/tasks").tasks.refreshing = "yes";
+    expect(await named(body)).toEqual(["GET /v1/projects/{id}/tasks tasks.refreshing"]);
+  });
+
   test("an answer without the version of the API, and a refusal that is not ok, are problems", async () => {
     const body = answers();
     body["/v1/inbox"] = { ok: false, code: "nope", message: "no" };

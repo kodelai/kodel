@@ -737,6 +737,7 @@ function redactCard(slot: CardSlot, redactText: (text: string) => string): CardS
   const c = slot.card;
   return {
     status: "ready",
+    ...(slot.refreshing === true ? { refreshing: true } : {}),
     card: {
       ...c,
       title: redactText(c.title),
