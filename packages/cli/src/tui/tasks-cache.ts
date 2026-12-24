@@ -17,6 +17,12 @@ export const CARDS_KEPT = 64;
 
 type Ready<T> = Extract<T, { status: "ready" }>;
 
+/** A timer of the cache never keeps the process alive. */
+function unref<T>(timer: T): T {
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+}
+
 /** One kept answer and the read that renews it. */
 class Slot<T extends { status: string }> {
   private value: Ready<T> | undefined;
@@ -57,13 +63,15 @@ class Slot<T extends { status: string }> {
     // A renewal that ends within the grace is answered fresh: a quick tracker never shows as "refreshing".
     const flight = this.flight;
     if (flight !== undefined) await this.within(flight);
-    const value = this.value ?? kept;
+    // A write dropped what was kept while this answer waited: the old value must not go out as fresh.
+    if (this.value === undefined) return await this.get();
+    const value = this.value;
     return (this.flight === undefined ? value : { ...value, refreshing: true }) as T;
   }
 
   private within(flight: Promise<T>): Promise<void> {
     return new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, this.grace);
+      const timer = unref(setTimeout(resolve, this.grace));
       const done = () => {
         clearTimeout(timer);
         resolve();
@@ -76,7 +84,7 @@ class Slot<T extends { status: string }> {
   private limited(): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       // The readers never throw: their failures are answers, so this one is an answer too.
-      const timer = setTimeout(() => resolve(this.late), this.limit);
+      const timer = unref(setTimeout(() => resolve(this.late), this.limit));
       this.read().then(
         (answer) => {
           clearTimeout(timer);

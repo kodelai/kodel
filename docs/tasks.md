@@ -88,6 +88,8 @@ clock, not the number of windows open: at most one read of the list in 15 second
   after at most 15 seconds.
 - A failed read is never kept: the window gets the error when the node has nothing kept, and the node tries again
   after 15 seconds. The terminal UI reads the tracker itself, as before.
+- What the node decides by itself reads the tracker past what it keeps: whether a task may go into the Queue, what the
+  cancel dialog says of the task, what the analyzer reads.
 
 ## Several task sources
 

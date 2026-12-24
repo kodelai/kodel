@@ -195,6 +195,38 @@ describe("the node's cache of tasks", () => {
     expect(await cache.card("A-1")).toMatchObject({ status: "failed" });
   });
 
+  test("gh181_tasks_cache_a_drop_during_the_grace_never_answers_the_old_list", async () => {
+    const clock = { t: 1_000 };
+    let n = 0;
+    let slow: Promise<void> | undefined;
+    const cache = createTasksCache(
+      {
+        list: async () => {
+          n += 1;
+          const mine = n;
+          if (slow) await slow;
+          return ready(mine);
+        },
+        card: async () => card(1),
+      },
+      () => clock.t,
+    );
+    await cache.list();
+    clock.t += TASKS_FRESH_MS;
+    let open: () => void = () => undefined;
+    slow = new Promise<void>((r) => {
+      open = r;
+    });
+    const asked = cache.list();
+    // Another window wrote while this answer waited for the renewal.
+    cache.drop();
+    slow = undefined;
+    open();
+    const answer = await asked;
+    expect(answer).not.toMatchObject({ problems: 1 });
+    expect(answer).toMatchObject({ status: "ready" });
+  });
+
   test("gh181_tasks_cache_is_per_project", async () => {
     const a = setup();
     const b = setup();
@@ -296,6 +328,25 @@ describe("the readers a node gives its windows", () => {
     await readers.loadTasks?.();
     expect(calls.list).toBeGreaterThan(before);
     expect(tuiTaskOptions(h as never, 0).dropTasks).toBeUndefined();
+  });
+
+  test("gh181_node_decisions_read_the_tracker_past_the_cache", async () => {
+    const { tuiTaskOptions } = await import("../src/tui/tasks-open");
+    const { calls, h } = handle();
+    const readers = tuiTaskOptions(h as never, 0, () => 1);
+    await readers.loadTask?.("A-1");
+    await readers.loadTask?.("A-1");
+    expect(calls.get).toBe(1);
+    // The queue, a cancel and the analyzer ask the tracker each time, and leave the windows' cache as it was.
+    await readers.loadTaskNow?.("A-1");
+    await readers.loadTaskNow?.("A-1");
+    expect(calls.get).toBe(3);
+    const lists = calls.list;
+    await readers.loadTasksNow?.();
+    expect(calls.list).toBeGreaterThan(lists);
+    await readers.loadTask?.("A-1");
+    expect(calls.get).toBe(3);
+    expect(tuiTaskOptions(h as never, 0).loadTaskNow).toBeUndefined();
   });
 
   test("gh181_the_terminal_reads_the_tracker_itself", async () => {

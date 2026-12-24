@@ -1982,6 +1982,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The first window finds the tasks read already; a failure is the window's to show.
     warmTasks(taskReaders);
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
+    if (taskReaders.loadTasksNow !== undefined && taskReaders.loadTaskNow !== undefined) {
+      api = { ...api, tasksNow: taskReaders.loadTasksNow, taskNow: taskReaders.loadTaskNow };
+    }
     // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
     api.runViews = async (runId) => {
       const { loadPluginSteps, loadScreenPlugins, runPluginViews } = await import(
@@ -3837,7 +3840,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   isOpen: async (key: string) => {
                     const web = webs.get(view.id);
                     if (web?.api.task === undefined) return undefined;
-                    const slot = await web.api.task(key).catch(() => undefined);
+                    // What the queue takes is decided by the tracker now, not by what the windows were shown.
+                    const slot = await (web.api.taskNow ?? web.api.task)(key).catch(
+                      () => undefined,
+                    );
                     if (slot === undefined || slot.status === "loading") return undefined;
                     // A task the project cannot read is not one of its open tasks.
                     if (slot.status === "failed") return false;

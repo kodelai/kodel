@@ -126,6 +126,9 @@ export function tuiTaskOptions(
 > & {
   /** What the node kept of the tasks goes (all, or one task's card too): a change was made that these writers do not see. */
   dropTasks?: (key?: string) => void;
+  /** The trackers' answer now, past the cache: for the node's own decisions (the queue, a cancel, the analyzer). */
+  loadTasksNow?: () => Promise<TasksLoad>;
+  loadTaskNow?: (key: string) => Promise<CardSlot>;
 } {
   if (from === "demo") {
     // The sample comments live as long as this call: nothing is written anywhere.
@@ -155,7 +158,13 @@ export function tuiTaskOptions(
         );
   const drop = (key?: string) => cache?.drop(key);
   return {
-    ...(cache === undefined ? {} : { dropTasks: drop }),
+    ...(cache === undefined
+      ? {}
+      : {
+          dropTasks: drop,
+          loadTasksNow: () => loadTasks(from),
+          loadTaskNow: (key: string) => loadTask(from, key),
+        }),
     loadTasks: () => (cache === undefined ? loadTasks(from) : cache.list()),
     loadTask: (key) => (cache === undefined ? loadTask(from, key) : cache.card(key)),
     ...(comment === undefined
