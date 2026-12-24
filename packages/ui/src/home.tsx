@@ -74,6 +74,7 @@ import {
   useQueueView,
   WaitingLimit,
 } from "./queue-ui";
+import { useSkills } from "./skills";
 import { RestartButton, useOpenSession } from "./start";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
@@ -1015,6 +1016,8 @@ function Composer(props: {
 
   const worker = mode === "worker";
   const [workerEngines, workerEngine, setWorkerEngine] = useWorkerEngines(worker ? project : "");
+  // The `/` menu: the skills the agent of the session will have (a worker's project, or the node's manager).
+  const skills = useSkills(worker ? { kind: "worker", project } : { kind: "manager" });
   const filesOn =
     platform.fileUpload !== false &&
     // the first message's files go to a draft the node's manager service keeps, for a worker too
@@ -1143,6 +1146,7 @@ function Composer(props: {
           onSend={send}
           canSend={canSend}
           placeholder={worker ? "What should the worker do?" : "Ask the manager…"}
+          skills={skills}
           label={worker ? "Task for a worker" : "Message to the manager"}
           sendLabel={worker ? "Create the task" : "Start a manager session"}
           {...(filesOn

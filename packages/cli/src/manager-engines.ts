@@ -491,6 +491,13 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
     return settings();
   };
   const sleep = managerTestSleepFrom(deps.environment);
+  // The manager's `/` menu: the skills of the node and of kodel offered to a manager (`docs/skills.md`).
+  service.skills = async () => {
+    const skills = projectSkills({ env: { ...deps.environment, KODEL_STATE_DIR: deps.base } });
+    if (skills === undefined) return { skills: [], shadowed: [], problems: [] };
+    const { skillsAnswer } = await import("./web/skills");
+    return skillsAnswer(skills, "manager");
+  };
   return sleep === undefined ? service : withTestSleep(service, sleep);
 }
 

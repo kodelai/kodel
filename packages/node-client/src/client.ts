@@ -131,6 +131,7 @@ import type {
   SettingsApplied,
   SettingsChangeBody,
   SetupTryView,
+  SkillsAnswer,
   SourceCountView,
   SourcePoliciesInput,
   SourcePolicyView,
@@ -1677,6 +1678,8 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** The skills of the node's manager: the `/` menu of a manager conversation (`docs/skills.md`). */
+    managerSkills: () => call<SkillsAnswer & { ok: true }>("GET", "/v1/managers/skills"),
     /**
      * Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks a ready one of
      * `managerEngines()`, `model` one of its models (none: the engine's own default).
@@ -1956,6 +1959,12 @@ export function createNodeClient(options: NodeClientOptions) {
     worker: (wid: string, project?: string) =>
       call<{ worker: WorkerView }>("GET", worker(wid, project)).then((r) => r.worker),
     /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
+    /** The skills of the project for a role (`docs/skills.md`): the `/` menu of a worker session, the Skills screen. */
+    projectSkills: (role?: "worker" | "manager", project?: string) =>
+      call<SkillsAnswer & { ok: true }>(
+        "GET",
+        `${projectApi(project)}/skills${role === undefined ? "" : `?role=${role}`}`,
+      ),
     workerEngines: (project?: string) =>
       call<{ engines: WorkerEngine[] }>("GET", `${projectApi(project)}/engines`).then(
         (r) => r.engines,

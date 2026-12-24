@@ -41,6 +41,7 @@ import {
   type RunOverrideView,
   type RunSkipView,
   type RunStopView,
+  type SkillsAnswer,
   type TaskDraftView,
   type WebDiff,
   type WebDiffRow,
@@ -453,6 +454,8 @@ export interface WebApi {
    * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
    */
   pipelines?: WebPipelines;
+  /** The project's skills for a role (`docs/skills.md`). Absent where the server reads none (the demo). */
+  skills?: { list(role?: "worker" | "manager"): Promise<SkillsAnswer> };
 }
 
 /** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
@@ -3103,6 +3106,15 @@ function projectRoutes(
         audit(`device ${device.id} stopped the session ${wid}`);
         return json(200, { ok: true });
       }
+      case "GET /v1/projects/{id}/skills": {
+        if (!api.skills) return json(200, { ok: true, skills: [], shadowed: [], problems: [] });
+        const role = request.query.get("role");
+        if (role !== null && role !== "worker" && role !== "manager") {
+          return fail(400, "bad_request", "role is worker or manager.");
+        }
+        const listed = await api.skills.list(role ?? undefined);
+        return json(200, { ok: true, ...redactDeep(listed, redact) });
+      }
       case "GET /v1/projects/{id}/pipelines": {
         if (!api.pipelines) return noPipelines();
         const list = await api.pipelines.list();
@@ -3786,6 +3798,10 @@ export function createHandler(options: HandlerOptions): Handler {
       switch (key) {
         case "GET /v1/managers/engines":
           return json(200, { ok: true, engines: await service.engines() });
+        case "GET /v1/managers/skills": {
+          const listed = (await service.skills?.()) ?? { skills: [], shadowed: [], problems: [] };
+          return json(200, { ok: true, ...listed });
+        }
         case "GET /v1/node/manager": {
           if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
           return json(200, { ok: true, settings: await service.settings() });

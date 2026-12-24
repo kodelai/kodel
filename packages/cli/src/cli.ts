@@ -2053,6 +2053,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const { webPipelines } = await import("./web/pipelines");
       api = { ...api, pipelines: webPipelines(h) };
     }
+    // The skills of the project for a role: the `/` menu of a session (`docs/skills.md`).
+    {
+      const { skillsAnswer } = await import("./web/skills");
+      const skills = projectSkills({ root, env: env.environment ?? process.env });
+      if (skills !== undefined) {
+        api = { ...api, skills: { list: (role) => skillsAnswer(skills, role) } };
+      }
+    }
     // Where a run or a session works (RWSP): the same folders the manager's workspace tools read.
     {
       const { webWorkspaces } = await import("./manager-workspaces");

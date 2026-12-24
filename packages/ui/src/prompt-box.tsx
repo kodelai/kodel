@@ -4,10 +4,12 @@
  * manager or a worker, the run's feed. What it holds and what a send does stay with the place (its draft, its call);
  * the box, its height, the keys and the send button are the same everywhere.
  */
+import type { SkillView } from "@kodel-ai/node-client";
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DictationButton, DictationWave, useDictation } from "./dictation";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
+import { skillsMatching } from "./skills";
 
 export function PromptBox(props: {
   /** The id of the field; the send button's is `sendId`. */
@@ -46,6 +48,8 @@ export function PromptBox(props: {
   sendTitle?: string;
   /** Whose field this is, when the box is reused for another one (a manager, a worker): a dictation ends with it. */
   scope?: string;
+  /** The skills `/` offers (`docs/skills.md`): a pick puts `/<name> ` in the field, and the send calls it. */
+  skills?: readonly SkillView[];
 }) {
   const own = useRef<HTMLTextAreaElement>(null);
   const field = props.field ?? own;
@@ -67,6 +71,41 @@ export function PromptBox(props: {
     }
     if (props.canSend) props.onSend();
   };
+  // The `/` menu: open while the field is `/` and the start of a name; Esc closes it until the text changes.
+  const [closedAt, setClosedAt] = useState<string | undefined>(undefined);
+  const [pick, setPick] = useState(0);
+  const menu =
+    props.skills === undefined || closedAt === props.value
+      ? []
+      : skillsMatching(props.value, props.skills);
+  const at = Math.min(pick, Math.max(menu.length - 1, 0));
+  const choose = (skill: SkillView) => {
+    props.onInput(`/${skill.agent_name} `);
+    setPick(0);
+    field.current?.focus();
+  };
+  const keys = sendOnEnter(send);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (menu.length > 0) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setPick((at + (e.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length);
+        return;
+      }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        e.preventDefault();
+        const skill = menu[at];
+        if (skill !== undefined) choose(skill);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setClosedAt(props.value);
+        return;
+      }
+    }
+    keys(e);
+  };
   // The text was put in through `onInput`: this render's `onSend` is the one that sees it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `sendAfter` is the trigger; `onSend` is read as it is now
   useEffect(() => {
@@ -79,6 +118,31 @@ export function PromptBox(props: {
       class={`ws-cbox${props.boxClass ? ` ${props.boxClass}` : ""}${recording ? " dict-rec" : ""}`}
     >
       {recording ? null : props.above}
+      {menu.length > 0 && !recording ? (
+        <div class="ws-skillmenu" id={`${props.id}-skills`} role="listbox" aria-label="Skills">
+          {menu.map((skill, i) => (
+            <button
+              key={skill.ref}
+              type="button"
+              role="option"
+              aria-selected={i === at}
+              class={`ws-skillopt${i === at ? " on" : ""}`}
+              data-skill={skill.agent_name}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => choose(skill)}
+            >
+              <span class="ws-skillname">
+                /{skill.agent_name}
+                {skill.args === undefined ? null : <span class="ws-skillargs"> {skill.args}</span>}
+              </span>
+              <span class="ws-skilldesc">{skill.title ?? skill.description}</span>
+              <span class="ws-skillsrc">
+                {skill.source === "plugin" ? skill.plugin : skill.source}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       <textarea
         ref={field}
         id={props.id}
@@ -90,7 +154,10 @@ export function PromptBox(props: {
         aria-label={props.label}
         {...PLAIN_TEXT}
         onInput={(e) => props.onInput((e.target as HTMLTextAreaElement).value)}
-        onKeyDown={sendOnEnter(send)}
+        onKeyDown={onKeyDown}
+        {...(menu.length > 0
+          ? { "aria-controls": `${props.id}-skills`, "aria-expanded": true }
+          : {})}
         {...(props.onPaste === undefined ? {} : { onPaste: props.onPaste })}
       />
       <div class="ws-cbar">

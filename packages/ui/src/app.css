@@ -2975,6 +2975,54 @@ body:has(.ws) {
   display: grid;
   gap: 6px;
 }
+/* The `/` menu of a field: the skills a session's agent may call (docs/skills.md). */
+.ws-skillmenu {
+  display: grid;
+  gap: 1px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  padding: 4px;
+  background: var(--ws-bg);
+}
+.ws-skillopt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  text-align: left;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ws-ink);
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-skillopt.on,
+.ws-skillopt:hover {
+  background: var(--ws-hover);
+}
+.ws-skillname {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.ws-skillargs {
+  color: var(--ws-muted);
+}
+.ws-skilldesc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-skillsrc {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
 .ws-cbox.m-manager {
   border-color: var(--ws-mgr);
   box-shadow: 0 0 0 3px var(--ws-mgr-soft);

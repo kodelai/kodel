@@ -820,6 +820,32 @@ export interface EngineFactsView {
  * An engine a session or a run can be driven with in a project (`GET /v1/projects/{id}/engines`): every `worker: sdk`
  * engine of the project, ready or not. A node older than these facts sends only `name`, `default` and `needs_confirm`.
  */
+/** A skill an agent of a role may call (`docs/skills.md`): the `/` menu of a session lists them. */
+export interface SkillView {
+  /** How a pipeline and the window name it: `project.migrations`, `kodel.design`. */
+  ref: string;
+  /** What the agent calls: `/<agent_name>`. */
+  agent_name: string;
+  source: "project" | "node" | "kodel" | "plugin";
+  plugin?: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit?: boolean;
+  /** The first 12 characters of the version's hash. */
+  version: string;
+  /** What it takes after its name, where kodel's own skill says. */
+  args?: string;
+  /** The label of a skill of kodel's own. */
+  title?: string;
+}
+
+/** The skills of a role, with the ones another source shadows and the folders that break a rule. */
+export interface SkillsAnswer {
+  skills: SkillView[];
+  shadowed: { ref: string; by: string }[];
+  problems: { ref: string; problems: string[] }[];
+}
+
 export interface WorkerEngine extends Partial<EngineFactsView> {
   name: string;
   /** The first one ready (claude when it is). */

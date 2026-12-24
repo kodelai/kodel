@@ -316,6 +316,7 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/workers/{wid}/task/draft"),
     json("POST", "/v1/projects/{id}/workers/{wid}/task"),
     json("GET", "/v1/projects/{id}/engines"),
+    json("GET", "/v1/projects/{id}/skills"),
     json("GET", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis/stop"),
@@ -333,6 +334,7 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/tasks/{key}/approve"),
     // Manager sessions of the node (TASK-W6WY).
     json("GET", "/v1/managers/engines"),
+    json("GET", "/v1/managers/skills"),
     json("GET", "/v1/managers"),
     json("POST", "/v1/managers"),
     json("GET", "/v1/managers/{manager}"),
