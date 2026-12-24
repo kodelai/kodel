@@ -829,32 +829,44 @@ async function contentWidth(page: Page): Promise<number> {
 }
 
 /**
- * Lays a page out at the window's size (`size`), or back at its own when it is no longer the person's (only a page this
- * did lay out: an agent's own `resize` stays). A page whose content is wider than the window is laid out at that width
- * (up to an agent's) with the window's proportions, so the picture is shrunk to the window instead of cut off. `again`
- * measures it anew (a new document). Whether its size changed: the picture is cast again at the new size.
+ * Lays a page out at the window's size (`size`, read when it runs), or back at its own when it is no longer the
+ * person's (only a page this did lay out: an agent's own `resize` stays). A page whose content is wider than the window
+ * is laid out at that width (up to an agent's) with the window's proportions, so the picture is shrunk to the window
+ * instead of cut off. `again` measures it anew (a new document) and only ever widens it: shrinking it first would
+ * resize the page on every load (a page that reloads on a resize would never stop). A fit that another one replaced
+ * while it measured (a new size, the page given back) changes nothing more. Whether its size changed: the picture is
+ * cast again at the new size. The callers run one fit at a time.
  */
 async function fitPage(
   page: Page,
-  size: { width: number; height: number } | undefined,
+  sizeNow: () => { width: number; height: number } | undefined,
   fitted: WeakMap<Page, { width: number; height: number }>,
   again = false,
 ): Promise<boolean> {
   if (page.isClosed()) return false;
   const now = page.viewportSize();
+  const size = sizeNow();
+  const moved = () => {
+    const after = page.viewportSize();
+    return after?.width !== now?.width || after?.height !== now?.height;
+  };
   if (size !== undefined) {
     const was = fitted.get(page);
     if (!again && was?.width === size.width && was.height === size.height) return false;
     fitted.set(page, size);
-    if (now?.width !== size.width || now.height !== size.height)
+    const widened =
+      now !== null &&
+      now.width > size.width &&
+      Math.abs(now.height - Math.round((size.height * now.width) / size.width)) <= 1;
+    if (!(again && widened) && (now?.width !== size.width || now.height !== size.height))
       await page.setViewportSize(size).catch(() => undefined);
     const wide = Math.min(await contentWidth(page), Math.max(size.width, VIEWPORT.width));
-    if (wide > size.width) {
+    if (fitted.get(page) !== size || sizeNow() !== size || page.isClosed()) return moved();
+    if (wide > (page.viewportSize()?.width ?? size.width)) {
       const height = Math.round((size.height * wide) / size.width);
       await page.setViewportSize({ width: wide, height }).catch(() => undefined);
     }
-    const after = page.viewportSize();
-    return after?.width !== now?.width || after?.height !== now?.height;
+    return moved();
   }
   if (!fitted.has(page)) return false;
   fitted.delete(page);
@@ -1221,14 +1233,21 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
   let wanted: { width: number; height: number } | undefined;
   const fitted = new WeakMap<Page, { width: number; height: number }>();
   const personal = (p: Page) => held.has(idOf(p)) || owner.get(p) === undefined;
-  const fit = async (page: Page | undefined = active, again = false) => {
-    if (page === undefined) return;
-    if (await fitPage(page, personal(page) ? wanted : undefined, fitted, again)) {
-      if (page === active) {
-        await stopCast();
-        await recast();
-      }
-    }
+  // One fit at a time, with its new cast: two at once would lay a page out at an old size or cast it twice.
+  let fitting: Promise<void> = Promise.resolve();
+  const fit = (page: Page | undefined = active, again = false): Promise<void> => {
+    if (page === undefined) return fitting;
+    fitting = fitting
+      .then(async () => {
+        if (await fitPage(page, () => (personal(page) ? wanted : undefined), fitted, again)) {
+          if (page === active) {
+            await stopCast();
+            await recast();
+          }
+        }
+      })
+      .catch(() => undefined);
+    return fitting;
   };
   /** A page becomes a session's: its view is told (its Playwright adds the page to its tabs at once). */
   const claim = (page: Page, session: string) => {
@@ -1594,10 +1613,11 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         }
         if (e.kind === "close_page") {
           const found = pageById(e.id);
-          // The person closes a page they drive or a free one, never an agent's; the last one too: the shared browser
-          // waits for an address with no page, as it starts.
+          // The person closes a page they drive or a free one, never an agent's. The last one too when it is no agent's
+          // (the shared browser waits for an address with no page, as it starts); an agent's last page stays for it.
           if (found === undefined) return;
           if (owner.get(found) !== undefined && !held.has(idOf(found))) return;
+          if (owner.get(found) !== undefined && live().length < 2) return;
           if (active === found) active = live().find((p) => p !== found);
           await found.close().catch(() => undefined);
           await tellPages();
@@ -1739,6 +1759,8 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     if (view.fresh !== undefined)
       return text("This step works in a clean browser of its own.", true);
     owner.set(page, session);
+    // an agent's page is laid out at its own size again
+    void fit(page);
     for (const fn of listeners.get(session) ?? []) fn(page);
     const client = await view.client;
     const mine = live().filter((p) => owner.get(p) === session);
@@ -1956,13 +1978,20 @@ export default {
     /** The window's size, which the page is laid out at while the person drives it. */
     let wanted: { width: number; height: number } | undefined;
     const fitted = new WeakMap<Page, { width: number; height: number }>();
-    const fit = async (again = false) => {
-      const page = active;
-      if (page === undefined) return;
-      if (await fitPage(page, person ? wanted : undefined, fitted, again)) {
-        await stopCast();
-        await recast();
-      }
+    // One fit at a time, with its new cast (see the workspace's).
+    let fitting: Promise<void> = Promise.resolve();
+    const fit = (again = false, page: Page | undefined = active, back = false): Promise<void> => {
+      fitting = fitting
+        .then(async () => {
+          if (page === undefined) return;
+          const size = () => (person && !back ? wanted : undefined);
+          if ((await fitPage(page, size, fitted, again)) && page === active) {
+            await stopCast();
+            await recast();
+          }
+        })
+        .catch(() => undefined);
+      return fitting;
     };
 
     /** The person's input on the active page (only while they drive). */
@@ -1981,7 +2010,7 @@ export default {
           if (found === undefined) return;
           const was = active;
           active = found;
-          if (was !== undefined) await fitPage(was, undefined, fitted);
+          if (was !== undefined) await fit(false, was, true);
           await fit();
           await found.bringToFront().catch(() => undefined);
           await tellPages();

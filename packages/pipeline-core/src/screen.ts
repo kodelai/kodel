@@ -116,7 +116,7 @@ export const screenInputSchema = z.discriminatedUnion("kind", [
         .optional(),
     })
     .strict(),
-  /** Closes a page; the last one stays. */
+  /** Closes a page; an agent keeps its last one, a workspace's browser may have no page of nobody's left. */
   z.object({ kind: z.literal("close_page"), id: z.string().min(1).max(64) }).strict(),
   /**
    * The size of the window's picture, in CSS pixels: a page the person uses (theirs, or nobody's in a workspace's

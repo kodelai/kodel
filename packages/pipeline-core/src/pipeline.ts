@@ -264,15 +264,11 @@ export const topSchema = z
         max_attempts: positiveInt.optional(),
         plugins: pluginStepOptionsSchema
           .optional()
-          .describe(
-            "What every step sets for plugins: { <plugin>: { <option>: value } }, checked against the plugin's step_options.",
-          ),
+          .describe("Plugin options of every step: { <plugin>: { <option>: value } }."),
       })
       .strict()
       .optional()
-      .describe(
-        "Values for timeout, max_consecutive_failures, max_attempts and plugins that a node does not set.",
-      ),
+      .describe("Values of these fields for the nodes that do not set them."),
     tools: toolListSchema
       .optional()
       .describe(
@@ -338,11 +334,7 @@ export const commonNodeShape = {
       'Agent steps only. Added to the pipeline\'s tools in order; "!*" first: only its own.',
     ),
   push: z.boolean().optional().describe("true: a plugin may push the run's branch from this step."),
-  plugins: pluginStepOptionsSchema
-    .optional()
-    .describe(
-      "What this step sets for plugins, over defaults.plugins: { browser: { context: fresh } }. Whether the step may call a plugin is its tools, not this.",
-    ),
+  plugins: pluginStepOptionsSchema.optional().describe("Plugin options over defaults.plugins."),
   stage: nonEmpty.optional().describe("The step's stage; on every node when there are stages."),
   owner: ownerSchema.optional().describe("The roles that own this step instead of its stage's."),
 };

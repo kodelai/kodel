@@ -318,7 +318,7 @@ export function LiveScreen(props: LiveScreenProps) {
                   </span>
                 ) : null}
               </button>
-              {driving && (view.pages.length > 1 || shared) ? (
+              {driving && (view.pages.length > 1 || (shared && p.owner === undefined)) ? (
                 <button
                   type="button"
                   class="ls-tab-x"

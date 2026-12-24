@@ -1204,6 +1204,10 @@ export function Workspace(props: {
   layoutRef.current = layout;
   // A phone's panels put aside stay open; a wider screen shows them all the same.
   const aside = phone && layout.hidden === true && layout.cols.length > 0;
+  // A wider screen shows them, and forgets that they were put aside.
+  useEffect(() => {
+    if (!phone && layout.hidden === true) setLayout((l) => hidePanels(l, false));
+  }, [phone, layout.hidden]);
 
   // A narrower window, or a wider left column, shrinks the panels; they never grow back by themselves.
   const [room, setRoom] = useState(roomNow);

@@ -578,6 +578,12 @@ export function SentFiles(props: {
 }) {
   const platform = usePlatform();
   const [opened, setOpened] = useState<Opened | undefined>(undefined);
+  // a video's address is freed with the viewer, however it goes (closed, or the chat drawn away)
+  useEffect(() => {
+    if (opened?.kind !== "video") return;
+    const url = opened.url;
+    return () => URL.revokeObjectURL(url);
+  }, [opened]);
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [problem, setProblem] = useState<string | undefined>(undefined);
@@ -645,10 +651,7 @@ export function SentFiles(props: {
         <Viewer
           opened={opened}
           onSave={() => void save(opened, opened.kind === "video" ? opened.bytes : undefined)}
-          onClose={() => {
-            if (opened.kind === "video") URL.revokeObjectURL(opened.url);
-            setOpened(undefined);
-          }}
+          onClose={() => setOpened(undefined)}
         />
       )}
     </div>
