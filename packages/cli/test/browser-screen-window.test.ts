@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { castFor, screenInSchema } from "@kodel-ai/pipeline-core";
 import {
   EMPTY_SCREEN,
+  screenAccess,
   screenRefOf,
   screenStatusWords,
   screenWinId,
@@ -10,6 +11,25 @@ import {
 import { EMPTY, hereOf, openFromMain, panelsOf } from "../../ui/src/panels-model";
 
 describe("browser the screen opens in a panel", () => {
+  test("wsbr_take_control_only_for_an_agents_page", () => {
+    const page = { id: "p1", title: "Shop", url: "http://127.0.0.1:4601/" };
+    // A session's browser is its agent's: taken over first.
+    expect(screenAccess({ ...EMPTY_SCREEN, pages: [page], active: "p1" }, "open")).toEqual({
+      driving: false,
+      agents: true,
+      free: false,
+    });
+    const shared = { ...EMPTY_SCREEN, shared: true as const };
+    // A workspace's browser with no page, or a page of nobody's: the person's at once.
+    expect(screenAccess(shared, "open").free).toBe(true);
+    expect(screenAccess({ ...shared, pages: [page], active: "p1" }, "open").free).toBe(true);
+    // An agent's page there is taken over first.
+    const theirs = { ...shared, pages: [{ ...page, owner: "kx-w1" }], active: "p1" };
+    expect(screenAccess(theirs, "open")).toEqual({ driving: false, agents: true, free: false });
+    // Nothing is usable while the browser does not run.
+    expect(screenAccess(shared, "closed").free).toBe(false);
+  });
+
   test("browser_a_screen_panel_id_names_its_run_or_session_plugin_and_title", () => {
     const run = { where: { project: "p", run: "r_1" }, plugin: "browser", title: "Browser" };
     const session = { where: { project: "p", worker: "w1" }, plugin: "browser", title: "Browser" };
@@ -20,7 +40,7 @@ describe("browser the screen opens in a panel", () => {
   });
 
   test("browser_the_status_line_says_who_drives_and_what_waits", () => {
-    expect(screenStatusWords(EMPTY_SCREEN, "closed").word).toBe("Not running");
+    expect(screenStatusWords(EMPTY_SCREEN, "closed").word).toBe("Stopped");
     const idle = {
       ...EMPTY_SCREEN,
       pages: [{ id: "p1", title: "Sign in", url: "http://127.0.0.1:4601/login" }],

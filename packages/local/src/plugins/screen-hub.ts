@@ -243,8 +243,8 @@ export class Screen {
           this.source?.notify("screen.input", msg.e);
           return;
         }
-        // A workspace's browser with no page yet (a person started it): a watcher opens the first, and drives it.
-        if (msg.e.kind === "new_page" && this.o.shared === true && this.pages.length === 0) {
+        // A workspace's browser: any watcher opens a page of its own (nobody's), and drives it; the agents' pages stay.
+        if (msg.e.kind === "new_page" && this.o.shared === true) {
           this.takeNew = true;
           this.source?.notify("screen.input", msg.e);
           return;

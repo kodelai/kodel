@@ -1067,10 +1067,12 @@ signed in to, the next finds signed in; a person may start it with no session at
   person). `KODEL_SIDECAR_IDLE_MAX_S` in the node's environment caps `idle_stop_s`. A session that ends leaves it.
 - **Several sessions.** Each call carries its session (`ctx.session`, `kx-<wid>` or `kw-<run>`), and so do the hooks
   (`step.session`); `host.onSessionEnd(fn)` is told when a session left. The steps of different sessions go on at once.
-- **The screen** is the workspace's: each page names its session (`owner`) or nobody's. The person takes one page at a
-  time; a call of a session whose page they hold is refused (`SCREEN_HELD_BY_PERSON`), another session's goes on. A page
-  the person opens while they drive is theirs. A session's windows watch it through the session's server; the window of
-  the workspace (the Workspace panel's Browser row) watches it through the node, with no session.
+- **The screen** is the workspace's: each page names its session (`owner`) or nobody's. The person takes an agent's
+  page over (Take control) and gives it back; a page of nobody's, or none yet, they use at once and let go (Release). A
+  call of a session whose page they hold is refused (`SCREEN_HELD_BY_PERSON`), another session's goes on. A page the
+  person opens is theirs. A session's windows watch it through the session's server; the workspace's (the Browser tile
+  of the Workspace panel, with a dot for whether it runs) watches it through the node, with no session, and starts a
+  stopped one; a start that fails says why (the sidecar not installed, say) and leaves it stopped.
 - **What it restores.** `host.state.save(bytes)` / `host.state.load()` (inside a hook or a call) keep what it needs
   after a restart: kodel writes it in the state base's secrets (`secrets/sidecars/…`, 0600, closed to every sandbox), as
   secret as a sign-in, since it holds cookies. In `none`, where nothing is fenced from the agent, nothing is kept.

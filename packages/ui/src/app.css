@@ -14419,6 +14419,9 @@ span.ct-shot {
   color: var(--muted);
   text-align: center;
 }
+.ls-empty p {
+  margin: 0 0 12px;
+}
 .ls-typing {
   position: absolute;
   left: 0;
@@ -14530,15 +14533,12 @@ span.ct-shot {
 .ls-tab.on .ls-owner {
   background: var(--ws-sunk, var(--band));
 }
-.wh-screen {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 0;
-  border-top: 1px solid var(--ws-line, var(--line));
-}
-.wh-screen .ws-faint {
-  flex: 1;
+.wh-big .ls-state {
+  padding: 0;
+  background: none;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ws-muted, var(--muted));
 }
 .tf-ls .ls-chip {
   display: flex;

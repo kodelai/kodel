@@ -206,14 +206,35 @@ export const SCREEN_WINDOW_EVENT = "kodel:screen-window";
 export interface ScreenWindowDetail {
   project: string;
   id: string;
+  /** In a panel of its own, beside the one it was opened from (not inside it). */
+  apart?: boolean;
 }
 
-export function openScreenWindow(r: ScreenRef): void {
+export function openScreenWindow(r: ScreenRef, o: { apart?: boolean } = {}): void {
   window.dispatchEvent(
     new CustomEvent<ScreenWindowDetail>(SCREEN_WINDOW_EVENT, {
-      detail: { project: r.where.project, id: screenWinId(r) },
+      detail: {
+        project: r.where.project,
+        id: screenWinId(r),
+        ...(o.apart === true ? { apart: true } : {}),
+      },
     }),
   );
+}
+
+/**
+ * Who may use the page shown. A session's browser is its agent's: the person takes it over first (Take control). In a
+ * workspace's browser only an agent's page is taken over; a page of nobody's, or none yet, is the person's at once.
+ */
+export function screenAccess(
+  v: ScreenView,
+  conn: "connecting" | "open" | "closed",
+): { driving: boolean; agents: boolean; free: boolean } {
+  const driving = v.holder === "person";
+  const shared = v.shared === true;
+  const active = v.pages.find((p) => p.id === v.active);
+  const agents = !shared || active?.owner !== undefined;
+  return { driving, agents, free: conn === "open" && shared && !driving && !agents };
 }
 
 /** The words of a screen's status line: who drives and what happens now. */
@@ -221,8 +242,7 @@ export function screenStatusWords(
   v: ScreenView,
   conn: "connecting" | "open" | "closed",
 ): { word: string; tone: "off" | "on" | "you" | "ask"; detail?: string } {
-  if (conn !== "open")
-    return { word: conn === "closed" ? "Not running" : "Connecting", tone: "off" };
+  if (conn !== "open") return { word: conn === "closed" ? "Stopped" : "Connecting", tone: "off" };
   if (v.holder === "person") return { word: "You drive", tone: "you" };
   if (v.handoff !== null) return { word: "Needs you", tone: "ask", detail: v.handoff };
   if (v.busy !== null) return { word: "Agent", tone: "on", detail: v.busy };

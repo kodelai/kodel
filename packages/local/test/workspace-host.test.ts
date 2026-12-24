@@ -184,8 +184,7 @@ describe("wsbr the host of a workspace's sidecar", () => {
     await new Promise((res) => setTimeout(res, 200));
     expect(seen[0]).toMatchObject({ t: "state", shared: true });
     // A person starts the browser from the window, with no session.
-    link?.start();
-    await new Promise((res) => setTimeout(res, 200));
+    expect(await link?.start()).toEqual({ ok: true });
     expect(r.fake.warmed).toBe(1);
     link?.close();
     // A link with another token never reaches the screen.
@@ -269,5 +268,24 @@ describe("wsbr the host of a workspace's sidecar", () => {
     const a = r.client("kx-a");
     expect(await a.call("navigate", {}, call())).toBeDefined();
     await a.stop();
+  });
+
+  test("wsbr_a_start_that_fails_says_why_and_the_host_goes", async () => {
+    const r = await rig();
+    r.fake.warm = async () => {
+      throw new Error('connector "browser" is not ready here');
+    };
+    const link = await connectSidecarHostScreen({
+      base: r.base,
+      key: r.key,
+      viewer: "w1",
+      onMessage: () => {},
+      onClose: () => {},
+    });
+    const started = await link?.start();
+    expect(started).toMatchObject({ ok: false, message: expect.stringContaining("not ready") });
+    await new Promise((res) => setTimeout(res, 200));
+    // No session uses it: the window shows the browser stopped, and Start again.
+    expect(await readSidecarHost(r.base, r.key)).toBeUndefined();
   });
 });

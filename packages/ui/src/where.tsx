@@ -256,7 +256,6 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
         );
       })}
       <PortsSection project={props.project} workspace={place.workspace} />
-      <BrowserSection project={props.project} ws={props.ws} />
       {place.capabilities.files || place.capabilities.git ? (
         <div class="wh-open">
           {place.capabilities.files ? (
@@ -289,80 +288,77 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
               </span>
             </button>
           ) : null}
+          <BrowserTiles project={props.project} ws={props.ws} />
         </div>
       ) : (
-        <p class="ws-faint wh-note">
-          This node serves where it works only: no files or history to read here.
-        </p>
+        <>
+          <div class="wh-open">
+            <BrowserTiles project={props.project} ws={props.ws} />
+          </div>
+          <p class="ws-faint wh-note">
+            This node serves where it works only: no files or history to read here.
+          </p>
+        </>
       )}
     </div>
   );
 }
 
 /**
- * The browser the workspace's sessions share (a plugin's `sidecar.scope: "workspace"`): whether it runs, and Open, or
- * Start for a person who wants it with no session (to sign in before a run, say).
+ * The browser the workspace's sessions share (a plugin's `sidecar.scope: "workspace"`), beside Files and History: a dot
+ * says whether it runs; a press opens it in a panel, where a stopped one is started.
  */
-function BrowserSection(props: { project: string; ws: string }) {
+function BrowserTiles(props: { project: string; ws: string }) {
   const api = useClient();
   const [screens, setScreens] = useState<{ plugin: string; title: string; running: boolean }[]>();
-  const [starting, setStarting] = useState<string | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const load = () =>
-    api
-      .workspaceScreens(props.ws, props.project)
-      .then(setScreens)
-      .catch(() => setScreens([]));
   useEffect(() => {
+    let gone = false;
+    const load = () =>
+      api
+        .workspaceScreens(props.ws, props.project)
+        .then((s) => {
+          if (!gone) setScreens(s);
+        })
+        .catch(() => {
+          if (!gone) setScreens([]);
+        });
     void load();
+    // It starts and stops without this panel (a session's call, its idle time): looked at again now and then.
+    const every = setInterval(() => void load(), 5_000);
+    return () => {
+      gone = true;
+      clearInterval(every);
+    };
   }, [props.project, props.ws]);
-  if (screens === undefined || screens.length === 0) return null;
-  const open = (s: { plugin: string; title: string }) =>
-    openScreenWindow({
-      where: { project: props.project, workspace: props.ws },
-      plugin: s.plugin,
-      title: s.title,
-    });
-  const start = async (s: { plugin: string; title: string }) => {
-    setStarting(s.plugin);
-    setError(undefined);
-    try {
-      await api.startWorkspaceScreen(props.ws, s.plugin, props.project);
-      open(s);
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setStarting(undefined);
-    }
-  };
   return (
-    <div class="wh-screens" id="wh-screens">
-      {screens.map((s) => (
-        <div class="wh-screen" key={s.plugin} data-plugin={s.plugin}>
+    <>
+      {(screens ?? []).map((s) => (
+        <button
+          type="button"
+          class="ws-btn wh-big"
+          id={`wh-screen-${s.plugin}`}
+          key={s.plugin}
+          data-plugin={s.plugin}
+          onClick={() =>
+            openScreenWindow(
+              {
+                where: { project: props.project, workspace: props.ws },
+                plugin: s.plugin,
+                title: s.title,
+              },
+              { apart: true },
+            )
+          }
+        >
           <Icon name="globe" size={15} />
-          <b>{s.title}</b>
-          <span class={`ls-state t-${s.running ? "on" : "off"}`}>
-            {s.running ? "Running" : "Not running"}
+          <span>
+            <b>{s.title}</b>
+            <span class={`ls-state t-${s.running ? "on" : "off"}`}>
+              {s.running ? "Running" : "Stopped"}
+            </span>
           </span>
-          <span class="ws-faint">Shared by this workspace's sessions</span>
-          {s.running ? (
-            <button type="button" class="ws-chip" onClick={() => open(s)}>
-              Open
-            </button>
-          ) : (
-            <button
-              type="button"
-              class="ws-chip"
-              disabled={starting !== undefined}
-              onClick={() => void start(s)}
-            >
-              {starting === s.plugin ? "Starting…" : "Start"}
-            </button>
-          )}
-        </div>
+        </button>
       ))}
-      {error !== undefined ? <div class="warn-line">{error}</div> : null}
-    </div>
+    </>
   );
 }

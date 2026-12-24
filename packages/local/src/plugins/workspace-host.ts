@@ -454,10 +454,20 @@ export class SidecarHostServer {
             line.send({ id: msg.id, ok: true });
             void this.stop("the person stopped it");
           } else if (msg.m === "start") {
-            // A person starts the browser from the window, with no session: its process starts now.
+            // A person starts the browser from the window, with no session: its process starts now. One that cannot
+            // start (not installed, say) says why, and a host nobody else uses goes: the window shows it stopped.
+            const id = msg.id;
             void this.sidecar()
               .then((s) => s.warm())
-              .catch((e) => this.o.onLog?.(`the sidecar did not start: ${errorOf(e).message}`));
+              .then(
+                () => line.send({ id, ok: true }),
+                (e) => {
+                  const error = errorOf(e);
+                  this.o.onLog?.(`the sidecar did not start: ${error.message}`);
+                  line.send({ id, ok: false, error });
+                  if (this.sessions.size === 0) void this.stop("its sidecar did not start");
+                },
+              );
           }
           return;
         }
@@ -782,7 +792,16 @@ export async function connectSidecarHostScreen(o: {
   viewer: string;
   onMessage: (msg: ScreenOut) => void;
   onClose: () => void;
-}): Promise<{ send(msg: ScreenIn): void; start(): void; stop(): void; close(): void } | undefined> {
+}): Promise<
+  | {
+      send(msg: ScreenIn): void;
+      /** Starts the sidecar: whether it did, and why not. */
+      start(): Promise<{ ok: true } | { ok: false; message: string }>;
+      stop(): void;
+      close(): void;
+    }
+  | undefined
+> {
   const record = await readSidecarHost(o.base, o.key);
   if (record === undefined || !alive(record.pid)) return undefined;
   return new Promise((resolve) => {
@@ -792,6 +811,7 @@ export async function connectSidecarHostScreen(o: {
       if (!ready) resolve(undefined);
     });
     socket.once("connect", () => {
+      let started: ((r: { ok: true } | { ok: false; message: string }) => void) | undefined;
       const line = new Line(
         socket,
         (msg) => {
@@ -801,7 +821,11 @@ export async function connectSidecarHostScreen(o: {
               ready
                 ? {
                     send: (m) => line.send({ m: "screen-in", msg: m }),
-                    start: () => line.send({ id: 2, m: "start" }),
+                    start: () =>
+                      new Promise((done) => {
+                        started = done;
+                        line.send({ id: 2, m: "start" });
+                      }),
                     stop: () => line.send({ id: 1, m: "stop" }),
                     close: () => socket.end(),
                   }
@@ -810,8 +834,23 @@ export async function connectSidecarHostScreen(o: {
             return;
           }
           if (msg.m === "screen-out") o.onMessage(msg.msg as ScreenOut);
+          else if (msg.m === undefined && msg.id === 2) {
+            const error = msg.error as { message?: unknown } | undefined;
+            started?.(
+              msg.ok === true
+                ? { ok: true }
+                : {
+                    ok: false,
+                    message:
+                      typeof error?.message === "string" ? error.message : "it did not start",
+                  },
+            );
+            started = undefined;
+          }
         },
         () => {
+          started?.({ ok: false, message: "the workspace's sidecar stopped" });
+          started = undefined;
           if (!ready) resolve(undefined);
           else o.onClose();
         },

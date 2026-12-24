@@ -446,13 +446,19 @@ export class LocalConnectorSource implements ConnectorSource {
   async workspaceSidecar(id: string, scope: ConnectorScope, o: CallOptions): Promise<Sidecar> {
     const item = await this.itemOf(id, scope);
     const [facts] = await this.facts([id], scope, o);
-    if (
-      item === undefined ||
-      facts === undefined ||
-      facts.grant === undefined ||
-      facts.state !== "ready"
-    ) {
-      throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}" is not ready here`);
+    if (item === undefined || facts === undefined) {
+      throw new KodelError(
+        "CONNECTOR_UNAVAILABLE",
+        `connector "${id}" is not in the node's catalog`,
+      );
+    }
+    if (facts.grant === undefined || facts.state !== "ready") {
+      const why =
+        facts.grant === undefined ? "is not granted here" : `is ${facts.state.replace("_", " ")}`;
+      throw new KodelError(
+        "CONNECTOR_UNAVAILABLE",
+        `connector "${id}" ${why}${facts.detail === undefined ? "" : ` (${facts.detail})`}`,
+      );
     }
     const values = await this.secretValues(scope, await this.secretNames(id, item));
     const connection = (await this.connection(id, item, scope, values)) as Partial<{

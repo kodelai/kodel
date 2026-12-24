@@ -151,8 +151,15 @@ export function workspaceScreens(o: {
           message: "The workspace's browser did not start.",
         };
       }
-      opened.raw.start();
-      setTimeout(() => opened.raw.close(), 1_000).unref?.();
+      const started = await opened.raw.start();
+      opened.raw.close();
+      if (!started.ok) {
+        return {
+          ok: false,
+          code: "not_started",
+          message: `The browser did not start: ${started.message}`,
+        };
+      }
       return { ok: true };
     },
     async link(ws, plugin) {

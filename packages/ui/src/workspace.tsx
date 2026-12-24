@@ -1218,14 +1218,14 @@ export function Workspace(props: {
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
   }, []);
-  const openRef = (ref: WinRef) => {
+  const openRef = (ref: WinRef, o: { apart?: boolean } = {}) => {
     const click = lastClick.current;
     lastClick.current = undefined;
     const fresh = click !== undefined && Date.now() - click.at < 1500;
     const r = roomNow();
     setLayout((l) =>
       fresh && click.panel !== undefined && panelsOf(l).some((p) => p.id === click.panel)
-        ? openInside(l, click.panel, ref, { cmd: click.cmd }, r)
+        ? openInside(l, click.panel, ref, { cmd: click.cmd || o.apart === true }, r)
         : openFromMain(l, ref, { shift: fresh && click.shift }, r),
     );
   };
@@ -1286,7 +1286,7 @@ export function Workspace(props: {
     const onScreen = (e: Event) => {
       const d = (e as CustomEvent<ScreenWindowDetail>).detail;
       if (!d) return;
-      openRef({ kind: "screen", id: d.id, project: d.project });
+      openRef({ kind: "screen", id: d.id, project: d.project }, { apart: d.apart === true });
     };
     window.addEventListener(SCREEN_WINDOW_EVENT, onScreen);
     return () => window.removeEventListener(SCREEN_WINDOW_EVENT, onScreen);

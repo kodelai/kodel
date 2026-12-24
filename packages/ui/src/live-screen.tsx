@@ -13,7 +13,7 @@
  * returns it to the agent, with a note; where the agent asked for the screen, the note answers it.
  */
 import { useEffect, useId, useRef, useState } from "preact/hooks";
-import { usePlatform } from "./context";
+import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
 import {
   applyScreenOut,
@@ -24,6 +24,7 @@ import {
   type ScreenOut,
   type ScreenRef,
   type ScreenView,
+  screenAccess,
   screenPath,
   screenPoint,
   screenStatusWords,
@@ -134,7 +135,10 @@ export function LiveScreen(props: LiveScreenProps) {
   const typing = useRef<HTMLTextAreaElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState("");
+  const [starting, setStarting] = useState(false);
   const noteId = useId();
+  const api = useClient();
+  const where = props.screen.where;
 
   const active = view.pages.find((p) => p.id === view.active);
   useEffect(() => {
@@ -157,30 +161,49 @@ export function LiveScreen(props: LiveScreenProps) {
     };
   }, [menu]);
 
-  const driving = view.holder === "person";
   const open = conn === "open";
+  const shared = view.shared === true;
+  const { driving, agents, free } = screenAccess(view, conn);
+  const usable = driving || free;
   const input = (e: Extract<ScreenIn, { t: "input" }>["e"]) => {
     if (driving) send({ t: "input", e });
+    else if (free) {
+      if (active !== undefined) send({ t: "take", page: active.id });
+      send({ t: "input", e });
+    }
   };
-  const needsYou = driving ? undefined : "Take control to use the browser";
+  const needsYou = usable ? undefined : "Take control to use the browser";
+  const start = async () => {
+    if (!("workspace" in where)) return;
+    setStarting(true);
+    setError(undefined);
+    try {
+      await api.startWorkspaceScreen(where.workspace, props.screen.plugin, where.project);
+      reconnect();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStarting(false);
+    }
+  };
 
   const onClick = (e: MouseEvent) => {
     typing.current?.focus();
-    if (!driving || frame === undefined) return;
+    if (!usable || frame === undefined) return;
     const p = screenPoint(e, e.currentTarget as HTMLElement, frame);
     if (p === undefined) return;
     const button = e.button === 1 ? "middle" : e.button === 2 ? "right" : "left";
     input({ kind: "click", ...p, button, count: Math.min(3, Math.max(1, e.detail)) });
   };
   const onWheel = (e: WheelEvent) => {
-    if (!driving || frame === undefined) return;
+    if (!usable || frame === undefined) return;
     e.preventDefault();
     const p = screenPoint(e, e.currentTarget as HTMLElement, frame);
     if (p === undefined) return;
     input({ kind: "wheel", ...p, dy: Math.round(e.deltaY) });
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (!driving) return;
+    if (!usable) return;
     const key = keyOf(e);
     if (key === undefined) return;
     e.preventDefault();
@@ -190,7 +213,7 @@ export function LiveScreen(props: LiveScreenProps) {
     const field = e.currentTarget as HTMLTextAreaElement;
     const text = field.value;
     field.value = "";
-    if (driving && text !== "") input({ kind: "text", text });
+    if (usable && text !== "") input({ kind: "text", text });
   };
 
   const giveBack = async () => {
@@ -230,8 +253,12 @@ export function LiveScreen(props: LiveScreenProps) {
                 role="tab"
                 class="ls-tab-go"
                 aria-selected={p.id === view.active}
-                disabled={!driving}
-                onClick={() => input({ kind: "page", id: p.id })}
+                disabled={!driving && !shared}
+                onClick={() =>
+                  shared
+                    ? send({ t: "input", e: { kind: "page", id: p.id } })
+                    : input({ kind: "page", id: p.id })
+                }
               >
                 {p.title || (blank(p.url) ? "New page" : p.url)}
                 {view.shared === true ? (
@@ -252,41 +279,56 @@ export function LiveScreen(props: LiveScreenProps) {
               ) : null}
             </div>
           ))}
-          {view.pages.length === 0 ? (
-            <span class="ls-tab ls-tab-none">{open ? "No page yet" : title}</span>
+          {view.pages.length === 0 && !open ? (
+            <span class="ls-tab ls-tab-none">{title}</span>
           ) : null}
-          <button
-            type="button"
-            class="ls-icon"
-            aria-label="New page"
-            title={needsYou ?? "New page"}
-            disabled={!driving}
-            onClick={() => input({ kind: "new_page" })}
-          >
-            <Icon name="plus" size={15} />
-          </button>
+          {view.pages.length > 0 ? (
+            <button
+              type="button"
+              class="ls-icon"
+              aria-label="New page"
+              title={needsYou ?? "New page"}
+              disabled={!usable && !(shared && open)}
+              onClick={() =>
+                shared ? send({ t: "input", e: { kind: "new_page" } }) : input({ kind: "new_page" })
+              }
+            >
+              <Icon name="plus" size={15} />
+            </button>
+          ) : null}
         </div>
         <span class={`ls-state t-${status.tone}`}>{status.word}</span>
         {open ? (
-          driving ? (
+          driving && !agents ? (
             <button
               type="button"
-              class={`k-btn ls-drive${giving === undefined ? " k-btn-primary" : ""}`}
+              class="ws-btn ls-drive"
+              title="Let the agents take this page"
+              onClick={() =>
+                send({ t: "give", ...(active === undefined ? {} : { page: active.id }) })
+              }
+            >
+              Release
+            </button>
+          ) : driving ? (
+            <button
+              type="button"
+              class={`ws-btn ls-drive${giving === undefined ? " primary" : ""}`}
               onClick={() => setGiving(giving === undefined ? "" : undefined)}
             >
               {giving === undefined ? "Give back" : "Cancel"}
             </button>
-          ) : (
+          ) : free ? null : (
             <button
               type="button"
-              class={`k-btn ls-drive${view.handoff !== null ? " k-btn-primary" : ""}`}
+              class={`ws-btn ls-drive${view.handoff !== null ? " primary" : ""}`}
               onClick={() => send({ t: "take" })}
             >
               Take control
             </button>
           )
-        ) : conn === "closed" ? (
-          <button type="button" class="k-btn ls-drive" onClick={reconnect}>
+        ) : conn === "closed" && !("workspace" in where) ? (
+          <button type="button" class="ws-btn ls-drive" onClick={reconnect}>
             Reconnect
           </button>
         ) : null}
@@ -297,7 +339,7 @@ export function LiveScreen(props: LiveScreenProps) {
           class="ls-icon"
           aria-label="Back"
           title={needsYou ?? "Back"}
-          disabled={!driving}
+          disabled={!usable}
           onClick={() => input({ kind: "history", go: "back" })}
         >
           <Icon name="back" size={16} />
@@ -307,7 +349,7 @@ export function LiveScreen(props: LiveScreenProps) {
           class="ls-icon"
           aria-label="Forward"
           title={needsYou ?? "Forward"}
-          disabled={!driving}
+          disabled={!usable}
           onClick={() => input({ kind: "history", go: "forward" })}
         >
           <Icon name="forward" size={16} />
@@ -317,7 +359,7 @@ export function LiveScreen(props: LiveScreenProps) {
           class="ls-icon"
           aria-label="Reload"
           title={needsYou ?? "Reload"}
-          disabled={!driving}
+          disabled={!usable}
           onClick={() => input({ kind: "history", go: "reload" })}
         >
           <Icon name="reload" size={15} />
@@ -330,7 +372,7 @@ export function LiveScreen(props: LiveScreenProps) {
             const url = /^https?:\/\//i.test(raw) ? raw : raw === "" ? "" : `https://${raw}`;
             if (url === "") return;
             // A workspace's browser with no page yet (started from the window): the address opens its first.
-            if (view.shared === true && view.pages.length === 0)
+            if (shared && view.pages.length === 0)
               send({ t: "input", e: { kind: "new_page", url } });
             else input({ kind: "navigate", url });
           }}
@@ -339,7 +381,8 @@ export function LiveScreen(props: LiveScreenProps) {
             class="k-input"
             aria-label="Address"
             value={address}
-            readOnly={!driving && !(view.shared === true && view.pages.length === 0 && open)}
+            placeholder={usable ? "Enter an address" : undefined}
+            readOnly={!usable}
             title={needsYou}
             onInput={(e) => setAddress((e.currentTarget as HTMLInputElement).value)}
           />
@@ -360,7 +403,7 @@ export function LiveScreen(props: LiveScreenProps) {
               <button
                 type="button"
                 role="menuitem"
-                disabled={!driving}
+                disabled={!usable}
                 title={needsYou ?? "Keep this page's sign-in for the project's next steps"}
                 onClick={pick(() => send({ t: "login" }))}
               >
@@ -399,7 +442,7 @@ export function LiveScreen(props: LiveScreenProps) {
             <span class="ls-warn">
               The agent works on in this browser and sees what the page shows.
             </span>
-            <button type="button" class="k-btn k-btn-primary" onClick={() => void giveBack()}>
+            <button type="button" class="ws-btn primary" onClick={() => void giveBack()}>
               Give back
             </button>
           </div>
@@ -430,7 +473,21 @@ export function LiveScreen(props: LiveScreenProps) {
         }}
         onWheel={onWheel}
       >
-        {frame === undefined ? (
+        {conn === "closed" && "workspace" in where ? (
+          <div class="ls-empty">
+            <p>The browser is stopped.</p>
+            <button
+              type="button"
+              class="ws-btn primary"
+              disabled={starting}
+              onClick={() => void start()}
+            >
+              {starting ? "Starting…" : "Start"}
+            </button>
+          </div>
+        ) : open && view.pages.length === 0 ? (
+          <div class="ls-empty">Enter an address above to open a page.</div>
+        ) : frame === undefined ? (
           <div class="ls-empty">
             {conn === "closed"
               ? "No screen: the agent's session is not running, or its browser has not started."
@@ -466,7 +523,7 @@ export function LiveScreen(props: LiveScreenProps) {
             <div class="ls-give-row">
               <button
                 type="button"
-                class="k-btn"
+                class="ws-btn"
                 onClick={() =>
                   view.dialog && send({ t: "dialog", id: view.dialog.id, accept: false })
                 }
@@ -475,7 +532,7 @@ export function LiveScreen(props: LiveScreenProps) {
               </button>
               <button
                 type="button"
-                class="k-btn k-btn-primary"
+                class="ws-btn primary"
                 onClick={() =>
                   view.dialog && send({ t: "dialog", id: view.dialog.id, accept: true })
                 }
@@ -489,7 +546,7 @@ export function LiveScreen(props: LiveScreenProps) {
         </div>
       ) : null}
       <div class="ls-foot">
-        {driving ? (
+        {driving && agents ? (
           <>
             Click the picture and type. The agent's browser calls wait until you give it back
             {view.idle_s !== undefined
