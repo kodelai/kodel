@@ -235,6 +235,11 @@ export interface SessionSdk {
    * session (TASK-M4CA): the engine never starts kodel's server itself. Absent: the engine's argv says what it starts.
    */
   mcp?: { argv: string[]; env: Record<string, string> };
+  /**
+   * Where the files the agent's tools show the person are kept (`files.shared`): the node's store of chat files
+   * (`<state base>/chat-files`) and the session's id there. Absent: a session with no chat (a run's) shows none.
+   */
+  agent_files?: { root: string; wid: string };
 }
 
 /** The sandbox a session's engine runs in (TASK-M4CA). An input of the holder, never stored. */
@@ -270,6 +275,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     person_first,
     idle_stop_ms,
     mcp,
+    agent_files,
     ...rest
   } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
@@ -317,6 +323,21 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (session !== undefined && resume !== undefined)
     return "give at most one of sdk.session or sdk.resume";
+  if (agent_files !== undefined) {
+    const { root, wid, ...more } = (
+      typeof agent_files === "object" && agent_files !== null ? agent_files : {}
+    ) as Record<string, unknown>;
+    if (
+      typeof root !== "string" ||
+      !root.startsWith("/") ||
+      typeof wid !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(wid) ||
+      wid.includes("..") ||
+      Object.keys(more).length > 0
+    ) {
+      return "sdk.agent_files is not valid";
+    }
+  }
   if (mcp !== undefined) {
     const { argv, env } = (typeof mcp === "object" && mcp !== null ? mcp : {}) as {
       argv?: unknown;

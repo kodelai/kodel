@@ -65,7 +65,7 @@ export const MANIFEST_V2_LIMITS = {
   title: 60,
   description: 200,
   version: 64,
-  tools: 32,
+  tools: 64,
   toolDescription: 1_000,
   /** `<id>__<tool>`: what an agent sees before its engine's own prefix, the same for every engine. */
   toolFullName: 48,

@@ -308,6 +308,14 @@ goes only when every chip is ready.
   chat comes back the same way. The app leaves a drop to the page (`dragDropEnabled: false`), so paste, drop and `+` work
   as in a browser; a chip shows no share while it uploads (the IPC tells none), and its cross cancels the upload in
   Rust (`node_fetch_cancel`).
+- **What the agent's tools show the person.** In a session started by hand, a plugin's `ctx.attach` (a browser's
+  screenshot, video, PDF or log, `docs/plugins.md`) shows the file in the chat instead of keeping it with a run: the
+  worker's server hands it to the session's holder (`notifications/kodel/file`, which the bridge takes from the
+  engine's way both ways), the holder keeps it in `<state base>/chat-files/.agents/<wid>/` (as sent: it never waits
+  for a message, and goes after 7 days or with the session) and writes `files.shared` in the feed (`from`, the plugin;
+  the files as `message.person` names them). The window shows it on the agent's side with the same thumbnail, viewer
+  and Download, from the same route, which serves a worker's file of either folder. Like a person's, its content is
+  not scanned: the browser takes out what signs someone in before (see its tools).
 - **The routes** (`docs/web.md`): `POST`, `GET` and `DELETE` of `…/attachments`, and `GET …/attachments/{att}/content`,
   for a worker and for a manager.
   The body of the upload is the file's bytes; the node checks the device, the Origin and the session before it reads a

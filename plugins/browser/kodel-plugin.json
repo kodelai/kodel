@@ -172,6 +172,10 @@
           "omit_background": {
             "type": "boolean",
             "description": "When true, hides the default white background, so that png and webp screenshots can be transparent. Does not remove CSS backgrounds. Not applicable to jpeg. Not supported in Firefox."
+          },
+          "attach": {
+            "type": "boolean",
+            "description": "Show the result to the person as a file in the chat, to open and download (in a run: kept with the step). Only when they asked to see it."
           }
         }
       }
@@ -433,6 +437,10 @@
           "all": {
             "type": "boolean",
             "description": "Return all console messages since the beginning of the session, not just since the last navigation. Defaults to false."
+          },
+          "attach": {
+            "type": "boolean",
+            "description": "Show the result to the person as a file in the chat, to open and download (in a run: kept with the step). Only when they asked to see it."
           }
         }
       }
@@ -456,6 +464,575 @@
           "max_results": {
             "type": "number",
             "description": "Maximum number of matching items to return. Defaults to returning all matches."
+          }
+        }
+      }
+    },
+    {
+      "name": "network_requests",
+      "description": "Returns a numbered list of network requests of the page and of its service workers since loading the page. Use browser_network_request with the number to get full details.",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "static": {
+            "type": "boolean",
+            "description": "Whether to include successful static resources like images, fonts, scripts, etc. Defaults to false.",
+            "default": false
+          },
+          "filter": {
+            "type": "string",
+            "description": "Only return requests whose URL matches this regexp (e.g. \"/api/.*user\")."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Return all network requests since the beginning of the session, not just since the last navigation. Defaults to false."
+          },
+          "attach": {
+            "type": "boolean",
+            "description": "Show the result to the person as a file in the chat, to open and download (in a run: kept with the step). Only when they asked to see it."
+          }
+        }
+      }
+    },
+    {
+      "name": "network_request",
+      "description": "Returns full details (headers and body) of a single network request, or a single part if `part` is set. Use the number from browser_network_requests.",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "1-based index of the request, as printed by browser_network_requests.",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "part": {
+            "type": "string",
+            "description": "Return only this part of the request. Omit to return full details.",
+            "enum": ["request-headers", "request-body", "response-headers", "response-body"]
+          },
+          "attach": {
+            "type": "boolean",
+            "description": "Show the result to the person as a file in the chat, to open and download (in a run: kept with the step). Only when they asked to see it."
+          }
+        },
+        "required": ["index"]
+      }
+    },
+    {
+      "name": "verify_element_visible",
+      "description": "Verify element is visible on the page",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "ROLE of the element. Can be found in the snapshot like this: `- {ROLE} \"Accessible Name\":`"
+          },
+          "accessible_name": {
+            "type": "string",
+            "description": "ACCESSIBLE_NAME of the element. Can be found in the snapshot like this: `- role \"{ACCESSIBLE_NAME}\"`"
+          }
+        },
+        "required": ["role", "accessible_name"]
+      }
+    },
+    {
+      "name": "verify_text_visible",
+      "description": "Verify text is visible on the page. Prefer browser_verify_element_visible if possible.",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "TEXT to verify. Can be found in the snapshot like this: `- role \"Accessible Name\": {TEXT}` or like this: `- text: {TEXT}`"
+          }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "verify_list_visible",
+      "description": "Verify list is visible on the page",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "element": {
+            "type": "string",
+            "description": "Human-readable list description"
+          },
+          "target": {
+            "type": "string",
+            "description": "Exact target element reference that points to the list"
+          },
+          "items": {
+            "type": "array",
+            "description": "Items to verify",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["element", "target", "items"]
+      }
+    },
+    {
+      "name": "verify_value",
+      "description": "Verify element value",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Type of the element",
+            "enum": ["textbox", "checkbox", "radio", "combobox", "slider"]
+          },
+          "element": {
+            "type": "string",
+            "description": "Human-readable element description"
+          },
+          "target": {
+            "type": "string",
+            "description": "Exact target element reference from the page snapshot"
+          },
+          "value": {
+            "type": "string",
+            "description": "Value to verify. For checkbox, use \"true\" or \"false\"."
+          }
+        },
+        "required": ["type", "element", "target", "value"]
+      }
+    },
+    {
+      "name": "generate_locator",
+      "description": "Generate locator for the given element to use in tests",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "element": {
+            "type": "string",
+            "description": "Human-readable element description used to obtain permission to interact with the element"
+          },
+          "target": {
+            "type": "string",
+            "description": "Exact target element reference from the page snapshot, or a unique element selector"
+          }
+        },
+        "required": ["target"]
+      }
+    },
+    {
+      "name": "mouse_click_xy",
+      "description": "Click mouse button at a given position",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number",
+            "description": "X coordinate"
+          },
+          "y": {
+            "type": "number",
+            "description": "Y coordinate"
+          },
+          "button": {
+            "type": "string",
+            "description": "Button to click, defaults to left",
+            "enum": ["left", "right", "middle"]
+          },
+          "click_count": {
+            "type": "number",
+            "description": "Number of clicks, defaults to 1"
+          },
+          "delay": {
+            "type": "number",
+            "description": "Time to wait between mouse down and mouse up in milliseconds, defaults to 0"
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "mouse_move_xy",
+      "description": "Move mouse to a given position",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number",
+            "description": "X coordinate"
+          },
+          "y": {
+            "type": "number",
+            "description": "Y coordinate"
+          }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "mouse_drag_xy",
+      "description": "Drag left mouse button to a given position",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "start_x": {
+            "type": "number",
+            "description": "Start X coordinate"
+          },
+          "start_y": {
+            "type": "number",
+            "description": "Start Y coordinate"
+          },
+          "end_x": {
+            "type": "number",
+            "description": "End X coordinate"
+          },
+          "end_y": {
+            "type": "number",
+            "description": "End Y coordinate"
+          }
+        },
+        "required": ["start_x", "start_y", "end_x", "end_y"]
+      }
+    },
+    {
+      "name": "mouse_down",
+      "description": "Press mouse down",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "button": {
+            "type": "string",
+            "description": "Button to press, defaults to left",
+            "enum": ["left", "right", "middle"]
+          }
+        }
+      }
+    },
+    {
+      "name": "mouse_up",
+      "description": "Press mouse up",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "button": {
+            "type": "string",
+            "description": "Button to press, defaults to left",
+            "enum": ["left", "right", "middle"]
+          }
+        }
+      }
+    },
+    {
+      "name": "mouse_wheel",
+      "description": "Scroll mouse wheel",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "delta_x": {
+            "type": "number",
+            "description": "X delta",
+            "default": 0
+          },
+          "delta_y": {
+            "type": "number",
+            "description": "Y delta",
+            "default": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "emulate_media",
+      "description": "Emulate CSS media features for the page, for example switch between the light and dark color scheme. Omitted parameters are left unchanged; null clears an override.",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "color_scheme": {
+            "type": "string",
+            "description": "Emulates the prefers-color-scheme media feature",
+            "enum": ["light", "dark"]
+          },
+          "reduced_motion": {
+            "type": "string",
+            "description": "Emulates the prefers-reduced-motion media feature",
+            "enum": ["reduce", "no-preference"]
+          },
+          "forced_colors": {
+            "type": "string",
+            "description": "Emulates the forced-colors media feature",
+            "enum": ["active", "none"]
+          },
+          "contrast": {
+            "type": "string",
+            "description": "Emulates the prefers-contrast media feature",
+            "enum": ["more", "no-preference"]
+          },
+          "media": {
+            "type": "string",
+            "description": "Changes the CSS media type of the page",
+            "enum": ["screen", "print"]
+          }
+        }
+      }
+    },
+    {
+      "name": "pdf_save",
+      "description": "Save page as PDF",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "attach": {
+            "type": "boolean",
+            "description": "Show the result to the person as a file in the chat, to open and download (in a run: kept with the step). Only when they asked to see it."
+          }
+        }
+      }
+    },
+    {
+      "name": "highlight",
+      "description": "Show a persistent highlight overlay around the element on the page.",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "element": {
+            "type": "string",
+            "description": "Human-readable element description used to obtain permission to interact with the element"
+          },
+          "target": {
+            "type": "string",
+            "description": "Exact target element reference from the page snapshot, or a unique element selector"
+          },
+          "style": {
+            "type": "string",
+            "description": "Additional inline CSS applied to the highlight overlay, e.g. \"outline: 2px dashed red\"."
+          }
+        },
+        "required": ["target"]
+      }
+    },
+    {
+      "name": "hide_highlight",
+      "description": "Remove a highlight overlay previously added for the element.",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "element": {
+            "type": "string",
+            "description": "Human-readable element description used when adding the highlight; must match the value passed to browser_highlight."
+          },
+          "target": {
+            "type": "string",
+            "description": "Exact target element reference from the page snapshot, or a unique element selector"
+          }
+        }
+      }
+    },
+    {
+      "name": "route",
+      "description": "Set up a route to mock, abort or modify network requests matching a URL pattern",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "URL pattern to match (e.g., \"**/api/users\", \"**/*.{png,jpg}\")"
+          },
+          "resource_type": {
+            "type": "string",
+            "description": "Only handle requests of this resource type",
+            "enum": [
+              "document",
+              "stylesheet",
+              "image",
+              "media",
+              "font",
+              "script",
+              "texttrack",
+              "xhr",
+              "fetch",
+              "eventsource",
+              "manifest",
+              "beacon",
+              "ping",
+              "cspreport",
+              "other"
+            ]
+          },
+          "abort": {
+            "type": "string",
+            "description": "Abort matching requests with this error code, \"failed\" is the generic one",
+            "enum": [
+              "failed",
+              "aborted",
+              "accessdenied",
+              "addressunreachable",
+              "blockedbyclient",
+              "blockedbyresponse",
+              "connectionaborted",
+              "connectionclosed",
+              "connectionfailed",
+              "connectionrefused",
+              "connectionreset",
+              "internetdisconnected",
+              "namenotresolved",
+              "timedout"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "description": "HTTP status code to return (default: 200)"
+          },
+          "body": {
+            "type": "string",
+            "description": "Response body (text or JSON string)"
+          },
+          "body_file": {
+            "type": "string",
+            "description": "Path to a file with the response body, read again for each request. Content-Type follows the file extension. Relative file names are resolved against the workspace root."
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Content-Type header (e.g., \"application/json\", \"text/html\")"
+          },
+          "headers": {
+            "type": "array",
+            "description": "Headers to add in \"Name: Value\" format: to the response when it is mocked, to the request otherwise",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remove_headers": {
+            "type": "string",
+            "description": "Comma-separated list of header names to remove from request"
+          },
+          "allow_origin": {
+            "type": "string",
+            "description": "Access-Control-Allow-Origin header to set on the response, \"*\" or an origin like \"https://example.com\". Applies to mocked, upstream and real responses."
+          }
+        },
+        "required": ["pattern"]
+      }
+    },
+    {
+      "name": "route_list",
+      "description": "List all active network routes",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "unroute",
+      "description": "Remove network routes matching a pattern (or all routes if no pattern specified)",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "URL pattern to unroute (omit to remove all routes)"
+          }
+        }
+      }
+    },
+    {
+      "name": "network_state_set",
+      "description": "Sets the browser network state to online or offline. When offline, all network requests will fail.",
+      "runs_in": "sidecar",
+      "input": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "Set to \"offline\" to simulate offline mode, \"online\" to restore network connectivity",
+            "enum": ["online", "offline"]
+          }
+        },
+        "required": ["state"]
+      }
+    },
+    {
+      "name": "start_recording",
+      "description": "Start recording actions that the user performs in the browser as Playwright code. Use it when the user wants to demonstrate a flow manually. Call browser_stop_recording when the user says they are done to retrieve the recorded actions.",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "stop_recording",
+      "description": "Stop the recording started with browser_start_recording and return the recorded actions as Playwright code.",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "start_video",
+      "description": "Start video recording",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "fps": {
+            "type": "number",
+            "description": "Video frame rate in frames per second, defaults to 25"
+          },
+          "cursor": {
+            "type": "boolean",
+            "description": "Render an animated mouse cursor that travels to each action point. Paces actions by 800ms so that the cursor has time to travel."
+          }
+        }
+      }
+    },
+    {
+      "name": "stop_video",
+      "description": "Stop video recording",
+      "runs_in": "sidecar",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "attach": {
+            "type": "boolean",
+            "description": "Show the result to the person as a file in the chat, to open and download (in a run: kept with the step). Only when they asked to see it."
           }
         }
       }

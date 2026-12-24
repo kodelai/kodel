@@ -292,6 +292,11 @@ export const SCREEN_OUT_METHOD = "notifications/kodel/screen";
 export const SCREEN_IN_METHOD = "notifications/kodel/screen-in";
 /** What the bridge never passes between the engine and the server. */
 export const KODEL_NOTIFICATION_PREFIX = "notifications/kodel/";
+/**
+ * A file a plugin's tool shows the person in a session with no run (`ctx.attach`): from the server to the holder,
+ * which keeps it and tells the feed (`files.shared`). Params: `{ plugin, name, bytes }`, the bytes in base64.
+ */
+export const FILE_OUT_METHOD = "notifications/kodel/file";
 
 /** The context mark of a question that asks the person for the screen: the window offers the screen beside it. */
 export const SCREEN_QUESTION_CONTEXT = "kodel:screen";

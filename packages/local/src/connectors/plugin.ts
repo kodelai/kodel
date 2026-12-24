@@ -1306,12 +1306,13 @@ async function sidecarAttach(
   if (session.attach === undefined) {
     throw new KodelError(
       "PLUGIN_UNSUPPORTED",
-      `plugin "${plugin}": ctx.attach keeps a file with a step of a run; this session works no run`,
+      `plugin "${plugin}": ctx.attach keeps a file with a step of a run or shows it in a session's chat; this server has neither`,
       undefined,
       { plugin },
     );
   }
-  if (call.run?.step === undefined) {
+  // A server of a run keeps a file with the call's step: a call that names none keeps nothing.
+  if (session.inRun && call.run?.step === undefined) {
     throw new KodelError(
       "PLUGIN_UNSUPPORTED",
       `plugin "${plugin}": ctx.attach is made on a step of a run, and this call names none`,
@@ -1328,7 +1329,11 @@ async function sidecarAttach(
       { plugin },
     );
   }
-  return session.attach(call.run, { name: file.name, mime: file.mime, bytes }, call.agentSession);
+  return session.attach(
+    call.run,
+    { name: file.name, mime: file.mime, bytes, plugin },
+    call.agentSession,
+  );
 }
 
 /** The bytes a plugin sent: a `Uint8Array` goes over the wire as base64 (`{ $bytes: "…" }`). */

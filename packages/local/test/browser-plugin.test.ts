@@ -68,8 +68,15 @@ beforeAll(async () => {
       );
       return;
     }
+    if (req.url === "/form") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        `<title>Form</title><input id="pw" type="password" aria-label="Password"><button onclick="fetch('/api',{headers:{authorization:'Bearer token-secret-123'}}).then(r=>r.text()).then(t=>{document.title=t;console.log('fetched '+t)})">Go</button>`,
+      );
+      return;
+    }
     res.writeHead(200, { "content-type": "text/html" });
-    res.end(req.url === "/popup" ? POPUP : req.url === "/api" ? "ok" : PAGE);
+    res.end(req.url === "/popup" ? POPUP : req.url === "/api" ? "real api" : PAGE);
   });
   await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
   const address = site.address();
@@ -565,6 +572,66 @@ describe25("the bundled browser plugin", () => {
       expect(text(await b2.callTool("snapshot", {}, call))).toContain("Signed in");
       // The browser outlived the sessions: its host still runs.
       expect(hosts.size).toBe(1);
+    },
+    300_000,
+  );
+
+  maybe(
+    "wsbr_the_agents_tools_show_files_hide_secrets_and_mock_only_its_own_pages",
+    async () => {
+      const shown: { name: string; mime: string; size: number }[] = [];
+      const attach: SidecarSession["attach"] = async (_run, file) => {
+        shown.push({ name: file.name, mime: file.mime, size: file.bytes.length });
+        return { id: file.name };
+      };
+      // A session with no run: what it shows goes to its chat.
+      const a = await connect("kx-show", () => noneSandbox, attach, entry, false);
+      const b = await connect("kx-other", () => noneSandbox);
+      expect(text(await a.callTool("start_video", {}, call))).toContain("started");
+      await a.callTool("navigate", { url: `${url}form` }, call);
+      // A screenshot the person asked for is shown them; another only named, never given as text.
+      expect(text(await a.callTool("take_screenshot", { attach: true }, call))).toContain(
+        "shown to the person",
+      );
+      expect(shown.at(-1)).toMatchObject({ mime: "image/png" });
+      const quiet = text(await a.callTool("take_screenshot", {}, call));
+      expect(quiet).toContain("attach: true");
+      expect(quiet).not.toContain("PNG");
+      expect(shown).toHaveLength(1);
+      // What was typed while recording is not in the recorded code.
+      await a.callTool("start_recording", {}, call);
+      const snap = text(await a.callTool("snapshot", {}, call));
+      const pw = /textbox "Password" \[ref=(e\d+)\]/.exec(snap)?.[1] ?? "";
+      const go = /button "Go" \[ref=(e\d+)\]/.exec(snap)?.[1] ?? "";
+      await a.callTool("type", { target: pw, element: "Password", text: "hunter2-secret" }, call);
+      await a.callTool("click", { target: go, element: "Go" }, call);
+      const recorded = text(await a.callTool("stop_recording", {}, call));
+      expect(recorded).toContain("<typed>");
+      expect(recorded).not.toContain("hunter2-secret");
+      // The network log has no header that signs anyone in.
+      await new Promise((r) => setTimeout(r, 500));
+      const list = text(await a.callTool("network_requests", {}, call));
+      const index = Number(/(\d+)\.[^\n]*\/api/.exec(list)?.[1]);
+      expect(index).toBeGreaterThan(0);
+      const one = text(await a.callTool("network_request", { index }, call));
+      expect(one).toContain("[hidden]");
+      expect(one).not.toContain("token-secret-123");
+      // Logs and a video are shown as files.
+      await a.callTool("console_messages", { attach: true }, call);
+      expect(shown.at(-1)?.mime).toBe("text/plain");
+      expect(text(await a.callTool("stop_video", { attach: true }, call))).toContain(
+        "shown to the person",
+      );
+      expect(shown.at(-1)?.mime).toMatch(/^video\//);
+      // A mock of one session's is of its pages only.
+      await a.callTool("route", { pattern: "**/api", body: "mocked api" }, call);
+      await a.callTool("navigate", { url: `${url}api` }, call);
+      expect(text(await a.callTool("snapshot", {}, call))).toContain("mocked api");
+      await b.callTool("navigate", { url: `${url}api` }, call);
+      expect(text(await b.callTool("snapshot", {}, call))).toContain("real api");
+      // Offline would be every session's: refused in the workspace's browser.
+      const offline = await a.callTool("network_state_set", { state: "offline" }, call);
+      expect(text(offline)).toContain("clean browser");
     },
     300_000,
   );

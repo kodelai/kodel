@@ -111,6 +111,7 @@ export async function serveSidecarHost(
             name: file.name,
             mime: file.mime,
             bytes: Buffer.from(file.bytes).toString("base64"),
+            ...(file.plugin === undefined ? {} : { plugin: file.plugin }),
           },
         })) as { id: string },
       ask: async (run, request, from) => {

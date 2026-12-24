@@ -1424,47 +1424,66 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   environment,
                 ),
             };
-      // What a sidecar keeps (`ctx.attach`, a browser's trace) goes with the step its call was made on.
+      // What a sidecar keeps (`ctx.attach`, a browser's trace) goes with the step its call was made on; with no run,
+      // what it shows the person goes to the session's chat, through its holder.
+      const { shownFiles } = await import("@kodel-ai/local");
       const sidecar =
-        session === undefined || local === undefined
+        session === undefined
           ? session
-          : {
-              ...session,
-              attach: async (
-                on: { step?: string; attempt: number } | undefined,
-                file: { name: string; bytes: Uint8Array },
-              ) => {
-                if (on?.step === undefined) {
-                  throw new Error("ctx.attach is made on a step of the run");
+          : local === undefined
+            ? runId === undefined && shownFiles.open
+              ? {
+                  ...session,
+                  attach: async (
+                    _on: unknown,
+                    file: { name: string; bytes: Uint8Array; plugin?: string },
+                  ) => {
+                    shownFiles.send({
+                      plugin: file.plugin ?? "plugin",
+                      name: file.name,
+                      bytes: file.bytes,
+                    });
+                    return { id: `shown:${file.name}` };
+                  },
                 }
-                const written = await local.writeAttachment({
-                  node: on.step,
-                  attempt: on.attempt,
-                  name: file.name,
-                  bytes: file.bytes,
-                });
-                return { id: `${written.attachment.name}@${written.attachment.version}` };
-              },
-              // The agent asks the person for the screen (`ctx.screen.handoff`): the step waits for them as on a
-              // question, answered in words when they give the screen back.
-              ask: async (
-                on: { step?: string; attempt: number },
-                request: { plugin: string; reason: string },
-              ) => {
-                if (on.step === undefined)
-                  throw new Error("a handoff is made on a step of the run");
-                const message = validateMessage(
-                  `The agent asks you to use the ${request.plugin} screen: ${request.reason}\n\nPress ${request.plugin} in the run's line to open it beside the run, take control, and give it back with a note when you are done; the note answers this.`,
-                );
-                const decision = await local.ask({
-                  node: on.step,
-                  attempt: on.attempt,
-                  message,
-                  questions: [],
-                });
-                if (!decision.ok) throw decision.error;
-              },
-            };
+              : session
+            : {
+                ...session,
+                attach: async (
+                  on: { step?: string; attempt: number } | undefined,
+                  file: { name: string; bytes: Uint8Array },
+                ) => {
+                  if (on?.step === undefined) {
+                    throw new Error("ctx.attach is made on a step of the run");
+                  }
+                  const written = await local.writeAttachment({
+                    node: on.step,
+                    attempt: on.attempt,
+                    name: file.name,
+                    bytes: file.bytes,
+                  });
+                  return { id: `${written.attachment.name}@${written.attachment.version}` };
+                },
+                // The agent asks the person for the screen (`ctx.screen.handoff`): the step waits for them as on a
+                // question, answered in words when they give the screen back.
+                ask: async (
+                  on: { step?: string; attempt: number },
+                  request: { plugin: string; reason: string },
+                ) => {
+                  if (on.step === undefined)
+                    throw new Error("a handoff is made on a step of the run");
+                  const message = validateMessage(
+                    `The agent asks you to use the ${request.plugin} screen: ${request.reason}\n\nPress ${request.plugin} in the run's line to open it beside the run, take control, and give it back with a note when you are done; the note answers this.`,
+                  );
+                  const decision = await local.ask({
+                    node: on.step,
+                    attempt: on.attempt,
+                    message,
+                    questions: [],
+                  });
+                  if (!decision.ok) throw decision.error;
+                },
+              };
       const place = await connectorPlace(
         resolved.root,
         environment,

@@ -80,6 +80,7 @@ import {
   streamRedactor,
 } from "@kodel-ai/pipeline-core";
 import { type AttachTimers, realAttachTimers } from "./attach-server";
+import { ChatFileStore } from "./chat-files";
 import { KILL_GRACE_MS } from "./command";
 import { appendAuditLine, ManagerWatcher } from "./manager-watch";
 import { descendantGroupsOf, processIdentity } from "./process-table";
@@ -207,6 +208,8 @@ export type McpBridgeStarter = (input: {
    * windows that watch, so they are told to it again.
    */
   onScreenServer?: () => void;
+  /** A file a plugin of the server shows the person (`FILE_OUT_METHOD`), out of what the engine sees. */
+  onFile?: (params: unknown) => void;
 }) => Promise<{
   url: string;
   token: string;
@@ -1211,6 +1214,39 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           }),
     });
   };
+  /**
+   * A file a plugin of the session's server shows the person (a browser's screenshot): kept with the session's chat by
+   * the node's store, beside the person's files, and put in the feed (`files.shared`). Nothing reaches the engine. A
+   * session with no chat (`sdk.agent_files` absent) keeps none.
+   */
+  const agentShows = async (params: unknown): Promise<void> => {
+    const where = sdk.agent_files;
+    const p = params as { plugin?: unknown; name?: unknown; bytes?: unknown } | undefined;
+    if (where === undefined || over) return;
+    if (typeof p?.plugin !== "string" || typeof p.name !== "string" || typeof p.bytes !== "string")
+      return;
+    try {
+      const store = new ChatFileStore({ root: where.root });
+      const kept = await store.keep(
+        { kind: "agent", wid: where.wid },
+        p.name,
+        Buffer.from(p.bytes, "base64"),
+      );
+      out({
+        ...head(),
+        type: "files.shared",
+        turn,
+        from: label(p.plugin),
+        files: [{ id: kept.id, name: label(kept.name), mime: kept.mime, kind: kept.kind }],
+      });
+    } catch (error) {
+      out({
+        ...head(),
+        type: "error",
+        message: label(`a file of ${p.plugin} was not kept: ${(error as Error).message}`),
+      });
+    }
+  };
   /** The files as the engine gets them: the copy by its absolute path, the original for an image to be read. */
   const engineFiles = (files: readonly SessionAttachment[] | undefined): EngineAttachment[] =>
     (files ?? []).map((f) => ({
@@ -1704,6 +1740,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
               typeof p.to === "string" ? p.to : undefined,
             );
           },
+          onFile: (params) => void agentShows(params),
           argv: sdk.mcp.argv,
           env: {
             ...input.env,

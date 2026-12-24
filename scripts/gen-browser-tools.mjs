@@ -15,10 +15,11 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Playwright MCP's tools the agent gets. The rest stay closed: code in the page (evaluate, run_code_unsafe), files
- * of the sidecar's own folder (file_upload, drop), the network log (network_request, network_requests), closing the
- * browser (close), emulate_media, and fill_form (a list of objects, which the manifest's schema cannot hold: `type`
- * fills one field at a time). */
+/** Playwright MCP's tools the agent gets. The rest stay closed: code in the page and in the sidecar (evaluate,
+ * run_code_unsafe), the sign-ins of the browser (cookie_*, localstorage_*, sessionstorage_*, storage_state,
+ * set_storage_state), files of the sidecar's own folder (file_upload, drop), closing the browser (close), its config
+ * (get_config), Playwright's own window (annotate, resume), its own trace (the sidecar keeps one per step), and
+ * fill_form (a list of objects, which the manifest's schema cannot hold: `type` fills one field at a time). */
 const ALLOWED = [
   "browser_navigate",
   "browser_navigate_back",
@@ -36,8 +37,49 @@ const ALLOWED = [
   "browser_resize",
   "browser_console_messages",
   "browser_find",
+  "browser_network_requests",
+  "browser_network_request",
+  "browser_verify_element_visible",
+  "browser_verify_text_visible",
+  "browser_verify_list_visible",
+  "browser_verify_value",
+  "browser_generate_locator",
+  "browser_mouse_click_xy",
+  "browser_mouse_move_xy",
+  "browser_mouse_drag_xy",
+  "browser_mouse_down",
+  "browser_mouse_up",
+  "browser_mouse_wheel",
+  "browser_emulate_media",
+  "browser_pdf_save",
+  "browser_highlight",
+  "browser_hide_highlight",
+  "browser_route",
+  "browser_route_list",
+  "browser_unroute",
+  "browser_network_state_set",
+  "browser_start_recording",
+  "browser_stop_recording",
+  "browser_start_video",
+  "browser_stop_video",
 ];
-const DROPPED = new Set(["filename", "isolatedContext"]);
+/** `upstream` (route): the sidecar itself would fetch any address, past the browser and its egress. */
+/** `size` (start_video): an object the manifest's schema cannot hold; the page's own size is recorded. */
+const DROPPED = new Set(["filename", "isolatedContext", "upstream", "size"]);
+/** The tools whose result the person may be shown in the chat (a run keeps it with the step): `attach`. */
+const SHOWN = new Set([
+  "browser_take_screenshot",
+  "browser_pdf_save",
+  "browser_stop_video",
+  "browser_console_messages",
+  "browser_network_requests",
+  "browser_network_request",
+]);
+const ATTACH = {
+  type: "boolean",
+  description:
+    "Show the result to the person as a file in the chat, to open and download (in a run: kept with the step). Only when they asked to see it.",
+};
 const SCALAR = ["type", "description", "enum", "minimum", "maximum", "default"];
 const TEXT_MAX = 500;
 
@@ -53,7 +95,20 @@ const { Client } = await load("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await load("@modelcontextprotocol/sdk/inMemory.js");
 
 const server = await createConnection(
-  { capabilities: ["core", "core-navigation", "core-tabs", "core-input"], imageResponses: "allow" },
+  {
+    capabilities: [
+      "core",
+      "core-navigation",
+      "core-tabs",
+      "core-input",
+      "network",
+      "devtools",
+      "pdf",
+      "vision",
+      "testing",
+    ],
+    imageResponses: "allow",
+  },
   async () => {
     throw new Error("listing only");
   },
@@ -68,6 +123,13 @@ const snake = (name) => name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 const cut = (text) => (text.length <= TEXT_MAX ? text : `${text.slice(0, TEXT_MAX - 1)}…`);
 
 function convert(schema, at) {
+  // `X or null` (emulate_media: null puts a feature back): the manifest holds X; leaving it out keeps the page's.
+  if (Array.isArray(schema.anyOf)) {
+    const real = schema.anyOf.filter((s) => s.type !== "null");
+    if (real.length === 1 && real.length < schema.anyOf.length) {
+      return convert({ ...real[0], description: schema.description ?? real[0].description }, at);
+    }
+  }
   const type = schema.type;
   if (type === "object") {
     const properties = {};
@@ -116,7 +178,12 @@ for (const name of ALLOWED) {
     runs_in: "sidecar",
     ...(tool.annotations?.readOnlyHint === true ? { read_only: true } : {}),
     ...(name === "browser_wait_for" ? { timeout_s: 120 } : {}),
-    input: convert(tool.inputSchema, name),
+    input: SHOWN.has(name)
+      ? (() => {
+          const input = convert(tool.inputSchema, name);
+          return { ...input, properties: { ...input.properties, attach: ATTACH } };
+        })()
+      : convert(tool.inputSchema, name),
   });
 }
 

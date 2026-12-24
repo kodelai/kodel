@@ -30,9 +30,9 @@ export interface SidecarSession {
   /** The server serves a run: every call of a sidecar's tool is made on one of its steps. */
   inRun: boolean;
   /**
-   * Keeps a file a sidecar gives (`ctx.attach`) with the step its call is made on: the run's attachments. Absent: the
-   * server keeps none (a session with no run), and `attach` is refused. `from`: the session the call came from (a
-   * workspace's sidecar serves several).
+   * Keeps a file a sidecar gives (`ctx.attach`) with the step its call is made on (the run's attachments), or, in a
+   * session with no run, shows it the person in the chat. Absent: the server keeps none, and `attach` is refused.
+   * `from`: the session the call came from (a workspace's sidecar serves several).
    */
   attach?: (run: CallRun | undefined, file: SidecarFile, from?: string) => Promise<{ id: string }>;
   /**
@@ -62,6 +62,8 @@ export interface SidecarFile {
   name: string;
   mime: string;
   bytes: Uint8Array;
+  /** The plugin it is of: the chat shows whose it is. */
+  plugin?: string;
 }
 
 /** A call of a sidecar's tool, as the connection makes it. */

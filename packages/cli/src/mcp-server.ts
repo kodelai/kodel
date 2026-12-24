@@ -1,5 +1,12 @@
-import { endSidecarSteps, KILL_GRACE_MS, screenHub, stopSidecars } from "@kodel-ai/local";
 import {
+  endSidecarSteps,
+  KILL_GRACE_MS,
+  screenHub,
+  shownFiles,
+  stopSidecars,
+} from "@kodel-ai/local";
+import {
+  FILE_OUT_METHOD,
   type KodelError,
   type ManagerHost,
   type PipelineHost,
@@ -447,6 +454,19 @@ export async function serveStdio(
  * the engine. A message that does not hold is dropped.
  */
 function connectScreens(server: McpServer): void {
+  // What a plugin shows the person in the chat goes the same way, to the holder only.
+  shownFiles.connect((file) => {
+    void server.server
+      .notification({
+        method: FILE_OUT_METHOD,
+        params: {
+          plugin: file.plugin,
+          name: file.name,
+          bytes: Buffer.from(file.bytes).toString("base64"),
+        },
+      })
+      .catch(() => undefined);
+  });
   screenHub.connect({
     sink: (plugin, msg, to) => {
       void server.server

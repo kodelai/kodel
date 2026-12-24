@@ -20,7 +20,7 @@
 // Plain erasable TypeScript with no import at run time but `node:` modules: Playwright is loaded from the install.
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join, relative, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 type Json = Record<string, unknown>;
@@ -60,6 +60,7 @@ interface Page {
   close(): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
+  frames(): { evaluate<T>(fn: () => T): Promise<T> }[];
   mouse: {
     click(x: number, y: number, o: Json): Promise<void>;
     move(x: number, y: number): Promise<void>;
@@ -111,6 +112,8 @@ interface CallCtx {
     handoff(r: { reason: string }): Promise<unknown>;
     touch(r: { url: string }): Promise<unknown>;
   };
+  /** Keeps a file with the call's step, or shows it the person in the session's chat. */
+  attach?(file: { name: string; mime: string; bytes: Uint8Array }): Promise<{ id: string }>;
 }
 interface Route {
   request(): {
@@ -119,8 +122,10 @@ interface Route {
     frame(): { page(): Page };
   };
   continue(): Promise<void>;
+  fallback(): Promise<void>;
   abort(code?: string): Promise<void>;
 }
+type RouteHandler = (route: Route, request: unknown) => unknown;
 interface Host {
   place: {
     installDir: string;
@@ -375,6 +380,31 @@ const TOOLS = [
   "resize",
   "console_messages",
   "find",
+  "network_requests",
+  "network_request",
+  "verify_element_visible",
+  "verify_text_visible",
+  "verify_list_visible",
+  "verify_value",
+  "generate_locator",
+  "mouse_click_xy",
+  "mouse_move_xy",
+  "mouse_drag_xy",
+  "mouse_down",
+  "mouse_up",
+  "mouse_wheel",
+  "emulate_media",
+  "pdf_save",
+  "highlight",
+  "hide_highlight",
+  "route",
+  "route_list",
+  "unroute",
+  "network_state_set",
+  "start_recording",
+  "stop_recording",
+  "start_video",
+  "stop_video",
 ];
 const DIALOG_GRACE_MS = 3_000;
 /** A file Playwright MCP writes (a snapshot) is given in the answer up to this size; the agent cannot read the folder. */
@@ -430,7 +460,17 @@ async function playwrightOn(
     }
   ).createConnection(
     {
-      capabilities: ["core", "core-navigation", "core-tabs", "core-input"],
+      capabilities: [
+        "core",
+        "core-navigation",
+        "core-tabs",
+        "core-input",
+        "network",
+        "devtools",
+        "pdf",
+        "vision",
+        "testing",
+      ],
       imageResponses: "allow",
       outputDir: out,
       filePaths: "absolute",
@@ -449,14 +489,53 @@ async function playwrightOn(
   return client;
 }
 
+/** The files of the sidecar's folder an answer may show the person, by their kind. */
+const SHOWN_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  pdf: "application/pdf",
+  mp4: "video/mp4",
+  webm: "video/webm",
+};
+/** The files given to the agent as text: a page's snapshot, a log. */
+const TEXT_FILE = /\.(ya?ml|log|md|txt)$/i;
+/** The tools whose result is a log: shown as a text file. */
+const LOG_TOOLS = new Set(["console_messages", "network_requests", "network_request"]);
+/** Headers whose values sign someone in: never given, kept or shown. */
+const SECRET_HEADER =
+  /^(\s*[-*]?\s*)(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)(\s*:\s*).+$/gim;
+
+/** What a call answers, with no header value that signs anyone in. */
+function scrubHeaders(text: string): string {
+  return text.replace(SECRET_HEADER, "$1$2$3[hidden]");
+}
+/** Recorded code with no text that was typed (a password, say): `fill('…')` becomes `fill('<typed>')`. */
+function scrubTyped(text: string): string {
+  return text.replace(
+    /\.(fill|type|pressSequentially|insertText)\((['"`])(?:\\.|(?!\2)[^\\])*\2/g,
+    ".$1('<typed>'",
+  );
+}
+
 /**
- * The files of `out` an answer links to (a page's snapshot), put in its text: the agent reads the snapshot, never a
- * path of the sidecar's own folder.
+ * The text of an answer as the agent gets it. A file of `out` it links to: a snapshot or a log is put in its text
+ * (never a path of the sidecar's own folder); a picture, a PDF or a video is shown the person when the agent asked
+ * (`attach`), and only named otherwise. Header values that sign someone in, and what was typed in a recording, are
+ * never in it.
  */
-async function inlineFrom(out: string, part: unknown): Promise<unknown> {
+async function answerPart(
+  name: string,
+  out: string,
+  part: unknown,
+  show: ((file: { name: string; mime: string; bytes: Uint8Array }) => Promise<unknown>) | undefined,
+  shown: string[],
+): Promise<unknown> {
   const t = part as { type?: unknown; text?: unknown };
   if (t.type !== "text" || typeof t.text !== "string") return part;
   let text = t.text;
+  if (name === "stop_recording") text = scrubTyped(text);
+  if (name.startsWith("network_")) text = scrubHeaders(text);
   for (const m of t.text.matchAll(LINK)) {
     const [whole, label, path] = m as unknown as [string, string, string];
     const rel = relative(out, path);
@@ -464,16 +543,123 @@ async function inlineFrom(out: string, part: unknown): Promise<unknown> {
     const size = await stat(path)
       .then((s) => s.size)
       .catch(() => -1);
+    const kind = SHOWN_TYPES[(path.split(".").pop() ?? "").toLowerCase()];
+    if (size < 0) {
+      text = text.replace(whole, `${label}: (gone)`);
+      continue;
+    }
+    if (kind !== undefined) {
+      const file = basename(path);
+      if (show === undefined) {
+        text = text.replace(
+          whole,
+          `${label}: ${file} (pass attach: true to show it to the person)`,
+        );
+        continue;
+      }
+      const kept = await show({ name: file, mime: kind, bytes: await readFile(path) }).then(
+        () => true,
+        (e: unknown) => {
+          text = text.replace(
+            whole,
+            `${label}: ${file} was not shown (${e instanceof Error ? e.message : String(e)})`,
+          );
+          return false;
+        },
+      );
+      if (kept) {
+        shown.push(file);
+        text = text.replace(whole, `${label}: ${file}, shown to the person`);
+      }
+      continue;
+    }
+    if (!TEXT_FILE.test(path)) {
+      text = text.replace(whole, `${label}: (a file of the browser's own folder)`);
+      continue;
+    }
     const fence = "```";
     const body =
-      size < 0
-        ? "(gone)"
-        : size > INLINE_BYTES
-          ? `(${size} bytes: too large to give; ask for a part of the page)`
-          : `\n${fence}yaml\n${await readFile(path, "utf8")}\n${fence}`;
+      size > INLINE_BYTES
+        ? `(${size} bytes: too large to give; ask for a part of the page)`
+        : `\n${fence}yaml\n${await readFile(path, "utf8")}\n${fence}`;
     text = text.replace(whole, `${label}:${body}`);
   }
   return { ...t, text };
+}
+
+/**
+ * What the password fields of these pages hold now (in every frame): a page's snapshot shows a field's value, so a
+ * password the person typed and gave back unsent would reach the agent. Each is taken out of every answer.
+ */
+async function passwordsOf(pages: readonly Page[]): Promise<string[]> {
+  const found = new Set<string>();
+  for (const page of pages) {
+    if (page.isClosed()) continue;
+    for (const frame of page.frames()) {
+      const values = await frame
+        .evaluate(() =>
+          Array.from(
+            document.querySelectorAll("input[type=password]"),
+            (i) => (i as HTMLInputElement).value,
+          ),
+        )
+        .catch(() => [] as string[]);
+      for (const v of values) if (v !== "") found.add(v);
+    }
+  }
+  return [...found].sort((x, y) => y.length - x.length);
+}
+
+/** A text with none of `secrets` in it. */
+function hideIn(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) out = out.split(secret).join("[hidden]");
+  return out;
+}
+
+/** The answer of a call: its parts as the agent gets them, and a log shown the person as a text file when asked. */
+async function answerOf(
+  name: string,
+  out: string,
+  content: unknown,
+  show: ((file: { name: string; mime: string; bytes: Uint8Array }) => Promise<unknown>) | undefined,
+  secrets: readonly string[] = [],
+): Promise<unknown[]> {
+  const shown: string[] = [];
+  const parts = (
+    Array.isArray(content)
+      ? await Promise.all(content.map((part) => answerPart(name, out, part, show, shown)))
+      : []
+  ).map((part) => {
+    const t = part as { type?: unknown; text?: unknown };
+    return t.type === "text" && typeof t.text === "string" && secrets.length > 0
+      ? { ...t, text: hideIn(t.text, secrets) }
+      : part;
+  });
+  if (show !== undefined && LOG_TOOLS.has(name)) {
+    const text = parts
+      .map((p) => p as { type?: unknown; text?: unknown })
+      .filter((p) => p.type === "text" && typeof p.text === "string")
+      .map((p) => String(p.text))
+      .join("\n\n");
+    const file = `${name.replace(/_/g, "-")}-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`;
+    const note = await show({
+      name: file,
+      mime: "text/plain",
+      bytes: Buffer.from(text, "utf8"),
+    }).then(
+      () => `${file}, shown to the person`,
+      (e: unknown) => `${file} was not shown (${e instanceof Error ? e.message : String(e)})`,
+    );
+    parts.push({ type: "text", text: note });
+  }
+  return parts;
+}
+
+/** What the agent asked: `attach` is the sidecar's, never Playwright's. */
+function splitAttach(input: Json): { args: Json; attach: boolean } {
+  const { attach, ...args } = input as Json & { attach?: unknown };
+  return { args, attach: attach === true };
 }
 
 /** The screencast of a page while someone watches, each frame acknowledged only once the window showed it. */
@@ -936,6 +1122,8 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     // One Playwright a session at a time: a new view's listeners replace the old one's.
     const mine = new Set<(p: Page) => void>();
     listeners.set(session, mine);
+    /** The routes this view's Playwright set, each as the shared context has it (for its pages only). */
+    const routes: { url: unknown; handler: RouteHandler; scoped: RouteHandler }[] = [];
     const call = (target: BrowserContext, key: string, args: unknown[]) =>
       (target as unknown as Record<string, (...a: unknown[]) => unknown>)[key]?.(...args);
     const proxy: BrowserContext = new Proxy(real, {
@@ -968,6 +1156,38 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
             const page = await target.newPage();
             claim(page, session);
             return page;
+          };
+        }
+        // A session mocks the network of its own pages only: another's requests go on past its routes (and past
+        // the watch check, which is the last route of all).
+        if (key === "route") {
+          return async (url: unknown, handler: RouteHandler, opts?: unknown) => {
+            const scoped: RouteHandler = (route, request) => {
+              let page: Page | undefined;
+              try {
+                page = route.request().frame().page();
+              } catch {
+                page = undefined;
+              }
+              return page !== undefined && owner.get(page) === session
+                ? handler(route, request)
+                : route.fallback();
+            };
+            routes.push({ url, handler, scoped });
+            return call(target, "route", [url, scoped, opts]);
+          };
+        }
+        if (key === "unroute" || key === "unrouteAll") {
+          return async (url?: unknown, handler?: RouteHandler) => {
+            const gone = routes.filter(
+              (r) =>
+                key === "unrouteAll" ||
+                (r.url === url && (handler === undefined || r.handler === handler)),
+            );
+            for (const r of gone) {
+              routes.splice(routes.indexOf(r), 1);
+              await call(target, "unroute", [r.url, r.scoped]);
+            }
           };
         }
         // The workspace's context outlives a session's Playwright.
@@ -1390,6 +1610,14 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
       }
       if (stopped) return text("The browser is stopping.", true);
       const view = await viewFor(session);
+      // Offline is the whole context's (Playwright sets it on the page's context, past the view): a step's clean
+      // browser only, never the workspace's that other sessions work in.
+      if (name === "network_state_set" && view.fresh === undefined) {
+        return text(
+          "The workspace's browser is shared: offline works only in a step's clean browser (context: fresh, or call fresh).",
+          true,
+        );
+      }
       const watch = ctx.screen;
       if (watch !== undefined) touches.set(session, (r) => watch.touch(r));
       const client = await view.client;
@@ -1400,15 +1628,16 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
           : String((input as { element?: unknown }).element ?? name);
       screen?.busy(what.slice(0, 200));
       try {
+        const { args, attach } = splitAttach(input);
         const r = await client.callTool(
-          { name: `browser_${name}`, arguments: camelKeys(input) as Json },
+          { name: `browser_${name}`, arguments: camelKeys(args) as Json },
           undefined,
           { signal: ctx.signal, timeout: 600_000 },
         );
+        const show = attach && r.isError !== true ? ctx.attach?.bind(ctx) : undefined;
+        const mine = live().filter((p) => owner.get(p) === session);
         return host.tools.result({
-          content: Array.isArray(r.content)
-            ? await Promise.all(r.content.map((part) => inlineFrom(view.out, part)))
-            : [],
+          content: await answerOf(name, view.out, r.content, show, await passwordsOf(mine)),
           ...(r.isError === true ? { isError: true } : {}),
         });
       } finally {
@@ -1448,11 +1677,6 @@ export default {
     // Each step writes its own folder, removed when it ends: an answer never gives a file of a step before.
     let steps = 0;
     let out = join(host.place.tmpDir, "out", "0");
-    /**
-     * The files of `out` an answer links to (a page's snapshot), put in its text: the agent reads the snapshot, never a
-     * path of the sidecar's own folder.
-     */
-    const inline = (part: unknown): Promise<unknown> => inlineFrom(out, part);
 
     interface Step {
       context: BrowserContext;
@@ -1861,13 +2085,15 @@ export default {
             : String((input as { element?: unknown }).element ?? name);
         screen?.busy(what.slice(0, 200));
         try {
+          const { args, attach } = splitAttach(input);
           const r = await client.callTool(
-            { name: `browser_${name}`, arguments: camelKeys(input) as Json },
+            { name: `browser_${name}`, arguments: camelKeys(args) as Json },
             undefined,
             { signal: ctx.signal, timeout: 600_000 },
           );
+          const show = attach && r.isError !== true ? ctx.attach?.bind(ctx) : undefined;
           return host.tools.result({
-            content: Array.isArray(r.content) ? await Promise.all(r.content.map(inline)) : [],
+            content: await answerOf(name, out, r.content, show, await passwordsOf(await live())),
             ...(r.isError === true ? { isError: true } : {}),
           });
         } finally {

@@ -15,6 +15,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  FILE_OUT_METHOD,
   KODEL_NOTIFICATION_PREFIX,
   SCREEN_IN_METHOD,
   SCREEN_OUT_METHOD,
@@ -44,6 +45,8 @@ export interface BridgeStart {
   onScreen?: (params: unknown) => void;
   /** Another server carries the screens now: the holder tells it what the windows watch. */
   onScreenServer?: () => void;
+  /** A file a plugin of the server shows the person (`FILE_OUT_METHOD`): taken out of what the engine sees. */
+  onFile?: (params: unknown) => void;
 }
 
 export interface McpBridge {
@@ -183,6 +186,13 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
         ) {
           try {
             input.onScreen?.((message as { params?: unknown }).params);
+          } catch {
+            // The holder's own fault.
+          }
+        }
+        if ((message as { method: string }).method === FILE_OUT_METHOD) {
+          try {
+            input.onFile?.((message as { params?: unknown }).params);
           } catch {
             // The holder's own fault.
           }

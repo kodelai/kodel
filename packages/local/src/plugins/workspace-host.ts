@@ -762,11 +762,14 @@ export class WorkspaceSidecarClient implements SidecarLike {
       if (msg.m === "attach") {
         if (this.o.attach === undefined)
           throw new KodelError("PLUGIN_UNSUPPORTED", "this session keeps no file");
-        const f = msg.file as { name?: unknown; mime?: unknown; bytes?: unknown } | undefined;
+        const f = msg.file as
+          | { name?: unknown; mime?: unknown; bytes?: unknown; plugin?: unknown }
+          | undefined;
         result = await this.o.attach(runOf(msg.run), {
           name: String(f?.name ?? ""),
           mime: String(f?.mime ?? ""),
           bytes: Buffer.from(String(f?.bytes ?? ""), "base64"),
+          ...(typeof f?.plugin === "string" ? { plugin: f.plugin } : {}),
         });
       } else if (msg.m === "ask") {
         const run = runOf(msg.run);

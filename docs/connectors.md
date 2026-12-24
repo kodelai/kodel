@@ -170,7 +170,7 @@ export default {
 };
 ```
 
-- `tools`: at most 32, each with a `name` (lowercase letters, digits and `_`), a `description`, its `input` (an object
+- `tools`: at most 64, each with a `name` (lowercase letters, digits and `_`), a `description`, its `input` (an object
   schema of the subset of `options`), and optionally `read_only` and `timeout_s` (60 by default, at most 600).
 - A handler gets the agent's arguments and the call's `ctx` (its `options`, secrets included, and its `signal`) and
   returns JSON (given to the agent as text) or MCP's `{ content: [...] }`; an

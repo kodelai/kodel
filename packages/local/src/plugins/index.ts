@@ -37,6 +37,7 @@ export * from "./run-host";
 export * from "./run-views";
 export * from "./scaffold";
 export * from "./screen-hub";
+export * from "./shown-files";
 export * from "./sidecar";
 export * from "./sidecar-install";
 export * from "./sidecar-logins";

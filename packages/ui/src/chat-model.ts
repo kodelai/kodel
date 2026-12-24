@@ -41,12 +41,13 @@ export function chatControls(
 export interface TextLine {
   /** The event it came from; a streamed message keeps the key of its turn. */
   key: string;
-  kind: "message" | "person" | "tool" | "turn" | "denied" | "error" | "note";
+  kind: "message" | "person" | "tool" | "turn" | "denied" | "error" | "note" | "shared";
   text: string;
   ok?: boolean;
   /** A tool line: the turn and the tool's name, so the card a `show_*` call drew takes its place. */
   call?: { turn: number; name: string };
-  /** A person's message: the files that went with it, shown under the words (a picture from the node). */
+  /** A person's message: the files that went with it, shown under the words (a picture from the node). A `shared`
+   * line: the files a tool of the agent's showed the person. */
   files?: PersonFile[];
 }
 
@@ -169,6 +170,14 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         kind: "person",
         text: `${wordsOf(e.text, e.files ?? [])}${e.truncated ? "\n\n[the message was cut]" : ""}`,
         ...(e.files === undefined || e.files.length === 0 ? {} : { files: e.files }),
+      });
+    case "files.shared":
+      // What a tool of the agent's showed the person (a browser's screenshot, video, logs), to open or save.
+      return add({
+        key,
+        kind: "shared",
+        text: e.text ?? `From ${e.from}`,
+        files: e.files,
       });
     case "message.kodel":
       // Kodel's words to the agent (what the person did through a card): a quiet line of kodel's, never the person's.

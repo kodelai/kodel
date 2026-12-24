@@ -48,12 +48,16 @@ export type ChatFileOwner =
   | { kind: "worker"; project: string; wid: string }
   | { kind: "manager"; conversation: string }
   /** The first message of a session that is not started yet: a random id the window made (`DRAFT_ID`). */
-  | { kind: "draft"; draft: string };
+  | { kind: "draft"; draft: string }
+  /** What the agent's tools of a worker session showed the person (`files.shared`), whichever project it is of. */
+  | { kind: "agent"; wid: string };
 
 /** A draft's id: 32 hex digits, made by the window for the composer of a new session. */
 export const DRAFT_ID = /^[0-9a-f]{32}$/;
 /** The folder of the drafts: a name no project id can have, so a sweep never takes it for one. */
 const DRAFTS = ".drafts";
+/** The folder of the agents' files, by session: a name no project id can have either. */
+const AGENTS = ".agents";
 
 export type ChatFileCode =
   | "too_large"
@@ -89,7 +93,7 @@ const part = (value: string): string => {
 
 /** The folder of an owner's name inside the agent's folder for copies, and in the node's. */
 export const ownerFolder = (owner: ChatFileOwner): string =>
-  owner.kind === "worker"
+  owner.kind === "worker" || owner.kind === "agent"
     ? part(owner.wid)
     : owner.kind === "manager"
       ? part(owner.conversation)
@@ -105,7 +109,9 @@ const ownerDir = (root: string, owner: ChatFileOwner): string =>
     ? join(root, part(owner.project), part(owner.wid))
     : owner.kind === "manager"
       ? join(root, "managers", part(owner.conversation))
-      : join(root, DRAFTS, draftPart(owner.draft));
+      : owner.kind === "agent"
+        ? join(root, AGENTS, part(owner.wid))
+        : join(root, DRAFTS, draftPart(owner.draft));
 
 export interface PendingFile {
   descriptor: ChatFileDescriptor;
@@ -205,6 +211,28 @@ export class ChatFileStore {
       throw error;
     }
     return descriptor;
+  }
+
+  /**
+   * A file the agent's tools show the person (`files.shared`): kept as sent at once, for the sent period, under the
+   * same limits as a person's (20 MB) and found the same way by its bytes, never its name.
+   */
+  async keep(
+    owner: ChatFileOwner,
+    rawName: string,
+    bytes: Uint8Array,
+  ): Promise<ChatFileDescriptor> {
+    const descriptor = await this.upload(
+      owner,
+      rawName,
+      (async function* () {
+        yield bytes;
+      })(),
+      { declared: bytes.length },
+    );
+    const sent = { ...descriptor, sent_at: this.now() };
+    await this.writeDescriptor(ownerDir(this.root, owner), sent);
+    return sent;
   }
 
   /** The files of an owner that wait to be sent, oldest first; the expired ones are removed on the way. */
@@ -330,6 +358,7 @@ export class ChatFileStore {
       if (first === "managers" || !PART.test(first)) continue;
       await rm(join(this.root, first, folder), { recursive: true, force: true });
     }
+    await rm(join(this.root, AGENTS, folder), { recursive: true, force: true });
   }
 
   /** Everything of a project (`project rm`). */
@@ -349,6 +378,17 @@ export class ChatFileStore {
       const dir = join(this.root, DRAFTS, draft);
       // its holder reads a sent file at the first turn; the session keeps its own link to it
       await this.expire(dir, CHAT_FILE_PENDING_TTL_MS);
+      await rmdir(dir).catch(() => undefined);
+    }
+    // what an agent showed lives as long as what a person sent, and goes with its session
+    for (const wid of await readdir(join(this.root, AGENTS)).catch(() => [] as string[])) {
+      if (!PART.test(wid)) continue;
+      const dir = join(this.root, AGENTS, wid);
+      if (alive !== undefined && !(await alive({ kind: "agent", wid }))) {
+        await rm(dir, { recursive: true, force: true });
+        continue;
+      }
+      await this.expire(dir);
       await rmdir(dir).catch(() => undefined);
     }
     for (const first of projects) {
