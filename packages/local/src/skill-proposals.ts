@@ -193,6 +193,47 @@ export async function discardSkillProposal(base: string, id: string): Promise<bo
 }
 
 /** Where an accepted proposal was written, and whether a commit is still needed for agents to be given it. */
+/** Where a skill of a source is written: a folder under a base, and what the window says of it. */
+export interface SkillTarget {
+  base: string;
+  parts: string[];
+  ref: string;
+  /** In the repository: the path to commit. */
+  commit?: string;
+  /** The project's folder of accepted versions, for a skill kept in the repository. */
+  homeDir?: string;
+}
+
+/** The place of a project's or the node's skill of this name. */
+export async function skillTarget(
+  base: string,
+  scope: "project" | "node",
+  name: string,
+  skills?: LocalSkills,
+  project?: string,
+): Promise<SkillTarget> {
+  if (scope === "node") return { base, parts: ["skills", "node", name], ref: `node.${name}` };
+  const place = await skills?.place();
+  if (place === undefined) {
+    throw new KodelError("INVALID_ARGUMENTS", `the project ${project ?? ""} cannot be found here`);
+  }
+  return place.store === "project"
+    ? {
+        base: place.root,
+        parts: [...PROJECT_SKILLS_DIR.split("/"), name],
+        ref: `project.${name}`,
+        commit: `${PROJECT_SKILLS_DIR}/${name}`,
+        homeDir: place.homeDir,
+      }
+    : { base: join(place.homeDir, ".."), parts: ["skills", name], ref: `project.${name}` };
+}
+
+/** The folder of a target, every folder on the way made and checked to be no link (an agent may have planted one). */
+export async function skillTargetDir(target: SkillTarget): Promise<string> {
+  const parent = await safeFolder(target.base, target.parts.slice(0, -1));
+  return join(parent, target.parts.at(-1) ?? "");
+}
+
 export interface AcceptedSkill {
   ref: string;
   dir: string;
@@ -220,35 +261,8 @@ export async function acceptSkillProposal(
       `the skill cannot be written: ${made.problems.join("; ")}`,
     );
   }
-  // Where it goes: every folder on the way made and checked to be no link (an agent may have planted one).
-  let target: { base: string; parts: string[]; ref: string; commit?: string; homeDir?: string };
-  if (proposal.scope === "node") {
-    target = { base, parts: ["skills", "node", proposal.name], ref: `node.${proposal.name}` };
-  } else {
-    const place = await skills?.place();
-    if (place === undefined) {
-      throw new KodelError(
-        "INVALID_ARGUMENTS",
-        `the project ${proposal.project ?? ""} cannot be found here`,
-      );
-    }
-    target =
-      place.store === "project"
-        ? {
-            base: place.root,
-            parts: [...PROJECT_SKILLS_DIR.split("/"), proposal.name],
-            ref: `project.${proposal.name}`,
-            commit: `${PROJECT_SKILLS_DIR}/${proposal.name}`,
-            homeDir: place.homeDir,
-          }
-        : {
-            base: join(place.homeDir, ".."),
-            parts: ["skills", proposal.name],
-            ref: `project.${proposal.name}`,
-          };
-  }
-  const parent = await safeFolder(target.base, target.parts.slice(0, -1));
-  const dir = join(parent, proposal.name);
+  const target = await skillTarget(base, proposal.scope, proposal.name, skills, proposal.project);
+  const dir = await skillTargetDir(target);
   // The version the agent saw must be the one there now; a new skill must not replace one.
   const now = await readSkillDir(dir).catch(() => undefined);
   const nowHash = now !== undefined && "files" in now ? skillHash(now.files) : undefined;

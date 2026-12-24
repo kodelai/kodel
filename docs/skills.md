@@ -136,6 +136,18 @@ node, plugins, kodel), a word after `/` finds them by any part of the name or by
 a group shows its first eight with a row for the rest. A button of the window that starts kodel's
 own skill (Design a pipeline) starts a session with `/kodel-design …`.
 
+## Writing a skill
+
+A person writes a skill of the project or of the node in the window (Settings › Skills, New skill), or changes one
+there (Edit): the form edits the frontmatter's `description`, `roles` and `explicit` and the text of `SKILL.md`; the
+other keys of the frontmatter and the other files of the folder are kept as they are, and the name and the place of a
+skill do not change. The words are the person's, so nothing waits for an acceptance: the skill is written where its
+source keeps it, the same rules checked as for a folder (a text that looks like a secret is refused). Kept in the
+repository it is written into the main checkout and given once committed, like an accepted proposal. A save names the
+version the form was opened with and is refused once another one is there; a new skill never replaces one of its
+name. A run already going keeps the version it pinned. The routes are `GET /v1/projects/{id}/skills/edit` and
+`POST /v1/projects/{id}/skills/save`; kodel's own skills and a plugin's are not changed there.
+
 ## Proposals
 
 An agent never writes a skill. The node's manager proposes one with `skill_propose_change`: a new skill or a change of

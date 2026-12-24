@@ -423,6 +423,11 @@ export class LocalSkills {
     return (await this.place())?.homeDir;
   }
 
+  /** The state base the node's skills and the proposals live under. */
+  stateBase(): string {
+    return this.base;
+  }
+
   nodeDir(): string {
     return nodeSkillsDir(this.base);
   }

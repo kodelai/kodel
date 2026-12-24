@@ -31,7 +31,9 @@ import {
   listSkillProposals,
   projectHome,
   proposeSkill,
+  readEditableSkill,
   readSkillDir,
+  saveSkill,
   updateProjectSettings,
 } from "../src";
 
@@ -442,5 +444,106 @@ describe("skl1b a skill called behind kodel's text", () => {
     expect(firstTurnWithSkill(`${rules}/other x`, "/other x", { dir: folder })).toBe(
       `${rules}/other x`,
     );
+  });
+});
+
+describe("skl4 a person writes a skill in the window", () => {
+  const edit = {
+    scope: "project" as const,
+    name: "release-notes",
+    description: "Use when asked for release notes: list what changed.",
+    roles: ["worker" as const],
+    body: "1. Read the log.\n2. Write the notes.",
+  };
+
+  test("skl4_a_new_skill_is_given_at_once_and_a_second_of_the_name_is_refused", async () => {
+    const done = await saveSkill(state, edit, skills());
+    expect(done).toMatchObject({ ref: "project.release-notes" });
+    expect(done.commit).toBeUndefined();
+    const listed = (await skills().catalog("worker")).skills.find((s) => s.ref === done.ref);
+    expect(listed?.description).toBe(edit.description);
+    const again = (await saveSkill(state, edit, skills()).catch((e: unknown) => e)) as KodelError;
+    expect(again.message).toContain("exists already");
+    const node = await saveSkill(state, { ...edit, scope: "node", roles: ["manager"] });
+    expect(node.ref).toBe("node.release-notes");
+    expect((await skills().catalog("manager")).skills.map((s) => s.ref)).toContain(node.ref);
+  });
+
+  test("skl4_a_change_keeps_other_keys_and_files_and_refuses_a_stale_version", async () => {
+    await homeSkill("migrations", "Old text.", "license: MIT\n", {
+      "checklist.md": "- up\n- down\n",
+    });
+    const open = await readEditableSkill(state, "project", "migrations", skills());
+    expect(open).toMatchObject({
+      ref: "project.migrations",
+      body: "Old text.\n",
+      roles: ["worker"],
+    });
+    expect(open?.files.map((f) => f.path)).toEqual(["checklist.md"]);
+    if (open === undefined) throw new Error("not readable");
+    await saveSkill(
+      state,
+      {
+        ...edit,
+        name: "migrations",
+        body: "New text.",
+        roles: ["worker", "manager"],
+        explicit: true,
+        version: open.version,
+      },
+      skills(),
+    );
+    const home = await projectHome(dir, env());
+    const folder = join(home.folder, "skills", "migrations");
+    const text = await readFile(join(folder, "SKILL.md"), "utf8");
+    expect(text).toContain("license: MIT");
+    expect(text).toContain("roles: [ worker, manager ]");
+    expect(text).toContain(`description: "${edit.description}"`);
+    expect(text).toContain("explicit: true");
+    expect(text).toContain("New text.");
+    expect(await readFile(join(folder, "checklist.md"), "utf8")).toBe("- up\n- down\n");
+    const stale = (await saveSkill(
+      state,
+      { ...edit, name: "migrations", version: open.version },
+      skills(),
+    ).catch((e: unknown) => e)) as KodelError;
+    expect(stale.message).toContain("changed since you opened it");
+  });
+
+  test("skl4_a_bad_name_a_secret_or_an_empty_text_is_refused_and_nothing_written", async () => {
+    const refused = async (over: Partial<typeof edit>) =>
+      (
+        (await saveSkill(state, { ...edit, ...over }, skills()).catch(
+          (e: unknown) => e,
+        )) as KodelError
+      ).code;
+    expect(await refused({ name: "../escape" })).toBe("INVALID_ARGUMENTS");
+    expect(await refused({ name: "Bad Name" })).toBe("INVALID_ARGUMENTS");
+    expect(await refused({ body: "Use the key AKIAIOSFODNN7EXAMPLE to reach it." })).toBe(
+      "INVALID_ARGUMENTS",
+    );
+    expect(await refused({ body: "  " })).toBe("INVALID_ARGUMENTS");
+    expect(await refused({ roles: [] })).toBe("INVALID_ARGUMENTS");
+    expect((await skills().catalog("worker")).skills.map((s) => s.ref)).not.toContain(
+      "project.release-notes",
+    );
+    await expect(readEditableSkill(state, "node", "../../x", skills())).rejects.toThrow();
+  });
+
+  test("skl4_in_the_repository_a_saved_skill_is_accepted_and_given_once_committed", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir });
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-q", "-m", "init");
+    const home = await projectHome(dir, env());
+    await updateProjectSettings(home, (s) => ({ ...s, skills: { ...s.skills, store: "project" } }));
+    const done = await saveSkill(state, edit, skills());
+    expect(done.commit).toBe(".kodel/skills/release-notes");
+    git("add", "-A");
+    git("commit", "-q", "-m", "skill");
+    const catalog = await skills().catalog("worker");
+    expect(catalog.skills.map((s) => s.ref)).toContain("project.release-notes");
+    expect(catalog.problems).toEqual([]);
   });
 });

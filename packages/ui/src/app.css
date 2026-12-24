@@ -14227,6 +14227,18 @@ span.ct-shot {
   justify-content: flex-end;
   gap: 8px;
 }
+.ws-skill-meta .ws-skill-edit {
+  margin-left: auto;
+}
+.ws-skill-form {
+  gap: 14px;
+}
+.ws-skill-body {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
 
 /* The skills an agent step was given (docs/skills.md). */
 .tf-skills {

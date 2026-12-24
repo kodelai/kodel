@@ -131,7 +131,9 @@ import type {
   SettingsApplied,
   SettingsChangeBody,
   SetupTryView,
+  SkillEditView,
   SkillProposalView,
+  SkillSaveBody,
   SkillsAnswer,
   SourceCountView,
   SourcePoliciesInput,
@@ -1980,6 +1982,15 @@ export function createNodeClient(options: NodeClientOptions) {
         `${projectApi(project)}/skills${role === undefined ? "" : `?role=${role}`}`,
       ),
     /** A person accepts the committed version of a project's skill (`version`: the one they read). */
+    /** A project's or the node's skill as the form edits it. */
+    editableSkill: (scope: "project" | "node", name: string, project?: string) =>
+      call<{ skill: SkillEditView }>(
+        "GET",
+        `${projectApi(project)}/skills/edit?scope=${scope}&name=${encodeURIComponent(name)}`,
+      ).then((r) => r.skill),
+    /** Writes a skill the person wrote or changed; the answer says where it went. */
+    saveSkill: (body: SkillSaveBody, project?: string) =>
+      call<{ ref: string; commit?: string }>("POST", `${projectApi(project)}/skills/save`, body),
     acceptCommittedSkill: (name: string, version: string, project?: string) =>
       call<{ ref: string; hash: string }>("POST", `${projectApi(project)}/skills/accept`, {
         name,

@@ -48,6 +48,7 @@ import {
   type ProjectRoot,
   projectStamp,
   proposePlugin,
+  readEditableSkill,
   readNodeRecord,
   readPluginProposal,
   readProjectIdentity,
@@ -63,6 +64,7 @@ import {
   resolveStoragePlace,
   type SkillProposal,
   type StoragePlace,
+  saveSkill,
   servePlace,
   serveTasksOf,
   sessionPlace,
@@ -2068,6 +2070,17 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           skills: {
             list: (role) => skillsAnswer(skills, role),
             accept: (name, version) => skills.acceptCommitted(name, version),
+            editable: (scope, name) => readEditableSkill(skills.stateBase(), scope, name, skills),
+            save: (body) =>
+              saveSkill(
+                skills.stateBase(),
+                {
+                  ...body,
+                  ...(body.explicit === undefined ? {} : { explicit: body.explicit }),
+                  ...(body.version === undefined ? {} : { version: body.version }),
+                },
+                skills,
+              ),
           },
         };
       }

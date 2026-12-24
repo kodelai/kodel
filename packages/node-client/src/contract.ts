@@ -835,6 +835,33 @@ export interface SkillView {
   title?: string;
 }
 
+/** A project's or the node's skill as the window's form edits it (`docs/skills.md`, "Writing a skill"). */
+export interface SkillEditView {
+  ref: string;
+  scope: "project" | "node";
+  name: string;
+  /** The version the form changes; a save refuses once another one is there. */
+  version: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit: boolean;
+  /** The text of `SKILL.md` after its frontmatter. */
+  body: string;
+  /** The other files of its folder, kept as they are. */
+  files: { path: string; text: string }[];
+}
+
+/** What a person saves in the form: a new skill (no `version`) or a change of the version it opened. */
+export interface SkillSaveBody {
+  scope: "project" | "node";
+  name: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit?: boolean;
+  body: string;
+  version?: string;
+}
+
 /** A skill an agent proposed (`docs/skills.md`, "Proposals"), waiting for the person. */
 export interface SkillProposalView {
   id: string;

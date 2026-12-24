@@ -41,7 +41,9 @@ import {
   type RunOverrideView,
   type RunSkipView,
   type RunStopView,
+  type SkillEditView,
   type SkillProposalView,
+  type SkillSaveBody,
   type SkillsAnswer,
   type TaskDraftView,
   type WebDiff,
@@ -183,6 +185,25 @@ export const COOKIE = "kodel_device";
 /** A person accepts the committed version of a project's skill. */
 const skillAcceptBody = z
   .object({ name: z.string().min(2).max(41), version: z.string().regex(/^[0-9a-f]{64}$/) })
+  .strict();
+
+/** A person saves a skill they wrote or changed in the form. */
+const skillSaveBody = z
+  .object({
+    scope: z.enum(["project", "node"]),
+    name: z.string().min(1).max(64),
+    description: z.string().max(1024),
+    roles: z
+      .array(z.enum(["worker", "manager"]))
+      .min(1)
+      .max(2),
+    explicit: z.boolean().optional(),
+    body: z.string().max(48 * 1024),
+    version: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+  })
   .strict();
 
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
@@ -465,6 +486,10 @@ export interface WebApi {
     list(role?: "worker" | "manager"): Promise<SkillsAnswer>;
     /** A person accepts the committed version of a project's skill. */
     accept(name: string, version: string): Promise<{ ref: string; hash: string }>;
+    /** A project's or the node's skill as the form edits it; undefined, none or not readable. */
+    editable?(scope: "project" | "node", name: string): Promise<SkillEditView | undefined>;
+    /** A person writes a skill: a new one, or a change of the version they opened. */
+    save?(body: SkillSaveBody): Promise<{ ref: string; commit?: string }>;
   };
 }
 
@@ -3139,6 +3164,38 @@ function projectRoutes(
           const done = await api.skills.accept(body.name, body.version);
           audit(
             `device ${device.id} accepted the committed skill ${done.ref} ${done.hash.slice(0, 12)}`,
+          );
+          return json(200, { ok: true, ...done });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(409, "refused", redact(error.message));
+          throw error;
+        }
+      }
+      case "GET /v1/projects/{id}/skills/edit": {
+        if (!api.skills?.editable) return fail(404, "not_found", "Skills are not written here.");
+        const scope = request.query.get("scope");
+        const name = request.query.get("name") ?? "";
+        if (scope !== "project" && scope !== "node") {
+          return fail(400, "bad_request", "scope is project or node.");
+        }
+        try {
+          const skill = await api.skills.editable(scope, name);
+          if (skill === undefined)
+            return fail(404, "not_found", "There is no such skill to change.");
+          return json(200, { ok: true, skill: redactDeep(skill, redact) });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(400, "bad_request", redact(error.message));
+          throw error;
+        }
+      }
+      case "POST /v1/projects/{id}/skills/save": {
+        if (!api.skills?.save) return fail(404, "not_found", "Skills are not written here.");
+        const body = parse(skillSaveBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        try {
+          const done = await api.skills.save(body);
+          audit(
+            `device ${device.id} ${body.version === undefined ? "wrote" : "changed"} the skill ${done.ref}`,
           );
           return json(200, { ok: true, ...done });
         } catch (error) {
