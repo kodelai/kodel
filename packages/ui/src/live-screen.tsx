@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
 import { INSTALLED_CHANGED_EVENT, openInstalledWindow } from "./installed";
+import { mayTurnOn, projectRowOf } from "./installed-model";
 import {
   applyScreenOut,
   EMPTY_SCREEN,
@@ -31,6 +32,7 @@ import {
   screenStatusWords,
 } from "./live-screen-model";
 import type { VoiceSocket } from "./platform";
+import { CONNECTORS_CHANGED_EVENT } from "./plugin-screen-model";
 
 /** How often a screen that is not there is asked for again on its own, and how long between. */
 const RETRIES = 20;
@@ -226,6 +228,30 @@ export function LiveScreen(props: LiveScreenProps) {
       try {
         await api.installPlugin({ folder: "builtin:browser" });
         window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        return;
+      } finally {
+        setStarting(false);
+      }
+    }
+    // Its tools turned on in this workspace's project, as the Tools box of the project's settings does; where the
+    // project has network settings of its own, they are confirmed in the plugin's window instead.
+    if (what === "turn_on" && "workspace" in where) {
+      setStarting(true);
+      setError(undefined);
+      try {
+        const v = await api.installedPlugin(props.screen.plugin);
+        const row = projectRowOf(v, where.project);
+        if (row !== undefined && !row.ownNetwork && mayTurnOn(v)) {
+          await api.enableInstalled(props.screen.plugin, where.project, {
+            parts: ["tools"],
+            shown_config: row.config,
+          });
+          window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT));
+          window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
+          return;
+        }
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
         return;
@@ -558,7 +584,11 @@ export function LiveScreen(props: LiveScreenProps) {
               disabled={starting}
               onClick={() => void begin(need)}
             >
-              {need === "install" ? "Install" : need === "turn_on" ? "Turn on" : "Download"}
+              {need === "install"
+                ? "Install"
+                : need === "turn_on"
+                  ? `Turn on in ${where.project}`
+                  : "Download"}
             </button>
           </div>
         ) : conn === "closed" && "workspace" in where ? (

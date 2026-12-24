@@ -1131,8 +1131,9 @@ in a call and `step.step.options` in its hooks. Whether a step may call the plug
 dev server of the agent's working copy. A person installs it on the node (`kodel plugin install builtin:browser`, or Install on
 its card in Plugins › Browse, among By Kodel), downloads what it runs (`kodel plugin sidecar install browser`, or Download
 in its window, about 270 MB) and turns its tools on in a project (Tools in the project's Plugins settings). Every
-workspace shows its Browser tile all along: `Not installed` or `Off here` until then, and the panel's Install, Download
-or Turn on leads to the step that is missing and turns it on in a project (`kodel plugin enable browser`, which
+workspace shows its Browser tile all along: `Not installed` or `Off here` until then: the panel's Install installs it and opens
+its window, Download opens that window, and `Turn on in <project>` turns its tools on in the workspace's project in one
+press (where the project has network settings of its own, the window asks first) and turns it on in a project (`kodel plugin enable browser`, which
 shows that it works beside the agent and starts programs there). Its tools (45; a manifest holds 64 at most):
 
 - the page: `navigate`, `navigate_back`, `snapshot`, `take_screenshot`, `click`, `type`, `press_key`, `hover`,
