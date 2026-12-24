@@ -966,7 +966,10 @@ export default {
   step without it, the tool answering `CONNECTOR_UNAVAILABLE`, until the next step.
 - **Its install.** What it needs on the machine (a browser) is `sidecar.install`: a script of the plugin (`["node",
   "install.mjs"]`), the hosts it downloads from, and by platform the files it must leave with their sha256. The person
-  installs it, `kodel plugin sidecar install <id>` (it shows the label, the script and the hosts, and asks): the script
+  installs it, `kodel plugin sidecar install <id>` (it shows the label, the script and the hosts, and asks), or with
+  Download in the plugin's window (`/v1/node/plugins/installed/{plugin}/sidecar`: the same plan shown first and sent
+  back, checked against what would run now; the node runs it in the background, one at a time, with its last lines
+  and Cancel, which keeps nothing; its start and end go to the node's journal): the script
   runs in the node's sandbox in a fresh folder with a copy of the plugin, and what it left is kept only when every file
   of this platform has its sha256, in `<state base>/plugins/install/<plugin>/<code>-<platform>`, one per version of the
   plugin's code. The sidecar's sandbox opens that folder read only (`place.installDir`); no agent's opens it. Until it
@@ -1126,7 +1129,8 @@ in a call and `step.step.options` in its hooks. Whether a step may call the plug
 
 `builtin:browser` gives the agents a browser: Playwright MCP on a headless Chromium, in the sidecar, so it reaches the
 dev server of the agent's working copy. A person installs it on the node (`kodel plugin install builtin:browser`, then
-`kodel plugin sidecar install browser`, about 270 MB) and turns it on in a project (`kodel plugin enable browser`, which
+`kodel plugin sidecar install browser` or Download in its window, about 270 MB; the Browser tile of a workspace says
+`Not installed` until then, and its panel's Install opens that window) and turns it on in a project (`kodel plugin enable browser`, which
 shows that it works beside the agent and starts programs there). Its tools (45; a manifest holds 64 at most):
 
 - the page: `navigate`, `navigate_back`, `snapshot`, `take_screenshot`, `click`, `type`, `press_key`, `hover`,

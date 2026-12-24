@@ -172,6 +172,7 @@ import {
   UPLOAD_ROUTES,
   VOICE_ROUTES,
 } from "./scope";
+import { sidecarStartBody } from "./sidecar-jobs";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
 import type { WorkspaceScreens } from "./workspace-screens";
@@ -4638,6 +4639,17 @@ export function createHandler(options: HandlerOptions): Handler {
           `updated plugin ${plugin} (code ${body.shown.tree.slice(0, 12)})`,
         );
       }
+      case "GET /v1/node/plugins/installed/{plugin}/sidecar":
+        return answer(await installed.sidecar(plugin));
+      case "POST /v1/node/plugins/installed/{plugin}/sidecar": {
+        const body = parseStrict(sidecarStartBody, request.body);
+        if (!body) return bad();
+        // the install says itself in the journal as it starts and ends, with who started it
+        return answer(await installed.sidecarStart(plugin, body, caller));
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/sidecar/cancel":
+        // the install says in the journal that it was cancelled, once it has stopped
+        return answer(await installed.sidecarCancel(plugin));
       case "POST /v1/node/plugins/installed/{plugin}/projects/{project}": {
         const body = parseStrict(installedEnableBody, request.body);
         if (!body) return bad();

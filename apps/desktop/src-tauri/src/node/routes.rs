@@ -151,6 +151,9 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/plugins/installed/{plugin}/untrust"),
     json("POST", "/v1/node/plugins/installed/{plugin}/permissions"),
     json("POST", "/v1/node/plugins/installed/{plugin}/options"),
+    json("GET", "/v1/node/plugins/installed/{plugin}/sidecar"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/sidecar"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/sidecar/cancel"),
     json("POST", "/v1/node/plugins/installed/{plugin}/update"),
     json(
         "POST",

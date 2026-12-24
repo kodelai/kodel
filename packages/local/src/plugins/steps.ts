@@ -53,6 +53,7 @@ import { recordCode, recordProjectKey, recordSourceKey, recordStamp } from "./re
 import type { RunBinding } from "./run-access";
 import { runInfoOf } from "./run-access";
 import { RunBindings, runHostMethods, runWireOf } from "./run-host";
+import { sidecarInstallProblem } from "./sidecar-install";
 import { PluginStore } from "./store";
 import { callViewTool, ReadOnlyViolations, type ViewCallAnswer, ViewsLimiter } from "./views-lane";
 
@@ -308,6 +309,46 @@ export async function loadScreenPlugins(input: {
     if (granted.permissions?.screen !== true) continue;
     if (!(granted.run_sections ?? []).some((v) => v.builtin === "live_screen")) continue;
     out.push(granted);
+  }
+  return out;
+}
+
+/**
+ * The plugins of `loadScreenPlugins`, each with why its sidecar cannot run here for lack of its install (`missing`),
+ * so the window offers the install before a Start that would fail.
+ */
+export async function loadScreenPluginInstalls(input: {
+  root: string;
+  env?: Record<string, string | undefined>;
+}): Promise<{ id: string; missing?: string }[]> {
+  let place: Place;
+  try {
+    place = await connectorPlace(input.root, input.env ?? process.env);
+  } catch {
+    return [];
+  }
+  const out: { id: string; missing?: string }[] = [];
+  for (const record of await recordsOf(place.base)) {
+    if (record.projects[place.project]?.parts.tools === undefined) continue;
+    const code = await recordCode(place.base, record, { project: place.project, part: "tools" });
+    if (!code.ok) continue;
+    const decl = code.inspected?.manifest.sidecar;
+    // a sidecar turned off, or one of the docker sandbox (an image, not this install), says nothing here
+    if (decl === undefined || code.off.includes("sidecar")) continue;
+    let mode: string;
+    try {
+      mode = commandSandbox({ stateBase: place.base, env: input.env ?? process.env })().mode;
+    } catch {
+      continue;
+    }
+    if (mode === "docker") continue;
+    const missing = await sidecarInstallProblem({
+      base: place.base,
+      plugin: record.plugin,
+      code: code.inspected.tree.hash,
+      decl,
+    });
+    out.push({ id: record.plugin, ...(missing === undefined ? {} : { missing }) });
   }
   return out;
 }

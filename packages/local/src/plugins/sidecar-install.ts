@@ -142,6 +142,8 @@ export interface SidecarInstallInput {
   onLine?: (line: string) => void;
   timeoutMs?: number;
   platform?: string;
+  /** The person cancels it (the window's Cancel): the installer is stopped and nothing is kept. */
+  signal?: AbortSignal;
 }
 
 /** Install a plugin's sidecar for this platform. Returns the install folder; throws with what went wrong. */
@@ -161,6 +163,7 @@ export async function installSidecar(input: SidecarInstallInput): Promise<string
       `plugin "${input.plugin}" has no install for this platform (${platform})`,
     );
   }
+  const cancelled = () => input.signal?.aborted === true;
   const [program, ...args] = install.command;
   // The installer is a script of the plugin run by the Node of the plugins: never a program a plugin names.
   if (program !== "node" || args[0] === undefined) {
@@ -195,7 +198,18 @@ export async function installSidecar(input: SidecarInstallInput): Promise<string
       programs: [node.path],
     });
     await mkdir(join(area, ".tmp"), { recursive: true });
-    const result = await run(started, input.timeoutMs ?? SIDECAR_INSTALL_TIMEOUT_MS, input.onLine);
+    const result = await run(
+      started,
+      input.timeoutMs ?? SIDECAR_INSTALL_TIMEOUT_MS,
+      input.onLine,
+      input.signal,
+    );
+    if (cancelled()) {
+      throw new KodelError(
+        "PLUGIN_CANCELLED",
+        `the install of plugin "${input.plugin}" was cancelled`,
+      );
+    }
     if (result.exit !== 0) {
       throw new KodelError(
         "PLUGIN_FAILED",
@@ -207,6 +221,13 @@ export async function installSidecar(input: SidecarInstallInput): Promise<string
     await rm(pluginCopy, { recursive: true, force: true });
     await rm(join(area, ".tmp"), { recursive: true, force: true });
     const checked = await checkOutputs(area, outputs);
+    // a Cancel while it was checked still keeps nothing
+    if (cancelled()) {
+      throw new KodelError(
+        "PLUGIN_CANCELLED",
+        `the install of plugin "${input.plugin}" was cancelled`,
+      );
+    }
     if (!checked.ok) {
       throw new KodelError(
         "PLUGIN_FAILED",
@@ -256,8 +277,13 @@ function run(
   started: { argv: string[]; cwd: string; env: Record<string, string> },
   timeoutMs: number,
   onLine?: (line: string) => void,
+  signal?: AbortSignal,
 ): Promise<{ exit: number; timedOut: boolean }> {
   return new Promise((done) => {
+    if (signal?.aborted === true) {
+      done({ exit: 130, timedOut: false });
+      return;
+    }
     const child = spawn(started.argv[0] as string, started.argv.slice(1), {
       cwd: started.cwd,
       env: started.env,
@@ -269,6 +295,9 @@ function run(
       timedOut = true;
       killTree(child);
     }, timeoutMs);
+    const stop = () => killTree(child);
+    signal?.addEventListener("abort", stop, { once: true });
+    child.on("close", () => signal?.removeEventListener("abort", stop));
     let carry = "";
     const take = (chunk: Buffer) => {
       const text = carry + chunk.toString("utf8");
@@ -325,11 +354,13 @@ export async function pullSidecarImage(
   image: string,
   onLine: (line: string) => void,
   docker = "docker",
+  signal?: AbortSignal,
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(docker, ["pull", image], {
       env: dockerClientEnv(process.env),
       stdio: ["ignore", "pipe", "pipe"],
+      ...(signal === undefined ? {} : { signal }),
     });
     const lines = (chunk: Buffer) => {
       for (const line of chunk.toString("utf8").split(/\r?\n/))

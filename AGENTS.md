@@ -102,7 +102,10 @@ This repository adds these rules:
   source into the person's settings yourself: you may write a plugin's folder when asked, then tell the person the
   command (`kodel plugin add`, `kodel plugin trust <id>`) or the Plugins section of the project's settings. A plugin
   of tools is yours to start and try (`kodel plugin new <id> --tools`, `kodel plugin test <folder> --tool <name>`,
-  `docs/connectors.md`); turning it on (`kodel connector add --plugin`, `approve`, `grant`) is the person's.
+  `docs/connectors.md`); turning it on (`kodel connector add --plugin`, `approve`, `grant`) is the person's. So is
+  what a plugin's sidecar downloads onto the machine (a browser): `kodel plugin sidecar install <id>`, or Download in the
+  plugin's window, the calls `/v1/node/plugins/installed/{plugin}/sidecar…`, which you never make; its install
+  (`plugins/install/` in the state base) is never yours to write.
 - A plugin developed on the node (`docs/plugins.md`, "Developing a plugin on the node") has a working folder,
   `plugins/dev/<id>` in the state base: the one folder of the state base a sandbox opens, and only to the session
   kodel starts to develop that plugin. Write there only in that session. Its repository (`plugins/repos/`), its

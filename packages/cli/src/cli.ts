@@ -3910,6 +3910,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               installed: nodeInstalled({
                 base,
                 env: environment,
+                audit,
                 kodel: BUILD.version,
                 catalog: async () => (await nodeCatalog.store.read()).index,
                 rootOf: async (id) =>

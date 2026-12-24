@@ -1670,6 +1670,36 @@ export interface InstalledProjectView {
   own_network: boolean;
 }
 
+/** What the install of a plugin's sidecar does on the node, as the person reads it before Download. */
+export type SidecarPlanView =
+  | {
+      kind: "install";
+      plugin: string;
+      label: string;
+      command: string[];
+      hosts: string[];
+      platform: string;
+      files: number;
+      code: string;
+    }
+  | { kind: "pull"; plugin: string; image: string };
+
+export interface SidecarSetupView {
+  plan: SidecarPlanView;
+  installed: boolean;
+  problem?: string;
+}
+
+/** A Download the window started: its state and last lines. */
+export interface SidecarJobView {
+  state: "running" | "done" | "failed" | "cancelled";
+  started_at: string;
+  ended_at?: string;
+  by: string;
+  lines: string[];
+  message?: string;
+}
+
 /** A plugin installed on the node, its one record (`GET /v1/node/plugins/installed`, TASK-Y5R7). */
 export interface InstalledPluginView {
   plugin: string;

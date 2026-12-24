@@ -310,7 +310,8 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
  */
 function BrowserTiles(props: { project: string; ws: string }) {
   const api = useClient();
-  const [screens, setScreens] = useState<{ plugin: string; title: string; running: boolean }[]>();
+  const [screens, setScreens] =
+    useState<{ plugin: string; title: string; running: boolean; missing?: string }[]>();
   useEffect(() => {
     let gone = false;
     const load = () =>
@@ -353,8 +354,8 @@ function BrowserTiles(props: { project: string; ws: string }) {
           <Icon name="globe" size={15} />
           <span>
             <b>{s.title}</b>
-            <span class={`ls-state t-${s.running ? "on" : "off"}`}>
-              {s.running ? "Running" : "Stopped"}
+            <span class={`ls-state t-${s.running ? "on" : s.missing ? "warn" : "off"}`}>
+              {s.running ? "Running" : s.missing ? "Not installed" : "Stopped"}
             </span>
           </span>
         </button>

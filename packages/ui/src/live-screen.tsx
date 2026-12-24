@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
+import { INSTALLED_CHANGED_EVENT, openInstalledWindow } from "./installed";
 import {
   applyScreenOut,
   EMPTY_SCREEN,
@@ -197,6 +198,26 @@ export function LiveScreen(props: LiveScreenProps) {
     }
   };
   const needsYou = usable ? undefined : "Take control to use the browser";
+  // A workspace's browser that is not installed on the node: its Install opens the plugin's window, with Download.
+  const [missing, setMissing] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!("workspace" in where) || conn !== "closed") return;
+    let gone = false;
+    const ask = () =>
+      api.workspaceScreens(where.workspace, where.project).then(
+        (list) => {
+          if (!gone) setMissing(list.find((s) => s.plugin === props.screen.plugin)?.missing);
+        },
+        () => undefined,
+      );
+    void ask();
+    // a Download in the plugin's window says it is there
+    window.addEventListener(INSTALLED_CHANGED_EVENT, ask);
+    return () => {
+      gone = true;
+      window.removeEventListener(INSTALLED_CHANGED_EVENT, ask);
+    };
+  }, [conn, starting, props.screen.plugin]);
   const start = async () => {
     if (!("workspace" in where)) return;
     setStarting(true);
@@ -505,7 +526,18 @@ export function LiveScreen(props: LiveScreenProps) {
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
       >
-        {conn === "closed" && "workspace" in where ? (
+        {conn === "closed" && "workspace" in where && missing !== undefined ? (
+          <div class="ls-empty" id="ls-missing">
+            <p>The browser is not installed on this node.</p>
+            <button
+              type="button"
+              class="ws-btn primary"
+              onClick={() => openInstalledWindow(props.screen.plugin)}
+            >
+              Install
+            </button>
+          </div>
+        ) : conn === "closed" && "workspace" in where ? (
           <div class="ls-empty">
             <p>The browser is stopped.</p>
             <button

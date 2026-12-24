@@ -11,6 +11,8 @@ export interface WorkspaceScreen {
   title: string;
   /** Its host runs now. */
   running: boolean;
+  /** Why it cannot start for lack of its install on the node (a person downloads it in the plugin's window). */
+  missing?: string;
 }
 
 export interface WorkspaceScreens {
@@ -93,6 +95,8 @@ export function workspaceScreens(o: {
   return {
     async list(ws) {
       const out: WorkspaceScreen[] = [];
+      const { loadScreenPluginInstalls } = await import("@kodel-ai/local");
+      const installs = await loadScreenPluginInstalls({ root: o.root, env: o.environment });
       for (const m of await plugins()) {
         const view = (m.run_sections ?? []).find((v) => v.builtin === "live_screen");
         if (view === undefined) continue;
@@ -101,6 +105,10 @@ export function workspaceScreens(o: {
           plugin: m.id,
           title: view.title ?? m.title ?? m.id,
           running: await running(base, key),
+          ...(() => {
+            const missing = installs.find((i) => i.id === m.id)?.missing;
+            return missing === undefined ? {} : { missing };
+          })(),
         });
       }
       return out;

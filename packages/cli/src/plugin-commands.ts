@@ -79,6 +79,7 @@ import { BUILD } from "./build-info";
 import { plain } from "./plain";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
 import { registerCatalogCommands } from "./plugin-catalog-commands";
+import { planLines, runSidecarSetup, sidecarState } from "./sidecar-setup";
 
 /** The person's commands of `kodel plugin` (`human-only.ts`); `ls` and `doctor` are the agent's. */
 export const PLUGIN_HUMAN_COMMANDS = [
@@ -578,64 +579,23 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .action(async (id: string) => {
       await human();
       const base = resolveBase(ctx.environment);
-      const record = await guard(async () => {
-        const found = await new InstalledPlugins(base).read(id);
-        if (found === undefined) {
-          throw new KodelError(
-            "PLUGIN_NOT_FOUND",
-            `no plugin "${id}" is installed on this node (kodel plugin install)`,
-          );
-        }
-        return found;
-      });
-      const code = await guard(() => recordCode(base, record));
-      if (!code.ok) ctx.fail(`plugin "${id}": ${code.reason}`);
-      const manifest = code.inspected.manifest;
-      if (code.off.includes("sidecar")) {
-        ctx.fail(`the permission sidecar of plugin "${id}" is turned off: nothing to install`);
-      }
-      // The docker sandbox runs a sidecar from its image: the install is a pull of it, by the digest the manifest pins.
-      const sandbox = commandSandbox({ stateBase: base, env: ctx.environment })();
-      if (sandbox.mode === "docker") {
-        const image = manifest.sidecar?.sandbox.docker?.image;
-        if (image === undefined) {
-          ctx.fail(`plugin "${id}" has no image for the docker sandbox (sidecar.sandbox.docker)`);
-        }
-        ctx.out(`pulls ${image} (the image of the sidecar, pinned by its digest)\n`);
-        await ctx.mustConfirm(`Pull the image of the sidecar of plugin "${id}"?`);
-        await guard(() => pullSidecarImage(image, (line) => ctx.out(`  ${line}\n`)));
-        ctx.out(`pulled: ${image}\n`);
-        return;
-      }
-      const install = manifest.sidecar?.install;
-      if (install === undefined) ctx.fail(`plugin "${id}" has no sidecar to install`);
-      const platform = sidecarPlatform();
-      if (install.outputs[platform] === undefined) {
-        ctx.fail(`plugin "${id}" has no install for this platform (${platform})`);
-      }
-      ctx.out(`${install.label}\n`);
-      ctx.out(
-        `  runs: ${install.command.join(" ")} (the plugin's script, in the node's sandbox)\n`,
+      const state = await guard(() => sidecarState(base, id, ctx.environment));
+      for (const line of planLines(state.plan)) ctx.out(`${line}\n`);
+      await ctx.mustConfirm(
+        state.plan.kind === "pull"
+          ? `Pull the image of the sidecar of plugin "${id}"?`
+          : `Install the sidecar of plugin "${id}"?`,
       );
-      ctx.out(`  downloads from: ${install.network.join(", ")}\n`);
-      ctx.out(
-        `  checks ${install.outputs[platform]?.length ?? 0} files of ${platform} by their sha256\n`,
-      );
-      await ctx.mustConfirm(`Install the sidecar of plugin "${id}"?`);
-      const root = await guard(() => keepVerifiedCopy(base, code.inspected));
-      const dir = await guard(() =>
-        installSidecar({
+      const where = await guard(() =>
+        runSidecarSetup({
           base,
-          plugin: id,
-          code: code.inspected.tree.hash,
-          root,
-          decl: manifest.sidecar as NonNullable<typeof manifest.sidecar>,
-          sandbox,
-          env: { ...process.env, ...ctx.environment },
+          id,
+          plan: state.plan,
+          env: ctx.environment,
           onLine: (line) => ctx.out(`  ${line}\n`),
         }),
       );
-      ctx.out(`installed: ${dir}\n`);
+      ctx.out(state.plan.kind === "pull" ? `pulled: ${where}\n` : `installed: ${where}\n`);
     });
 
   // The sign-ins a person kept for a plugin's sidecar in a project (the screen's "Remember sign-in").

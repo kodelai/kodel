@@ -12615,6 +12615,24 @@ body:has(.ws.phone) {
   border-radius: 10px;
   background: color-mix(in srgb, var(--ws-run) 6%, var(--ws-bg));
 }
+.ip-sidecar-plan {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+.ip-sidecar-log {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 6.5em;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--ws-side);
+  color: var(--ws-muted);
+  font: 11.5px / 1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .ip-upd h3 {
   margin: 0;
   font-size: 14px;
@@ -14401,6 +14419,7 @@ span.ct-shot {
   background: var(--ok);
 }
 .ls-state.t-you::before,
+.ls-state.t-warn::before,
 .ls-state.t-ask::before {
   background: var(--wait);
 }
