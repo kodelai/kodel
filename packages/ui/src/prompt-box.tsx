@@ -9,7 +9,7 @@ import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DictationButton, DictationWave, useDictation } from "./dictation";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { skillsMatching } from "./skills";
+import { type SkillMenuRow, skillMenu, skillMenuRows } from "./skill-menu-model";
 
 export function PromptBox(props: {
   /** The id of the field; the send button's is `sendId`. */
@@ -71,31 +71,51 @@ export function PromptBox(props: {
     }
     if (props.canSend) props.onSend();
   };
-  // The `/` menu: open while the field is `/` and the start of a name; Esc closes it until the text changes.
+  // The `/` menu: open while the field is `/` and a word; Esc closes it until the text changes.
   const [closedAt, setClosedAt] = useState<string | undefined>(undefined);
   const [pick, setPick] = useState(0);
-  const menu =
+  // The groups opened past their first rows; forgotten when the menu closes.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const groups =
     props.skills === undefined || closedAt === props.value
       ? []
-      : skillsMatching(props.value, props.skills);
-  const at = Math.min(pick, Math.max(menu.length - 1, 0));
-  const choose = (skill: SkillView) => {
-    props.onInput(`/${skill.agent_name} `);
+      : skillMenu(props.value, props.skills, opened);
+  const rows = skillMenuRows(groups);
+  const at = Math.min(pick, Math.max(rows.length - 1, 0));
+  // A new text is a new menu: the pick goes back to its top, and the groups close once the menu does.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the text is the trigger
+  useEffect(() => {
     setPick(0);
+    if (!props.value.startsWith("/") || /\s/.test(props.value)) setOpened(new Set());
+  }, [props.value]);
+  const menuBox = useRef<HTMLDivElement>(null);
+  // The arrows move the pick past what the menu shows: it scrolls to keep the pick in sight.
+  useEffect(() => {
+    menuBox.current?.querySelector(".ws-skillopt.on")?.scrollIntoView({ block: "nearest" });
+  }, [at, rows.length]);
+  const choose = (row: SkillMenuRow) => {
+    if (row.kind === "more") {
+      setOpened(new Set([...opened, row.group]));
+      field.current?.focus();
+      return;
+    }
+    props.onInput(`/${row.skill.agent_name} `);
+    setPick(0);
+    setOpened(new Set());
     field.current?.focus();
   };
   const keys = sendOnEnter(send);
   const onKeyDown = (e: KeyboardEvent) => {
-    if (menu.length > 0) {
+    if (rows.length > 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        setPick((at + (e.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length);
+        setPick((at + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
         return;
       }
       if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
         e.preventDefault();
-        const skill = menu[at];
-        if (skill !== undefined) choose(skill);
+        const row = rows[at];
+        if (row !== undefined) choose(row);
         return;
       }
       if (e.key === "Escape") {
@@ -118,28 +138,60 @@ export function PromptBox(props: {
       class={`ws-cbox${props.boxClass ? ` ${props.boxClass}` : ""}${recording ? " dict-rec" : ""}`}
     >
       {recording ? null : props.above}
-      {menu.length > 0 && !recording ? (
-        <div class="ws-skillmenu" id={`${props.id}-skills`} role="listbox" aria-label="Skills">
-          {menu.map((skill, i) => (
-            <button
-              key={skill.ref}
-              type="button"
-              role="option"
-              aria-selected={i === at}
-              class={`ws-skillopt${i === at ? " on" : ""}`}
-              data-skill={skill.agent_name}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => choose(skill)}
-            >
-              <span class="ws-skillname">
-                /{skill.agent_name}
-                {skill.args === undefined ? null : <span class="ws-skillargs"> {skill.args}</span>}
-              </span>
-              <span class="ws-skilldesc">{skill.title ?? skill.description}</span>
-              <span class="ws-skillsrc">
-                {skill.source === "plugin" ? skill.plugin : skill.source}
-              </span>
-            </button>
+      {rows.length > 0 && !recording ? (
+        <div
+          class="ws-skillmenu"
+          id={`${props.id}-skills`}
+          role="listbox"
+          aria-label="Skills"
+          ref={menuBox}
+        >
+          {groups.map((g) => (
+            <div key={g.key} class="ws-skillgroup">
+              <div class="ws-skillhead" aria-hidden="true">
+                {g.label}
+              </div>
+              {g.skills.map((skill) => {
+                const i = rows.findIndex((r) => r.kind === "skill" && r.skill === skill);
+                return (
+                  <button
+                    key={skill.ref}
+                    type="button"
+                    role="option"
+                    aria-selected={i === at}
+                    class={`ws-skillopt${i === at ? " on" : ""}`}
+                    data-skill={skill.agent_name}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => choose({ kind: "skill", skill })}
+                  >
+                    <span class="ws-skillname">
+                      /{skill.agent_name}
+                      {skill.args === undefined ? null : (
+                        <span class="ws-skillargs"> {skill.args}</span>
+                      )}
+                    </span>
+                    <span class="ws-skilldesc">{skill.title ?? skill.description}</span>
+                  </button>
+                );
+              })}
+              {g.more > 0
+                ? (() => {
+                    const i = rows.findIndex((r) => r.kind === "more" && r.group === g.key);
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={i === at}
+                        class={`ws-skillopt ws-skillmore${i === at ? " on" : ""}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => choose({ kind: "more", group: g.key, count: g.more })}
+                      >
+                        +{g.more} more
+                      </button>
+                    );
+                  })()
+                : null}
+            </div>
           ))}
         </div>
       ) : null}
@@ -155,7 +207,7 @@ export function PromptBox(props: {
         {...PLAIN_TEXT}
         onInput={(e) => props.onInput((e.target as HTMLTextAreaElement).value)}
         onKeyDown={onKeyDown}
-        {...(menu.length > 0
+        {...(rows.length > 0
           ? { "aria-controls": `${props.id}-skills`, "aria-expanded": true }
           : {})}
         {...(props.onPaste === undefined ? {} : { onPaste: props.onPaste })}

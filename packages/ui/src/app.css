@@ -2979,7 +2979,7 @@ body:has(.ws) {
 .ws-skillmenu {
   display: grid;
   gap: 1px;
-  max-height: 220px;
+  max-height: 320px;
   overflow-y: auto;
   border: 1px solid var(--ws-line-2);
   border-radius: 10px;
@@ -3019,9 +3019,25 @@ body:has(.ws) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ws-skillsrc {
+.ws-skillgroup {
+  display: grid;
+  gap: 1px;
+}
+.ws-skillgroup + .ws-skillgroup {
+  margin-top: 4px;
+}
+.ws-skillhead {
   color: var(--ws-muted);
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 6px 8px 2px;
+}
+.ws-skillmore {
+  display: block;
+  color: var(--ws-muted);
+  font-size: 12.5px;
 }
 .ws-cbox.m-manager {
   border-color: var(--ws-mgr);

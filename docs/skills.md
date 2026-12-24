@@ -131,7 +131,9 @@ engine gets it its way:
 | opencode | takes no folder from kodel | the message is the skill's text, then the words |
 
 A turn that begins with `/<name>` of one of the session's skills calls it. The window's field opens a menu at `/`
-(`GET /v1/projects/{id}/skills?role=worker`, `GET /v1/managers/skills`), and a button of the window that starts kodel's
+(`GET /v1/projects/{id}/skills?role=worker`, `GET /v1/managers/skills`): the skills come in groups by source (project,
+node, plugins, kodel), a word after `/` finds them by any part of the name or by their description, and with nothing typed
+a group shows its first eight with a row for the rest. A button of the window that starts kodel's
 own skill (Design a pipeline) starts a session with `/kodel-design …`.
 
 ## Proposals

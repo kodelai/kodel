@@ -53,11 +53,3 @@ export function useSkills(of: SkillsOf | undefined): readonly SkillView[] {
   }, [key]);
   return skills;
 }
-
-/** The skills a field's text asks for: it is `/` and the start of a name, nothing after it yet. */
-export function skillsMatching(text: string, skills: readonly SkillView[]): readonly SkillView[] {
-  const m = /^\/([a-z0-9-]*)$/.exec(text);
-  if (m === null) return [];
-  const typed = m[1] ?? "";
-  return skills.filter((s) => s.agent_name.startsWith(typed));
-}
