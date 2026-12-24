@@ -159,6 +159,7 @@ export const LOCAL_ONLY_TOOLS: readonly string[] = [
   "show_inbox",
   "show_plugin_proposal",
   "show_settings_proposal",
+  "show_skill_proposal",
   "debug_sleep",
 ];
 

@@ -130,6 +130,8 @@ export interface ManagerNodeDeps {
   proposeSkill?(input: ProposeSkillInput): Promise<{ id: string }>;
   /** A proposal as its card shows it, or nothing when it is gone; without it `show_plugin_proposal` refuses. */
   pluginProposal?(id: string): Promise<CardSnapshot<"show_plugin_proposal"> | undefined>;
+  /** A skill's proposal as its card shows it, or nothing when it is gone; without it `show_skill_proposal` refuses. */
+  skillProposal?(id: string): Promise<CardSnapshot<"show_skill_proposal"> | undefined>;
   /** The settings of the node and its projects (TASK-9W9E): read and propose; without it those tools refuse. */
   settings?: ManagerSettings;
   /**
@@ -408,7 +410,7 @@ const TASK_FAN_OUT = new Set(["task_list"]);
  * there is no capability to ask.
  */
 export const CARDS_INSTRUCTIONS =
-  "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. `manager_propose_plugin` shows its proposal as a card itself; `show_plugin_proposal` with its id shows it again; so does `settings_propose_change`, and `show_settings_proposal` with its id (`sp_…`) shows that one again. Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
+  "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. `manager_propose_plugin` shows its proposal as a card itself; `show_plugin_proposal` with its id shows it again; so does `settings_propose_change`, and `show_settings_proposal` with its id (`sp_…`) shows that one again; so does `skill_propose_change`, and `show_skill_proposal` with its id (`skp_…`). Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
 
 export const managerNodeInstructions = (): string =>
   `${MANAGER_NODE_RULES}\n\n${VOICE_RULE}\n\nWhen a plugin would help (tools for agents, a tracker, a code host), propose it with \`${MANAGER_PROPOSE_PLUGIN_TOOL}\`: the person decides whether to develop it. When the same guidance for a kind of work keeps being given, or the person asks for a skill, propose one with \`${SKILL_PROPOSE_TOOL}\`: the person accepts it before any agent is given it.\n\n${SETTINGS_INSTRUCTIONS}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`, \`pipeline_decide_gate\` under \`decisions.agent.gate\`, \`pipeline_accept_change\` under \`decisions.agent.pipeline_change\`, \`pipeline_answer_question\` under \`decisions.agent.answer_question\` and \`manager_cancel_run\` under \`decisions.agent.cancel_run\`, each only when the person told you to in this chat. The history (\`history_*\`) and the pipelines (\`pipeline_list\`, \`pipeline_resolve\`, \`pipeline_docs\`, the attachments) of a project are read with \`project\` too. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${CARDS_INSTRUCTIONS}\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
@@ -527,11 +529,22 @@ export async function callManagerNodeTool(
           ...ask,
           ...(project === undefined ? {} : { project }),
         });
+        // The person reads and decides it from a card when this conversation can show one; Settings lists it all the same.
+        const card = await callCardTool(
+          deps,
+          projects,
+          "show_skill_proposal",
+          { proposal: kept.id },
+          signal,
+        );
         return {
           ok: true,
           status: "proposed",
           proposal: kept.id,
-          next: "The person sees it in Settings › Proposals of kodel, where they accept or dismiss it; no agent is given it before. Tell them in a sentence what the skill is for and why you propose it.",
+          card: card.ok ? "shown" : "not shown",
+          next: card.ok
+            ? "It is shown to the person as a card; they open it to read the text and accept or discard it. Say in a sentence what the skill is for and why you propose it; do not repeat the text. No agent is given it before they accept it."
+            : "The person sees it in Settings › Proposals of kodel, where they accept or dismiss it; no agent is given it before. Tell them in a sentence what the skill is for and why you propose it.",
         };
       } catch (error) {
         if (error instanceof KodelError) return failure(error.code, error.message);
@@ -660,6 +673,7 @@ async function callCardTool(
       return Promise.all(chosen.map(open));
     },
     ...(deps.pluginProposal === undefined ? {} : { pluginProposal: deps.pluginProposal }),
+    ...(deps.skillProposal === undefined ? {} : { skillProposal: deps.skillProposal }),
     ...(deps.settings === undefined
       ? {}
       : {

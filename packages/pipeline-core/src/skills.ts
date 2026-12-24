@@ -66,6 +66,8 @@ export function skillAgentName(source: SkillSourceKind, name: string, plugin?: s
 // ── the folder ──────────────────────────────────────────────────────────────
 
 export const SKILL_FILE = "SKILL.md";
+/** The id of a skill an agent proposed (`skill_propose_change`). */
+export const SKILL_PROPOSAL_ID = /^skp_[0-9a-f]{12}$/;
 export const SKILL_MAX_FILES = 200;
 export const SKILL_MAX_BYTES = 1_000_000;
 

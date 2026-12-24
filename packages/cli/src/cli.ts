@@ -20,6 +20,7 @@ import {
   closeForward,
   committedAgentRights,
   createManagerReads,
+  currentSkillFiles,
   discardSkillProposal,
   enginesAgainstHead,
   findOwnManagerSession,
@@ -2587,6 +2588,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
+      skillProposal: async (id) => {
+        const local = await import("@kodel-ai/local");
+        const p = await local.readSkillProposal(base, id);
+        return p === undefined ? undefined : local.skillProposalCard(p);
+      },
       proposeSkill: async (ask) => {
         const local = await import("@kodel-ai/local");
         // The version it changes is the one there now, as kodel reads it: the agent does not need to know it.
@@ -2596,7 +2602,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 (p) => p.id === ask.project,
               )?.path
             : undefined;
-        const changes = await local.currentSkillVersion(
+        const current = await local.currentSkillFiles(
           base,
           ask.scope,
           ask.name,
@@ -2609,7 +2615,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         );
         return local.proposeSkill(base, {
           ...ask,
-          ...(changes === undefined ? {} : { changes }),
+          ...(current === undefined ? {} : { changes: local.skillHash(current), current }),
           by: {
             role: "manager",
             ...(input.session === undefined ? {} : { session: input.session }),
@@ -3755,39 +3761,55 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               dictation,
               talks,
               // The skills agents proposed (`docs/skills.md`): a person accepts or drops each in the window.
-              skillProposals: {
-                list: async () =>
-                  (await listSkillProposals(base)).map((p) => ({
-                    id: p.id,
-                    scope: p.scope,
-                    ...(p.project === undefined ? {} : { project: p.project }),
-                    name: p.name,
-                    change: p.changes !== undefined,
-                    why: p.why,
-                    files: p.files,
-                    by: p.by.role,
-                    proposed_at: p.proposed_at,
-                  })),
-                accept: async (id) => {
-                  const proposal = await readSkillProposal(base, id);
-                  const root =
-                    proposal?.scope === "project"
-                      ? (await readRegistry(base).catch(() => undefined))?.projects.find(
-                          (p) => p.id === proposal.project,
-                        )?.path
-                      : undefined;
-                  const skills =
-                    root === undefined
-                      ? undefined
-                      : projectSkills({ root, env: { ...environment, KODEL_STATE_DIR: base } });
-                  const done = await acceptSkillProposal(base, id, skills);
-                  return {
-                    ref: done.ref,
-                    ...(done.commit === undefined ? {} : { commit: done.commit }),
-                  };
-                },
-                discard: (id) => discardSkillProposal(base, id),
-              },
+              skillProposals: (() => {
+                // The skills of the project a proposal names, as its source keeps them; none for the node's.
+                const skillsOf = async (p: { scope: "project" | "node"; project?: string }) => {
+                  if (p.scope !== "project") return undefined;
+                  const root = (await readRegistry(base).catch(() => undefined))?.projects.find(
+                    (r) => r.id === p.project,
+                  )?.path;
+                  return root === undefined
+                    ? undefined
+                    : projectSkills({ root, env: { ...environment, KODEL_STATE_DIR: base } });
+                };
+                return {
+                  list: async () =>
+                    await Promise.all(
+                      (await listSkillProposals(base)).map(async (p) => {
+                        // A change is read beside the skill as it is now: the window shows the difference.
+                        const current =
+                          p.changes === undefined
+                            ? undefined
+                            : await currentSkillFiles(base, p.scope, p.name, await skillsOf(p));
+                        return {
+                          id: p.id,
+                          scope: p.scope,
+                          ...(p.project === undefined ? {} : { project: p.project }),
+                          name: p.name,
+                          change: p.changes !== undefined,
+                          why: p.why,
+                          files: p.files,
+                          ...(current === undefined ? {} : { current }),
+                          by: p.by.role,
+                          proposed_at: p.proposed_at,
+                        };
+                      }),
+                    ),
+                  accept: async (id: string) => {
+                    const proposal = await readSkillProposal(base, id);
+                    const done = await acceptSkillProposal(
+                      base,
+                      id,
+                      proposal === undefined ? undefined : await skillsOf(proposal),
+                    );
+                    return {
+                      ref: done.ref,
+                      ...(done.commit === undefined ? {} : { commit: done.commit }),
+                    };
+                  },
+                  discard: (id: string) => discardSkillProposal(base, id),
+                };
+              })(),
               // The settings of the node and its projects (TASK-9W9E): this process is the one that writes them.
               settings: (await import("./settings-node")).nodeSettingsService({
                 base,

@@ -152,8 +152,12 @@ name. A run already going keeps the version it pinned. The routes are `GET /v1/p
 
 An agent never writes a skill. The node's manager proposes one with `skill_propose_change`: a new skill or a change of
 one, for a project or for the node, with its description, roles, instructions, files and why. The proposal waits in
-`<state base>/skills/proposals/<id>.json` and no agent is given it. A person accepts or drops it:
+`<state base>/skills/proposals/<id>.json` (its id is `skp_…`) and no agent is given it. A person accepts or drops it:
 
+- in the manager's conversation: the proposal is shown there as a short card (`show_skill_proposal` shows it again while
+  it waits) with the skill's name, where it goes, who is given it and its description. Review opens it in a panel beside
+  the conversation: the agent's reason, the text of a new skill, or for a change the difference of each file from the
+  skill as it is now, and Accept or Discard. The card then says what became of it;
 - in the window: Settings › Proposals, and the Skills section of the project's settings;
 - in a terminal: `kodel skill proposals show [id]`, `kodel skill proposals apply <id>`,
   `kodel skill proposals discard <id>` (the last two are a person's).

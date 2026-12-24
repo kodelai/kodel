@@ -29,6 +29,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "show_inbox",
     "show_plugin_proposal",
     "show_run",
+    "show_skill_proposal",
     "show_task",
     "show_tasks",
   ],

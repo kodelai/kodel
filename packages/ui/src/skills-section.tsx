@@ -206,7 +206,7 @@ export function openSkillWindow(id: string, project: string) {
   );
 }
 /** A skill was saved in its panel: the lists of skills read again. */
-const SKILL_SAVED_EVENT = "kodel:skill-saved";
+export const SKILL_SAVED_EVENT = "kodel:skill-saved";
 
 /** The panel of a skill: its form, then what became of the save. */
 export function SkillPanel(props: { project: string; id: string }) {

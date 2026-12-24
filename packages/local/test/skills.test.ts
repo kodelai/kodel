@@ -23,6 +23,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   acceptSkillProposal,
+  currentSkillFiles,
   currentSkillVersion,
   discardSkillProposal,
   firstTurnWithSkill,
@@ -34,6 +35,7 @@ import {
   readEditableSkill,
   readSkillDir,
   saveSkill,
+  skillProposalCard,
   updateProjectSettings,
 } from "../src";
 
@@ -304,7 +306,7 @@ describe("skl3 proposals of skills", () => {
 
   test("skl3_a_proposal_waits_and_no_agent_is_given_it_before_it_is_accepted", async () => {
     const kept = await proposeSkill(state, ask);
-    expect(kept.id).toMatch(/^sp_/);
+    expect(kept.id).toMatch(/^skp_[0-9a-f]{12}$/);
     expect((await listSkillProposals(state)).map((p) => p.id)).toEqual([kept.id]);
     expect((await skills().catalog("worker")).skills.map((s) => s.ref)).not.toContain(
       "project.migrations",
@@ -408,6 +410,38 @@ describe("skl3 a proposal never replaces a skill unseen", () => {
       (e: unknown) => e,
     )) as KodelError;
     expect(stale.message).toContain("changed since");
+  });
+
+  test("skl3_a_change_keeps_the_files_and_keys_the_agent_did_not_name", async () => {
+    const folder = join(state, "skills", "node", "changelog");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "SKILL.md"),
+      "---\nname: changelog\ndescription: Use for a changelog\nroles: [ manager, worker ]\nlicense: MIT\n---\n\n1. Read.\n",
+    );
+    await writeFile(join(folder, "checklist.md"), "- keep it short\n");
+    const current = await currentSkillFiles(state, "node", "changelog");
+    expect(current?.map((f) => f.path).sort()).toEqual(["SKILL.md", "checklist.md"]);
+    const p = await proposeSkill(state, {
+      ...ask,
+      name: "changelog",
+      description: "Use for a changelog",
+      body: "1. Read.\n2. Link each entry to its PR.",
+      changes: await currentSkillVersion(state, "node", "changelog"),
+      current,
+    });
+    const md = p.files.find((f) => f.path === "SKILL.md")?.text ?? "";
+    expect(md).toContain("license: MIT");
+    expect(md).toContain("roles: [ manager, worker ]");
+    expect(md).toContain("2. Link each entry to its PR.");
+    expect(p.files.find((f) => f.path === "checklist.md")?.text).toBe("- keep it short\n");
+    await acceptSkillProposal(state, p.id);
+    expect(await readFile(join(folder, "checklist.md"), "utf8")).toBe("- keep it short\n");
+    expect(skillProposalCard(p)).toMatchObject({
+      change: true,
+      roles: ["manager", "worker"],
+      files: 2,
+    });
   });
 
   test("skl3_a_link_planted_on_the_way_refuses_the_write", async () => {

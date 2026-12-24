@@ -14,8 +14,8 @@ import {
   type SkillRole,
   skillNameProblem,
 } from "@kodel-ai/pipeline-core";
-import { Document, isMap, parse, parseDocument } from "yaml";
-import { type AcceptedSkill, skillTarget, skillTargetDir } from "./skill-proposals";
+import { parse } from "yaml";
+import { type AcceptedSkill, skillMdWith, skillTarget, skillTargetDir } from "./skill-proposals";
 import {
   acceptSkillVersion,
   type LocalSkills,
@@ -89,20 +89,7 @@ export async function readEditableSkill(
 
 /** `SKILL.md` with the form's fields, the other keys of the old frontmatter kept. */
 export function editedSkillMd(edit: SkillEdit, old?: string): string {
-  const match = old === undefined ? null : /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(old);
-  const kept = parseDocument(match?.[1] ?? "");
-  const doc: Document = isMap(kept.contents) ? kept : new Document({});
-  doc.set("name", edit.name);
-  doc.set("description", edit.description.replace(/\s+/g, " ").trim());
-  const roles = [...new Set(edit.roles)];
-  if (roles.length === 1 && roles[0] === "worker" && !doc.has("roles")) {
-    // `worker` is the default: a skill that never named its roles keeps not naming them.
-  } else {
-    doc.set("roles", doc.createNode(roles, { flow: true }));
-  }
-  if (edit.explicit === true) doc.set("explicit", true);
-  else doc.delete("explicit");
-  return `---\n${doc.toString({ lineWidth: 0 }).trimEnd()}\n---\n\n${edit.body.trim()}\n`;
+  return skillMdWith({ ...edit, explicit: edit.explicit === true }, old);
 }
 
 /** Write what a person saved; the answer says where it went. */

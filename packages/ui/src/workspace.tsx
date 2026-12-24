@@ -62,6 +62,7 @@ import { nameOf, RunScreen, StepScreen } from "./run";
 import { SessionPlace } from "./session-place";
 import { ProjectSettingsScreen } from "./settings";
 import { projectSection } from "./settings-menu";
+import { SKILL_PROPOSAL_WINDOW_EVENT, SkillProposalPanel } from "./skill-proposal";
 import { SKILL_WINDOW_EVENT, SkillPanel, type SkillWindowDetail } from "./skills-section";
 import {
   FILE_WINDOW_EVENT,
@@ -828,6 +829,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   "installed-plugin": "Plugin",
   "plugin-panel": "Plugin",
   skill: "Skill",
+  "skill-proposal": "Skill",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -887,6 +889,8 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return ref.id === "new"
         ? { kind, title: "New skill", tip: `A new skill of ${project}` }
         : { kind, title: ref.id, tip: `The skill ${ref.id}` };
+    case "skill-proposal":
+      return { kind, title: "Proposal", tip: `The skill proposal ${ref.id}` };
     case "plugin-panel": {
       const p = panelRefOf(ref.id);
       return {
@@ -944,6 +948,8 @@ function PanelBody(props: {
       <InstalledPluginPanel key={at.id} id={at.id} />
     ) : at.kind === "skill" ? (
       <SkillPanel key={`${project}:${at.id}`} project={project} id={at.id} />
+    ) : at.kind === "skill-proposal" ? (
+      <SkillProposalPanel key={at.id} id={at.id} />
     ) : at.kind === "plugin-panel" && panelRefOf(at.id) !== undefined ? (
       <PluginPanelView
         key={at.id}
@@ -1325,6 +1331,17 @@ export function Workspace(props: {
     };
     window.addEventListener(SKILL_WINDOW_EVENT, onSkill);
     return () => window.removeEventListener(SKILL_WINDOW_EVENT, onSkill);
+  }, []);
+
+  // A skill an agent proposed opens beside the conversation that showed its card.
+  useEffect(() => {
+    const onProposal = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string }>).detail;
+      if (!d) return;
+      openRef({ kind: "skill-proposal", id: d.id });
+    };
+    window.addEventListener(SKILL_PROPOSAL_WINDOW_EVENT, onProposal);
+    return () => window.removeEventListener(SKILL_PROPOSAL_WINDOW_EVENT, onProposal);
   }, []);
 
   // A step of a pipeline opens in a panel, by where it was clicked: the view panel takes the next step in its place.

@@ -460,7 +460,9 @@ export interface WinRef {
     /** A panel of a plugin (TASK-RDET part 3): `<run> <plugin> <name> <args as a query>`, by `panelWinId`. */
     | "plugin-panel"
     /** A skill of the project or the node in its form (`docs/skills.md`): `new`, or its ref (`project.x`, `node.x`). */
-    | "skill";
+    | "skill"
+    /** A skill an agent proposed (`docs/skills.md`, "Proposals"), by its id: the node's, no project. */
+    | "skill-proposal";
   id: string;
   project?: string;
 }

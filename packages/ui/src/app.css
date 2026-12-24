@@ -14235,6 +14235,39 @@ span.ct-shot {
   gap: 12px;
   padding: 14px 16px 20px;
 }
+.ws-skill-phead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.ws-skill-fhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.ws-skill-counts {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.ws-skill-counts .add {
+  color: var(--ws-done);
+}
+.ws-skill-counts .del {
+  color: var(--ws-fail);
+}
+.ws-skill-file .pl-diffbox {
+  max-height: 420px;
+  overflow: auto;
+}
+.uc-skilldesc {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .ws-skill-form {
   display: grid;
   gap: 12px;

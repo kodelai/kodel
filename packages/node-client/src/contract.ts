@@ -872,6 +872,8 @@ export interface SkillProposalView {
   change: boolean;
   why: string;
   files: { path: string; text: string }[];
+  /** For a change: the files of the skill as it is now, to show the difference; absent when it is gone. */
+  current?: { path: string; text: string }[];
   /** Who proposed it: the node's manager or the agent of a run. */
   by: "manager" | "worker";
   proposed_at: string;

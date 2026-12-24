@@ -12,10 +12,12 @@ import {
   KodelError,
   redactText,
   SKILL_FILE,
+  SKILL_PROPOSAL_ID,
   SKILL_ROLES,
   type SkillFile,
   skillFilesProblems,
 } from "@kodel-ai/pipeline-core";
+import { Document, isMap, parseDocument } from "yaml";
 import { z } from "zod/v3";
 import { writeAtomic } from "./pipeline-store";
 import {
@@ -35,12 +37,10 @@ export const MAX_SKILL_PROPOSALS = 20;
 /** The longest reason an agent may give, in characters. */
 export const SKILL_PROPOSAL_WHY = 4000;
 
-const PROPOSAL_ID = /^sp_[0-9a-f]{12}$/;
-
 const recordSchema = z
   .object({
     v: z.literal(SKILL_PROPOSAL_VERSION),
-    id: z.string().regex(PROPOSAL_ID),
+    id: z.string().regex(SKILL_PROPOSAL_ID),
     /** Whose skill: a project's, or the node's. */
     scope: z.enum(["project", "node"]),
     /** The project, for a project's skill. */
@@ -82,6 +82,8 @@ export interface SkillProposalInput {
   /** Files beside `SKILL.md`, relative to the skill's folder. */
   files?: SkillFile[];
   changes?: string;
+  /** For a change: the files of the skill as it is now, which keep what the proposal does not name. */
+  current?: SkillFile[];
   why: string;
   by: SkillProposal["by"];
 }
@@ -98,6 +100,38 @@ export function proposedSkillMd(
   return `---\nname: ${input.name}\ndescription: ${JSON.stringify(description)}\n${
     roles === undefined ? "" : `roles: [${roles.join(", ")}]\n`
   }---\n${input.body.trim()}\n`;
+}
+
+/**
+ * `SKILL.md` with these fields and the rest of the old frontmatter kept as it was: its other keys, and the roles and
+ * `explicit` where they are not given (`explicit: false` takes it away).
+ */
+export function skillMdWith(
+  fields: {
+    name: string;
+    description: string;
+    roles?: readonly ("worker" | "manager")[];
+    explicit?: boolean;
+    body: string;
+  },
+  old?: string,
+): string {
+  const match = old === undefined ? null : /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(old);
+  const kept = parseDocument(match?.[1] ?? "");
+  const doc: Document = isMap(kept.contents) ? kept : new Document({});
+  doc.set("name", fields.name);
+  doc.set("description", fields.description.replace(/\s+/g, " ").trim());
+  if (fields.roles !== undefined && fields.roles.length > 0) {
+    const roles = [...new Set(fields.roles)];
+    if (roles.length === 1 && roles[0] === "worker" && !doc.has("roles")) {
+      // `worker` is the default: a skill that never named its roles keeps not naming them.
+    } else {
+      doc.set("roles", doc.createNode(roles, { flow: true }));
+    }
+  }
+  if (fields.explicit === true) doc.set("explicit", true);
+  else if (fields.explicit === false) doc.delete("explicit");
+  return `---\n${doc.toString({ lineWidth: 0 }).trimEnd()}\n---\n\n${fields.body.trim()}\n`;
 }
 
 /**
@@ -119,9 +153,18 @@ export async function proposeSkill(
       throw new KodelError("INVALID_ARGUMENTS", `"${role}" is not a role: worker or manager`);
     }
   }
+  // A change keeps what the agent did not name: the other keys of the frontmatter, and the files beside it.
+  const old = input.current?.find((f) => f.path === SKILL_FILE)?.text;
+  const named = (input.files ?? []).filter((f) => f.path !== SKILL_FILE);
   const files: SkillFile[] = [
-    { path: SKILL_FILE, text: proposedSkillMd(input) },
-    ...(input.files ?? []).filter((f) => f.path !== SKILL_FILE),
+    {
+      path: SKILL_FILE,
+      text: old === undefined ? proposedSkillMd(input) : skillMdWith(input, old),
+    },
+    ...(input.current ?? []).filter(
+      (f) => f.path !== SKILL_FILE && !named.some((n) => n.path === f.path),
+    ),
+    ...named,
   ];
   const made = skillEntryOf(input.scope, input.name, files);
   if ("problems" in made) {
@@ -138,7 +181,7 @@ export async function proposeSkill(
   }
   const parsed = recordSchema.safeParse({
     v: SKILL_PROPOSAL_VERSION,
-    id: `sp_${randomBytes(6).toString("hex")}`,
+    id: `skp_${randomBytes(6).toString("hex")}`,
     scope: input.scope,
     ...(input.project === undefined ? {} : { project: input.project }),
     name: input.name,
@@ -164,7 +207,7 @@ export async function readSkillProposal(
   base: string,
   id: string,
 ): Promise<SkillProposal | undefined> {
-  if (!PROPOSAL_ID.test(id)) return undefined;
+  if (!SKILL_PROPOSAL_ID.test(id)) return undefined;
   try {
     const parsed = recordSchema.safeParse(JSON.parse(await readFile(fileOf(base, id), "utf8")));
     return parsed.success && parsed.data.id === id ? parsed.data : undefined;
@@ -296,6 +339,27 @@ export async function acceptSkillProposal(
   return accepted;
 }
 
+/** The files of a project's or the node's skill as it is now, or nothing when there is none. */
+export async function currentSkillFiles(
+  base: string,
+  scope: "project" | "node",
+  name: string,
+  skills?: LocalSkills,
+): Promise<SkillFile[] | undefined> {
+  let dir: string;
+  if (scope === "node") dir = join(base, "skills", "node", name);
+  else {
+    const place = await skills?.place();
+    if (place === undefined) return undefined;
+    dir =
+      place.store === "project"
+        ? join(place.root, ...PROJECT_SKILLS_DIR.split("/"), name)
+        : join(place.homeDir, name);
+  }
+  const read = await readSkillDir(dir).catch(() => undefined);
+  return read !== undefined && "files" in read ? read.files : undefined;
+}
+
 /**
  * The version a proposal of this name changes, as the skill is now (the node's folder, or the project's skill as its
  * source keeps it): kodel puts it in the proposal, so its acceptance can tell a change from a replacement.
@@ -306,16 +370,39 @@ export async function currentSkillVersion(
   name: string,
   skills?: LocalSkills,
 ): Promise<string | undefined> {
-  if (scope === "node") {
-    const read = await readSkillDir(join(base, "skills", "node", name)).catch(() => undefined);
-    return read !== undefined && "files" in read ? skillHash(read.files) : undefined;
-  }
-  const place = await skills?.place();
-  if (place === undefined) return undefined;
-  const dir =
-    place.store === "project"
-      ? join(place.root, ...PROJECT_SKILLS_DIR.split("/"), name)
-      : join(place.homeDir, name);
-  const read = await readSkillDir(dir).catch(() => undefined);
-  return read !== undefined && "files" in read ? skillHash(read.files) : undefined;
+  const files = await currentSkillFiles(base, scope, name, skills);
+  return files === undefined ? undefined : skillHash(files);
+}
+
+/** What the card of a proposal shows (`show_skill_proposal`): the words of its `SKILL.md`, not its text. */
+export interface SkillProposalCard {
+  id: string;
+  name: string;
+  scope: "project" | "node";
+  project?: string;
+  change: boolean;
+  description: string;
+  roles: ("worker" | "manager")[];
+  why: string;
+  by: "manager" | "worker";
+  files: number;
+  proposed_at: string;
+}
+
+export function skillProposalCard(proposal: SkillProposal): SkillProposalCard | undefined {
+  const made = skillEntryOf(proposal.scope, proposal.name, proposal.files);
+  if ("problems" in made) return undefined;
+  return {
+    id: proposal.id,
+    name: proposal.name,
+    scope: proposal.scope,
+    ...(proposal.project === undefined ? {} : { project: proposal.project }),
+    change: proposal.changes !== undefined,
+    description: made.entry.description,
+    roles: made.entry.roles,
+    why: proposal.why,
+    by: proposal.by.role,
+    files: proposal.files.length,
+    proposed_at: proposal.proposed_at,
+  };
 }
