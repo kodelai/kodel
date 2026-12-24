@@ -1072,7 +1072,9 @@ signed in to, the next finds signed in; a person may start it with no session at
   call of a session whose page they hold is refused (`SCREEN_HELD_BY_PERSON`), another session's goes on. A page the
   person opens is theirs. A session's windows watch it through the session's server; the workspace's (the Browser tile
   of the Workspace panel, with a dot for whether it runs) watches it through the node, with no session, and starts a
-  stopped one; a start that fails says why (the sidecar not installed, say) and leaves it stopped.
+  stopped one; a start that fails says why (the sidecar not installed, say) and leaves it stopped. The window sends its
+  size (`size`): a page the person uses (one they drive, or nobody's) is laid out at it and fills the panel; an
+  agent's page keeps its own size (1280×800) and is scaled, so nothing moves under an agent's work.
 - **What it restores.** `host.state.save(bytes)` / `host.state.load()` (inside a hook or a call) keep what it needs
   after a restart: kodel writes it in the state base's secrets (`secrets/sidecars/…`, 0600, closed to every sandbox), as
   secret as a sign-in, since it holds cookies. In `none`, where nothing is fenced from the agent, nothing is kept.

@@ -118,6 +118,17 @@ export const screenInputSchema = z.discriminatedUnion("kind", [
     .strict(),
   /** Closes a page; the last one stays. */
   z.object({ kind: z.literal("close_page"), id: z.string().min(1).max(64) }).strict(),
+  /**
+   * The size of the window's picture, in CSS pixels: a page the person uses (theirs, or nobody's in a workspace's
+   * browser) is laid out at it; an agent's page keeps its own and is scaled.
+   */
+  z
+    .object({
+      kind: z.literal("size"),
+      w: z.number().int().min(320).max(3840),
+      h: z.number().int().min(200).max(2160),
+    })
+    .strict(),
 ]);
 export type ScreenInputMessage = z.infer<typeof screenInputSchema>;
 

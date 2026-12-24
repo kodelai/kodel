@@ -14386,7 +14386,11 @@ span.ct-shot {
 /* The picture fills what is left, scaled to fit. */
 .ls-frame {
   position: relative;
-  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-height: 200px;
   margin: 8px;
   border: 1px solid var(--ws-line, var(--line));
   border-radius: 6px;
@@ -14402,18 +14406,18 @@ span.ct-shot {
 .ls-frame img {
   display: block;
   width: 100%;
-  height: auto;
-  max-height: calc(100vh - 240px);
+  height: 100%;
   object-fit: contain;
   user-select: none;
 }
-.ls-big .ls-frame img {
-  max-height: calc(100vh - 200px);
-}
 .ls-pane {
-  overflow-y: auto;
+  overflow: hidden;
+}
+.ls-pane > :not(.ls-frame) {
+  flex: none;
 }
 .ls-empty {
+  width: 100%;
   padding: 32px 16px;
   line-height: 1.4;
   color: var(--muted);

@@ -134,6 +134,7 @@ export function LiveScreen(props: LiveScreenProps) {
   const [error, setError] = useState<string | undefined>();
   const typing = useRef<HTMLTextAreaElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState("");
   const [starting, setStarting] = useState(false);
   const noteId = useId();
@@ -144,6 +145,31 @@ export function LiveScreen(props: LiveScreenProps) {
   useEffect(() => {
     setAddress(blank(active?.url) ? "" : (active?.url ?? ""));
   }, [active?.url]);
+
+  // The panel's size: the person's pages are laid out at it, so the picture fills the panel with no bars.
+  useEffect(() => {
+    const el = frameRef.current;
+    if (el === null || conn !== "open") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let last = "";
+    const tell = () => {
+      const w = Math.min(3840, Math.max(320, Math.floor(el.clientWidth)));
+      const h = Math.min(2160, Math.max(200, Math.floor(el.clientHeight)));
+      if (`${w}x${h}` === last) return;
+      last = `${w}x${h}`;
+      send({ t: "input", e: { kind: "size", w, h } });
+    };
+    tell();
+    const seen = new ResizeObserver(() => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(tell, 250);
+    });
+    seen.observe(el);
+    return () => {
+      seen.disconnect();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [conn]);
 
   useEffect(() => {
     if (!menu) return;
@@ -458,6 +484,7 @@ export function LiveScreen(props: LiveScreenProps) {
       {error !== undefined ? <div class="warn-line">{error}</div> : null}
       <div
         class="ls-frame"
+        ref={frameRef}
         role="application"
         aria-label={`${title}: the agent's screen`}
         tabIndex={driving ? 0 : -1}

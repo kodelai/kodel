@@ -59,6 +59,7 @@ interface Page {
   reload(): Promise<unknown>;
   close(): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
+  setViewportSize(size: { width: number; height: number }): Promise<void>;
   mouse: {
     click(x: number, y: number, o: Json): Promise<void>;
     move(x: number, y: number): Promise<void>;
@@ -514,6 +515,41 @@ function startCast(
     .catch(() => undefined);
 }
 
+/** A page's size when nobody's window lays it out: what the agents' browser starts with. */
+const VIEWPORT = { width: 1280, height: 800 };
+
+/**
+ * Lays a page out at the window's size (`size`), or back at its own when it is no longer the person's (only a page this
+ * did lay out: an agent's own `resize` stays). Whether it changed: the picture is cast again at the new size.
+ */
+async function fitPage(
+  page: Page,
+  size: { width: number; height: number } | undefined,
+  fitted: WeakSet<Page>,
+): Promise<boolean> {
+  if (page.isClosed()) return false;
+  const now = page.viewportSize();
+  if (size !== undefined) {
+    if (now?.width === size.width && now.height === size.height) return false;
+    fitted.add(page);
+    await page.setViewportSize(size).catch(() => undefined);
+    return true;
+  }
+  if (!fitted.has(page)) return false;
+  fitted.delete(page);
+  await page.setViewportSize(VIEWPORT).catch(() => undefined);
+  return true;
+}
+
+/** The size a window sends, as a viewport. */
+function sizeOf(e: Json): { width: number; height: number } | undefined {
+  const w = Number(e.w);
+  const h = Number(e.h);
+  return Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0
+    ? { width: w, height: h }
+    : undefined;
+}
+
 /** The window showed a frame: Chromium may send the next (a preview, which wants few, only after a while). */
 function ackFrame(
   pending: Map<number, { cdp: CdpSession; id: number }>,
@@ -856,10 +892,25 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     });
     void tellPages().then(recast);
   };
+  /** The window's size, which the person's pages (held, or nobody's) are laid out at; the pages laid out at it. */
+  let wanted: { width: number; height: number } | undefined;
+  const fitted = new WeakSet<Page>();
+  const personal = (p: Page) => held.has(idOf(p)) || owner.get(p) === undefined;
+  const fit = async (page: Page | undefined = active) => {
+    if (page === undefined) return;
+    if (await fitPage(page, personal(page) ? wanted : undefined, fitted)) {
+      if (page === active) {
+        await stopCast();
+        await recast();
+      }
+    }
+  };
   /** A page becomes a session's: its view is told (its Playwright adds the page to its tabs at once). */
   const claim = (page: Page, session: string) => {
     if (owner.has(page)) return;
     owner.set(page, session);
+    // An agent's page is laid out at its own size again.
+    void fit(page);
     for (const fn of listeners.get(session) ?? []) fn(page);
     void tellPages();
   };
@@ -1105,6 +1156,7 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         if (holder === "person") held.add(page);
         else held.delete(page);
       }
+      if (page !== undefined) void fit(pageById(page));
       void (async () => {
         const ctx = await shared?.catch(() => undefined);
         if (ctx === undefined) return;
@@ -1123,11 +1175,17 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     }) as never);
     screen.on("input", ((e: Json) => {
       void (async () => {
+        if (e.kind === "size") {
+          wanted = sizeOf(e);
+          await fit();
+          return;
+        }
         if (e.kind === "page") {
           // Any watcher picks the page shown: no session's own page moves.
           const found = pageById(e.id);
           if (found === undefined) return;
           active = found;
+          await fit();
           await tellPages();
           await recast();
           return;
@@ -1137,6 +1195,7 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
           const fresh = await ctx.newPage().catch(() => undefined);
           if (fresh === undefined) return;
           active = fresh;
+          await fit();
           const url = typeof e.url === "string" ? e.url : "";
           if (/^https?:\/\//i.test(url)) await fresh.goto(url).catch(() => undefined);
           await tellPages();
@@ -1478,8 +1537,25 @@ export default {
       startCast(cdp, page, cast, host, pending);
     };
 
+    /** The window's size, which the page is laid out at while the person drives it. */
+    let wanted: { width: number; height: number } | undefined;
+    const fitted = new WeakSet<Page>();
+    const fit = async () => {
+      const page = active;
+      if (page === undefined) return;
+      if (await fitPage(page, person ? wanted : undefined, fitted)) {
+        await stopCast();
+        await recast();
+      }
+    };
+
     /** The person's input on the active page (only while they drive). */
     const onInput = async (e: Json) => {
+      if (e.kind === "size") {
+        wanted = sizeOf(e);
+        await fit();
+        return;
+      }
       if (!person) return;
       const page = active;
       if (page === undefined || page.isClosed()) return;
@@ -1487,7 +1563,10 @@ export default {
         case "page": {
           const found = (await live()).find((p) => idOf(p) === e.id);
           if (found === undefined) return;
+          const was = active;
           active = found;
+          if (was !== undefined) await fitPage(was, undefined, fitted);
+          await fit();
           await found.bringToFront().catch(() => undefined);
           await tellPages();
           await recast();
@@ -1499,6 +1578,7 @@ export default {
           const fresh = await current.context.newPage().catch(() => undefined);
           if (fresh === undefined) return;
           active = fresh;
+          await fit();
           const url = typeof e.url === "string" ? e.url : "";
           if (/^https?:\/\//i.test(url)) await fresh.goto(url).catch(() => undefined);
           await tellPages();
@@ -1568,6 +1648,8 @@ export default {
       }) as never);
       screen.on("lease", ((holder: string) => {
         person = holder === "person";
+        // The page is laid out at the window while the person drives it, and back at its own after.
+        void fit();
         void (async () => {
           const current = await step?.catch(() => undefined);
           if (current === undefined) return;

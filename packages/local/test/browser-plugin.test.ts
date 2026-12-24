@@ -371,6 +371,19 @@ describe25("the bundled browser plugin", () => {
       expect(await until((m) => m.t === "state" || m.t === "pages")).toBe(true);
       // The person takes it: the agent's calls that touch it are refused, the rest pass.
       screenHub.fromWindow("browser", "w1", { t: "take" });
+      // A page the person drives is laid out at the window's size; an agent's is not.
+      const frameOf = async (w: number) => {
+        const end = Date.now() + 15_000;
+        while (Date.now() < end) {
+          for (const m of seen.filter((x) => x.t === "frame"))
+            screenHub.fromWindow("browser", "w1", { t: "ack", seq: Number(m.seq) });
+          if (seen.some((m) => m.t === "frame" && m.w === w)) return true;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return false;
+      };
+      screenHub.fromWindow("browser", "w1", { t: "input", e: { kind: "size", w: 900, h: 700 } });
+      expect(await frameOf(900)).toBe(true);
       const refused = await c.callTool("navigate", { url }, call);
       expect(refused.isError).toBe(true);
       expect(text(refused)).toContain("SCREEN_HELD_BY_PERSON");
@@ -421,6 +434,9 @@ describe25("the bundled browser plugin", () => {
       await new Promise((r) => setTimeout(r, 500));
       expect(pagesNow()?.list.length).toBe(1);
       screenHub.fromWindow("browser", "w1", { t: "give", note: "done" });
+      // Given back: the agent's page is at its own size again.
+      seen.splice(0);
+      expect(await frameOf(1280)).toBe(true);
       const state = text(await c.callTool("state", {}, call));
       expect(state).toContain("(yours)");
       expect(state).not.toContain("the person drives");

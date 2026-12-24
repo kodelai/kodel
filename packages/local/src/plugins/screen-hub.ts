@@ -243,6 +243,11 @@ export class Screen {
           this.source?.notify("screen.input", msg.e);
           return;
         }
+        // The window's size moves nothing of an agent's: the sidecar lays out only the person's pages at it.
+        if (msg.e.kind === "size") {
+          this.source?.notify("screen.input", msg.e);
+          return;
+        }
         // A workspace's browser: any watcher opens a page of its own (nobody's), and drives it; the agents' pages stay.
         if (msg.e.kind === "new_page" && this.o.shared === true) {
           this.takeNew = true;
