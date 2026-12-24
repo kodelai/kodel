@@ -13,7 +13,15 @@ export interface WorkspaceScreen {
   running: boolean;
   /** Why it cannot start for lack of its install on the node (a person downloads it in the plugin's window). */
   missing?: string;
+  /**
+   * What the person does first: install the plugin on the node, turn it on in this project, or download what its
+   * sidecar needs. The browser that comes with Kodel is listed before either, so a workspace shows where to begin.
+   */
+  need?: "install" | "turn_on" | "download";
 }
+
+/** The browser that comes with Kodel: offered in every workspace, installed or not. */
+const BROWSER = { plugin: "browser", title: "Browser", from: "builtin:browser" };
 
 export interface WorkspaceScreens {
   /** The screens the workspace's plugins have: only those of a workspace's sidecar. */
@@ -107,9 +115,35 @@ export function workspaceScreens(o: {
           running: await running(base, key),
           ...(() => {
             const missing = installs.find((i) => i.id === m.id)?.missing;
-            return missing === undefined ? {} : { missing };
+            return missing === undefined ? {} : { missing, need: "download" as const };
           })(),
         });
+      }
+      if (!out.some((x) => x.plugin === BROWSER.plugin)) {
+        const { connectorPlace, InstalledPlugins } = await import("@kodel-ai/local");
+        const place = await connectorPlace(o.root, o.environment).catch(() => undefined);
+        if (place !== undefined) {
+          const record = await new InstalledPlugins(place.base)
+            .read(BROWSER.plugin)
+            .catch(() => undefined);
+          if (record === undefined) {
+            out.push({
+              plugin: BROWSER.plugin,
+              title: BROWSER.title,
+              running: false,
+              missing: "it is not installed on this node",
+              need: "install",
+            });
+          } else if (record.source.from === BROWSER.from) {
+            out.push({
+              plugin: BROWSER.plugin,
+              title: BROWSER.title,
+              running: false,
+              missing: "it is not turned on in this project",
+              need: "turn_on",
+            });
+          }
+        }
       }
       return out;
     },

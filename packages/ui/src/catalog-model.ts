@@ -47,6 +47,28 @@ export const BUILTIN_GITHUB_CARD: CatalogCardView & { builtin: true } = {
   builtin: true,
 };
 
+/** The browser comes with Kodel too: installed on the node from the window, then downloaded and turned on. */
+export const BUILTIN_BROWSER_CARD: CatalogCardView & { builtin: true } = {
+  id: "browser",
+  title: "Browser",
+  description:
+    "A browser beside the agent: it opens the dev server's pages, clicks, types and takes screenshots; you watch it and take over.",
+  author: "Kodel",
+  official: true,
+  repository: "https://github.com/kodelai/kodel",
+  license: "Apache-2.0",
+  categories: ["tools"],
+  keywords: ["browser", "playwright", "chromium", "screenshots", "web"],
+  icon: "",
+  latest: "",
+  can: { tools: ["navigate", "snapshot", "click", "type", "take_screenshot"] },
+  published_at: "",
+  builtin: true,
+};
+
+/** The plugin a built-in card installs. */
+export const BUILTIN_BROWSER = "builtin:browser";
+
 export type BrowseCard = CatalogCardView & { builtin?: true };
 
 /** What a search finds: the title, the description, the keywords and the author, case aside. */
@@ -75,15 +97,18 @@ export function browseList(
 ): BrowseList {
   const withBuiltin: BrowseCard[] = [
     BUILTIN_GITHUB_CARD,
-    ...cards.filter((c) => c.id !== BUILTIN_GITHUB_CARD.id),
+    BUILTIN_BROWSER_CARD,
+    ...cards.filter((c) => c.id !== BUILTIN_GITHUB_CARD.id && c.id !== BUILTIN_BROWSER_CARD.id),
   ];
   const shown = withBuiltin.filter(
     (c) =>
       (filter.group === "all" || (filter.group === "kodel") === c.official) &&
       matches(c, filter.query),
   );
+  // What comes with Kodel first (GitHub, then the browser), the rest by title.
+  const rank = (c: BrowseCard) => (c.builtin ? withBuiltin.indexOf(c) : withBuiltin.length);
   const byTitle = (a: BrowseCard, b: BrowseCard) =>
-    a.builtin ? -1 : b.builtin ? 1 : a.title.localeCompare(b.title);
+    rank(a) - rank(b) || a.title.localeCompare(b.title);
   const kodel = shown.filter((c) => c.official).sort(byTitle);
   const community = shown.filter((c) => !c.official).sort(byTitle);
   return {
@@ -131,6 +156,9 @@ export function cardAction(
       ? { kind: "update", text: "Update" }
       : { kind: "installed", text: "Installed" };
   }
+  // The browser is installed on the node (its window then downloads it and turns it on in a project).
+  if (card.builtin && card.id === BUILTIN_BROWSER_CARD.id)
+    return { kind: "install", text: "Install" };
   if (card.builtin) {
     return ctx.project === undefined
       ? { kind: "add", text: "Add to project", disabled: "Open a project first" }

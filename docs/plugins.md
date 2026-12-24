@@ -1128,9 +1128,11 @@ in a call and `step.step.options` in its hooks. Whether a step may call the plug
 ### The browser plugin bundled with kodel
 
 `builtin:browser` gives the agents a browser: Playwright MCP on a headless Chromium, in the sidecar, so it reaches the
-dev server of the agent's working copy. A person installs it on the node (`kodel plugin install builtin:browser`, then
-`kodel plugin sidecar install browser` or Download in its window, about 270 MB; the Browser tile of a workspace says
-`Not installed` until then, and its panel's Install opens that window) and turns it on in a project (`kodel plugin enable browser`, which
+dev server of the agent's working copy. A person installs it on the node (`kodel plugin install builtin:browser`, or Install on
+its card in Plugins › Browse, among By Kodel), downloads what it runs (`kodel plugin sidecar install browser`, or Download
+in its window, about 270 MB) and turns its tools on in a project (Tools in the project's Plugins settings). Every
+workspace shows its Browser tile all along: `Not installed` or `Off here` until then, and the panel's Install, Download
+or Turn on leads to the step that is missing and turns it on in a project (`kodel plugin enable browser`, which
 shows that it works beside the agent and starts programs there). Its tools (45; a manifest holds 64 at most):
 
 - the page: `navigate`, `navigate_back`, `snapshot`, `take_screenshot`, `click`, `type`, `press_key`, `hover`,

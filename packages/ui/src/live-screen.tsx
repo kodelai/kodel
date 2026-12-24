@@ -199,14 +199,14 @@ export function LiveScreen(props: LiveScreenProps) {
   };
   const needsYou = usable ? undefined : "Take control to use the browser";
   // A workspace's browser that is not installed on the node: its Install opens the plugin's window, with Download.
-  const [missing, setMissing] = useState<string | undefined>(undefined);
+  const [need, setNeed] = useState<"install" | "turn_on" | "download" | undefined>(undefined);
   useEffect(() => {
     if (!("workspace" in where) || conn !== "closed") return;
     let gone = false;
     const ask = () =>
       api.workspaceScreens(where.workspace, where.project).then(
         (list) => {
-          if (!gone) setMissing(list.find((s) => s.plugin === props.screen.plugin)?.missing);
+          if (!gone) setNeed(list.find((s) => s.plugin === props.screen.plugin)?.need);
         },
         () => undefined,
       );
@@ -218,6 +218,23 @@ export function LiveScreen(props: LiveScreenProps) {
       window.removeEventListener(INSTALLED_CHANGED_EVENT, ask);
     };
   }, [conn, starting, props.screen.plugin]);
+  // What the person does first, in the plugin's window: it is installed on the node here, then turned on or downloaded.
+  const begin = async (what: "install" | "turn_on" | "download") => {
+    if (what === "install") {
+      setStarting(true);
+      setError(undefined);
+      try {
+        await api.installPlugin({ folder: "builtin:browser" });
+        window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        return;
+      } finally {
+        setStarting(false);
+      }
+    }
+    openInstalledWindow(props.screen.plugin, what === "turn_on" ? "projects" : undefined);
+  };
   const start = async () => {
     if (!("workspace" in where)) return;
     setStarting(true);
@@ -526,15 +543,22 @@ export function LiveScreen(props: LiveScreenProps) {
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
       >
-        {conn === "closed" && "workspace" in where && missing !== undefined ? (
-          <div class="ls-empty" id="ls-missing">
-            <p>The browser is not installed on this node.</p>
+        {conn === "closed" && "workspace" in where && need !== undefined ? (
+          <div class="ls-empty" id="ls-missing" data-need={need}>
+            <p>
+              {need === "install"
+                ? "The browser is not installed on this node."
+                : need === "turn_on"
+                  ? "The browser is off in this project."
+                  : "The browser needs a download (about 270 MB)."}
+            </p>
             <button
               type="button"
               class="ws-btn primary"
-              onClick={() => openInstalledWindow(props.screen.plugin)}
+              disabled={starting}
+              onClick={() => void begin(need)}
             >
-              Install
+              {need === "install" ? "Install" : need === "turn_on" ? "Turn on" : "Download"}
             </button>
           </div>
         ) : conn === "closed" && "workspace" in where ? (
