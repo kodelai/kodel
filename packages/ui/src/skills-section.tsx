@@ -46,26 +46,6 @@ export function ProjectSkillsSection(props: { project: string }) {
       setBusy(false);
     }
   };
-  // The form: a new skill, or the one being changed.
-  const [form, setForm] = useState<"new" | SkillEditView | undefined>(undefined);
-  const edit = async (s: SkillView) => {
-    setNotice(undefined);
-    try {
-      const scope = s.source === "node" ? "node" : "project";
-      setForm(await api.editableSkill(scope, s.ref.slice(scope.length + 1), props.project));
-    } catch (e) {
-      setNotice(`Cannot open it: ${messageOf(e)}`);
-    }
-  };
-  const saved = (done: { ref: string; commit?: string }) => {
-    setForm(undefined);
-    setNotice(
-      done.commit === undefined
-        ? `Saved: ${done.ref}. New runs and sessions get it.`
-        : `Saved to ${done.commit}. Agents get it once you commit it.`,
-    );
-    void read();
-  };
   const [shadowed, setShadowed] = useState<{ ref: string; by: string }[]>([]);
   const [error, setError] = useState<string | undefined>(undefined);
   const read = () =>
@@ -82,6 +62,12 @@ export function ProjectSkillsSection(props: { project: string }) {
   useEffect(() => {
     void read();
   }, [props.project]);
+  // A skill saved in its panel: the list reads it again.
+  useEffect(() => {
+    const again = () => void read();
+    window.addEventListener(SKILL_SAVED_EVENT, again);
+    return () => window.removeEventListener(SKILL_SAVED_EVENT, again);
+  }, [props.project]);
   return (
     <section class="ws-set-sec" id="ws-set-skills">
       <div class="ws-src-head">
@@ -89,23 +75,15 @@ export function ProjectSkillsSection(props: { project: string }) {
           Instructions agents follow for a kind of work. A pipeline step names the ones it gives; a
           session lists them under /.
         </p>
-        {form === undefined ? (
-          <button
-            type="button"
-            class="ws-btn"
-            id="ws-skill-new"
-            onClick={() => {
-              setNotice(undefined);
-              setForm("new");
-            }}
-          >
-            New skill
-          </button>
-        ) : null}
+        <button
+          type="button"
+          class="ws-btn primary"
+          id="ws-skill-new"
+          onClick={() => openSkillWindow("new", props.project)}
+        >
+          New skill
+        </button>
       </div>
-      {form === "new" ? (
-        <SkillForm project={props.project} onCancel={() => setForm(undefined)} onSaved={saved} />
-      ) : null}
       <SkillProposalsList project={props.project} onAccepted={() => void read()} />
       {notice !== undefined ? (
         <p class="ws-faint" id="ws-skill-notice">
@@ -122,51 +100,41 @@ export function ProjectSkillsSection(props: { project: string }) {
           {skills.length === 0 ? (
             <p class="ws-src-empty">No skills yet. Write one, or ask the manager to propose one.</p>
           ) : null}
-          {skills.map((s) =>
-            form !== undefined && form !== "new" && form.ref === s.ref ? (
-              <SkillForm
-                key={s.ref}
-                project={props.project}
-                skill={form}
-                onCancel={() => setForm(undefined)}
-                onSaved={saved}
-              />
-            ) : (
-              <article class="ws-src-card ws-skill-card" key={s.ref} data-skill={s.ref}>
-                <div class="ws-src-top">
-                  <div class="ws-src-name">
-                    <b>/{s.agent_name}</b>
-                    <span class="ws-src-origin">{s.title ?? s.description}</span>
-                  </div>
-                  <div class="ws-skill-tags">
-                    <span class="ws-src-badge">
-                      {s.source === "plugin" ? (s.plugin ?? "Plugin") : SOURCE[s.source]}
+          {skills.map((s) => (
+            <article class="ws-src-card ws-skill-card" key={s.ref} data-skill={s.ref}>
+              <div class="ws-src-top">
+                <div class="ws-src-name">
+                  <b>/{s.agent_name}</b>
+                  <span class="ws-src-origin">{s.title ?? s.description}</span>
+                </div>
+                <div class="ws-skill-tags">
+                  <span class="ws-src-badge">
+                    {s.source === "plugin" ? (s.plugin ?? "Plugin") : SOURCE[s.source]}
+                  </span>
+                  {s.roles.map((r) => (
+                    <span class="ws-src-badge" key={r}>
+                      {r === "worker" ? "Worker" : "Manager"}
                     </span>
-                    {s.roles.map((r) => (
-                      <span class="ws-src-badge" key={r}>
-                        {r === "worker" ? "Worker" : "Manager"}
-                      </span>
-                    ))}
-                    {s.explicit === true ? <span class="ws-src-badge">Only when named</span> : null}
-                  </div>
+                  ))}
+                  {s.explicit === true ? <span class="ws-src-badge">Only when named</span> : null}
                 </div>
-                <div class="ws-skill-meta">
-                  <span class="ws-mono">{s.ref}</span>
-                  <span class="ws-mono">v {s.version}</span>
-                  {(s.source === "project" || s.source === "node") && form === undefined ? (
-                    <button
-                      type="button"
-                      class="ws-linkish ws-skill-edit"
-                      aria-label={`Edit /${s.agent_name}`}
-                      onClick={() => void edit(s)}
-                    >
-                      Edit
-                    </button>
-                  ) : null}
-                </div>
-              </article>
-            ),
-          )}
+              </div>
+              <div class="ws-skill-meta">
+                <span class="ws-mono">{s.ref}</span>
+                <span class="ws-mono">v {s.version}</span>
+                {s.source === "project" || s.source === "node" ? (
+                  <button
+                    type="button"
+                    class="ws-linkish ws-skill-edit"
+                    aria-label={`Edit /${s.agent_name}`}
+                    onClick={() => openSkillWindow(s.ref, props.project)}
+                  >
+                    Edit
+                  </button>
+                ) : null}
+              </div>
+            </article>
+          ))}
           {shadowed.map((s) => (
             <p class="ws-faint" key={s.ref}>
               <span class="ws-mono">{s.ref}</span> is not given: <span class="ws-mono">{s.by}</span>{" "}
@@ -223,6 +191,75 @@ export function ProjectSkillsSection(props: { project: string }) {
         </div>
       )}
     </section>
+  );
+}
+
+/** A skill opens in its form in a panel: `new`, or its ref. */
+export const SKILL_WINDOW_EVENT = "kodel:skill-window";
+export interface SkillWindowDetail {
+  id: string;
+  project: string;
+}
+export function openSkillWindow(id: string, project: string) {
+  window.dispatchEvent(
+    new CustomEvent<SkillWindowDetail>(SKILL_WINDOW_EVENT, { detail: { id, project } }),
+  );
+}
+/** A skill was saved in its panel: the lists of skills read again. */
+const SKILL_SAVED_EVENT = "kodel:skill-saved";
+
+/** The panel of a skill: its form, then what became of the save. */
+export function SkillPanel(props: { project: string; id: string }) {
+  const api = useClient();
+  // The ref the panel edits: `new` until the first save, then the saved one.
+  const [ref, setRef] = useState(props.id);
+  const [skill, setSkill] = useState<SkillEditView | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const [round, setRound] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read again after a save
+  useEffect(() => {
+    if (ref === "new") return;
+    const scope = ref.startsWith("node.") ? "node" : "project";
+    setSkill(undefined);
+    api.editableSkill(scope, ref.slice(scope.length + 1), props.project).then(
+      (s) => {
+        setSkill(s);
+        setError(undefined);
+      },
+      (e) => setError(messageOf(e)),
+    );
+  }, [ref, round, props.project]);
+  const saved = (done: { ref: string; commit?: string }) => {
+    setNotice(
+      done.commit === undefined
+        ? "Saved. New runs and sessions get it."
+        : `Saved to ${done.commit}. Agents get it once you commit it.`,
+    );
+    window.dispatchEvent(new Event(SKILL_SAVED_EVENT));
+    if (done.ref === ref) setRound(round + 1);
+    else setRef(done.ref);
+  };
+  return (
+    <div class="ws-skill-panel" id="ws-skill-panel">
+      {notice === undefined ? null : (
+        <p class="ws-ok" id="ws-skill-notice">
+          {notice}
+        </p>
+      )}
+      {error !== undefined ? (
+        <p class="ws-bad">{error}</p>
+      ) : ref !== "new" && skill === undefined ? (
+        <p class="ws-faint">Reading the skill…</p>
+      ) : (
+        <SkillForm
+          key={`${ref}:${skill?.version ?? ""}`}
+          project={props.project}
+          {...(skill === undefined ? {} : { skill })}
+          onSaved={saved}
+        />
+      )}
+    </div>
   );
 }
 
@@ -347,7 +384,6 @@ const NAME = /^[a-z0-9][a-z0-9-]*$/;
 function SkillForm(props: {
   project: string;
   skill?: SkillEditView;
-  onCancel: () => void;
   onSaved: (done: { ref: string; commit?: string }) => void;
 }) {
   const api = useClient();
@@ -387,8 +423,8 @@ function SkillForm(props: {
     }
   };
   return (
-    <article class="ws-src-card ws-skill-card ws-skill-form" id="ws-skill-form">
-      <h3 class="ws-skill-h">{was === undefined ? "New skill" : `Edit ${was.ref}`}</h3>
+    <div class="ws-skill-form" id="ws-skill-form">
+      {was === undefined ? null : <h3 class="ws-skill-h ws-mono">{was.ref}</h3>}
       {was === undefined ? (
         <>
           <Field
@@ -482,9 +518,6 @@ function SkillForm(props: {
       ) : null}
       {error === undefined ? null : <p class="ws-bad">{error}</p>}
       <div class="ws-skill-acts">
-        <button type="button" class="ws-btn" disabled={busy} onClick={props.onCancel}>
-          Cancel
-        </button>
         <button
           type="button"
           class="ws-btn primary"
@@ -495,6 +528,6 @@ function SkillForm(props: {
           Save
         </button>
       </div>
-    </article>
+    </div>
   );
 }

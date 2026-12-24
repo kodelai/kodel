@@ -62,6 +62,7 @@ import { nameOf, RunScreen, StepScreen } from "./run";
 import { SessionPlace } from "./session-place";
 import { ProjectSettingsScreen } from "./settings";
 import { projectSection } from "./settings-menu";
+import { SKILL_WINDOW_EVENT, SkillPanel, type SkillWindowDetail } from "./skills-section";
 import {
   FILE_WINDOW_EVENT,
   type FileWindowDetail,
@@ -826,6 +827,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   "pipeline-change": "Pipeline change",
   "installed-plugin": "Plugin",
   "plugin-panel": "Plugin",
+  skill: "Skill",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -881,6 +883,10 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return { kind, title: "Pipeline change", tip: `The change of the pipeline of run ${ref.id}` };
     case "installed-plugin":
       return { kind, title: ref.id, tip: `The plugin ${ref.id} installed on this node` };
+    case "skill":
+      return ref.id === "new"
+        ? { kind, title: "New skill", tip: `A new skill of ${project}` }
+        : { kind, title: ref.id, tip: `The skill ${ref.id}` };
     case "plugin-panel": {
       const p = panelRefOf(ref.id);
       return {
@@ -936,6 +942,8 @@ function PanelBody(props: {
       <ProjectPipelineChange runId={at.id} project={project} data={data} />
     ) : at.kind === "installed-plugin" ? (
       <InstalledPluginPanel key={at.id} id={at.id} />
+    ) : at.kind === "skill" ? (
+      <SkillPanel key={`${project}:${at.id}`} project={project} id={at.id} />
     ) : at.kind === "plugin-panel" && panelRefOf(at.id) !== undefined ? (
       <PluginPanelView
         key={at.id}
@@ -1306,6 +1314,17 @@ export function Workspace(props: {
     };
     window.addEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
     return () => window.removeEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
+  }, []);
+
+  // A skill opens in its form in a panel (`docs/skills.md`, "Writing a skill").
+  useEffect(() => {
+    const onSkill = (e: Event) => {
+      const d = (e as CustomEvent<SkillWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "skill", id: d.id, project: d.project });
+    };
+    window.addEventListener(SKILL_WINDOW_EVENT, onSkill);
+    return () => window.removeEventListener(SKILL_WINDOW_EVENT, onSkill);
   }, []);
 
   // A step of a pipeline opens in a panel, by where it was clicked: the view panel takes the next step in its place.

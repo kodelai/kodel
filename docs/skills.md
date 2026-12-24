@@ -139,8 +139,8 @@ own skill (Design a pipeline) starts a session with `/kodel-design …`.
 ## Writing a skill
 
 A person writes a skill of the project or of the node in the window (Settings › Skills, New skill), or changes one
-there (Edit): the form edits the frontmatter's `description`, `roles` and `explicit` and the text of `SKILL.md`; the
-other keys of the frontmatter and the other files of the folder are kept as they are, and the name and the place of a
+there (Edit); the form opens in a panel beside the list. It edits the frontmatter's `description`, `roles` and
+`explicit` and the text of `SKILL.md`; the other keys of the frontmatter and the other files of the folder are kept as they are, and the name and the place of a
 skill do not change. The words are the person's, so nothing waits for an acceptance: the skill is written where its
 source keeps it, the same rules checked as for a folder (a text that looks like a secret is refused). Kept in the
 repository it is written into the main checkout and given once committed, like an accepted proposal. A save names the

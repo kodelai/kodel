@@ -14230,8 +14230,28 @@ span.ct-shot {
 .ws-skill-meta .ws-skill-edit {
   margin-left: auto;
 }
+.ws-skill-panel {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px 20px;
+}
 .ws-skill-form {
-  gap: 14px;
+  display: grid;
+  gap: 12px;
+}
+/* In a panel the label goes above its field: the column is too narrow for both side by side. */
+.ws-skill-form .ws-src-field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  align-items: stretch;
+  padding: 0;
+  border-bottom: 0;
+}
+.ws-skill-form .ws-src-ctl > .ws-ap-input {
+  flex: 1 1 100%;
+}
+.ws-skill-form .ws-seg {
+  flex-wrap: nowrap;
 }
 .ws-skill-body {
   font-family: var(--mono);
