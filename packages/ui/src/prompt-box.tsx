@@ -9,7 +9,12 @@ import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DictationButton, DictationWave, useDictation } from "./dictation";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { type SkillMenuRow, skillMenu, skillMenuRows } from "./skill-menu-model";
+import {
+  type SkillMenuGroup,
+  type SkillMenuRow,
+  skillMenu,
+  skillMenuRows,
+} from "./skill-menu-model";
 
 export function PromptBox(props: {
   /** The id of the field; the send button's is `sendId`. */
@@ -139,60 +144,59 @@ export function PromptBox(props: {
     >
       {recording ? null : props.above}
       {rows.length > 0 && !recording ? (
-        <div
-          class="ws-skillmenu"
-          id={`${props.id}-skills`}
-          role="listbox"
-          aria-label="Skills"
-          ref={menuBox}
-        >
-          {groups.map((g) => (
-            <div key={g.key} class="ws-skillgroup">
-              <div class="ws-skillhead" aria-hidden="true">
-                {g.label}
+        <div class="ws-skillpick">
+          <div
+            class="ws-skillmenu"
+            id={`${props.id}-skills`}
+            role="listbox"
+            aria-label="Skills"
+            ref={menuBox}
+          >
+            {groups.map((g) => (
+              <div key={g.key} class="ws-skillgroup">
+                <div class="ws-skillhead" aria-hidden="true">
+                  {g.label}
+                </div>
+                {g.skills.map((skill) => {
+                  const i = rows.findIndex((r) => r.kind === "skill" && r.skill === skill);
+                  return (
+                    <button
+                      key={skill.ref}
+                      type="button"
+                      role="option"
+                      aria-selected={i === at}
+                      class={`ws-skillopt${i === at ? " on" : ""}`}
+                      data-skill={skill.agent_name}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setPick(i)}
+                      onClick={() => choose({ kind: "skill", skill })}
+                    >
+                      <span class="ws-skillname">/{skill.agent_name}</span>
+                    </button>
+                  );
+                })}
+                {g.more > 0
+                  ? (() => {
+                      const i = rows.findIndex((r) => r.kind === "more" && r.group === g.key);
+                      return (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={i === at}
+                          class={`ws-skillopt ws-skillmore${i === at ? " on" : ""}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onMouseEnter={() => setPick(i)}
+                          onClick={() => choose({ kind: "more", group: g.key, count: g.more })}
+                        >
+                          +{g.more} more
+                        </button>
+                      );
+                    })()
+                  : null}
               </div>
-              {g.skills.map((skill) => {
-                const i = rows.findIndex((r) => r.kind === "skill" && r.skill === skill);
-                return (
-                  <button
-                    key={skill.ref}
-                    type="button"
-                    role="option"
-                    aria-selected={i === at}
-                    class={`ws-skillopt${i === at ? " on" : ""}`}
-                    data-skill={skill.agent_name}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => choose({ kind: "skill", skill })}
-                  >
-                    <span class="ws-skillname">
-                      /{skill.agent_name}
-                      {skill.args === undefined ? null : (
-                        <span class="ws-skillargs"> {skill.args}</span>
-                      )}
-                    </span>
-                    <span class="ws-skilldesc">{skill.title ?? skill.description}</span>
-                  </button>
-                );
-              })}
-              {g.more > 0
-                ? (() => {
-                    const i = rows.findIndex((r) => r.kind === "more" && r.group === g.key);
-                    return (
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={i === at}
-                        class={`ws-skillopt ws-skillmore${i === at ? " on" : ""}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => choose({ kind: "more", group: g.key, count: g.more })}
-                      >
-                        +{g.more} more
-                      </button>
-                    );
-                  })()
-                : null}
-            </div>
-          ))}
+            ))}
+          </div>
+          <SkillDetail row={rows[at]} groups={groups} />
         </div>
       ) : null}
       <textarea
@@ -260,6 +264,46 @@ export function PromptBox(props: {
         >
           ↑
         </button>
+      </div>
+    </div>
+  );
+}
+
+/** The picked row of the `/` menu in full, beside the list: the list shows names only. */
+function SkillDetail(props: { row: SkillMenuRow | undefined; groups: readonly SkillMenuGroup[] }) {
+  const row = props.row;
+  if (row === undefined) return null;
+  if (row.kind === "more") {
+    const group = props.groups.find((g) => g.key === row.group);
+    return (
+      <div class="ws-skilldetail" aria-live="polite">
+        <div class="ws-skilldetail-more">
+          {row.count} more in {group?.label ?? row.group}
+        </div>
+      </div>
+    );
+  }
+  const skill = row.skill;
+  const source =
+    skill.source === "plugin"
+      ? `Plugin ${skill.plugin ?? ""}`.trim()
+      : skill.source === "project"
+        ? "Project"
+        : skill.source === "node"
+          ? "Node"
+          : "Kodel";
+  return (
+    <div class="ws-skilldetail" aria-live="polite">
+      <div class="ws-skilldetail-name">
+        /{skill.agent_name}
+        {skill.args === undefined ? null : <span class="ws-skillargs"> {skill.args}</span>}
+      </div>
+      {skill.title === undefined ? null : <div class="ws-skilldetail-title">{skill.title}</div>}
+      <div class="ws-skilldetail-desc">{skill.description}</div>
+      <div class="ws-skilldetail-meta">
+        <span>{source}</span>
+        <span>{skill.roles.join(", ")}</span>
+        {skill.explicit === true ? <span>/ only</span> : null}
       </div>
     </div>
   );
