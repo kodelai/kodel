@@ -47,11 +47,13 @@ import type { GateDecision } from "./gate-comments";
 import type { NodeData } from "./node-data";
 import { taskHash, workHash } from "./workspace-model";
 
-/** The full screen of what waits and of the tasks: the board of the workspace's home, which marks what waits. */
+/** The full screen of what waits: the Inbox, the workspace's home. */
 const HOME_HASH = "#/";
+/** The full screen of the tasks: the board of the project picked. */
+const BOARD_HASH = "#/board";
 
 /** A row opened in place, and the decision its own button asked for. */
-type Opened = { key: string; start?: GateDecision } | undefined;
+export type Opened = { key: string; start?: GateDecision } | undefined;
 
 /** The frame of a list: its header, its groups, its foot. */
 function ListShell<R>(props: {
@@ -61,6 +63,8 @@ function ListShell<R>(props: {
   chips?: ComponentChildren;
   count: { text: string; changed: boolean };
   screen: string;
+  /** The full screen the list is a part of. */
+  href: string;
   view: ListView<R>;
   more: ListMore;
   onMore: () => void;
@@ -77,7 +81,7 @@ function ListShell<R>(props: {
         <span class={`uc-count${props.count.changed ? " changed" : ""}`}>{props.count.text}</span>
         <a
           class="uc-link"
-          href={HOME_HASH}
+          href={props.href}
           title={props.count.changed ? "What stands now" : undefined}
         >
           {props.count.changed ? "Show current" : props.screen} ↗
@@ -101,7 +105,7 @@ function ListShell<R>(props: {
               {more.all ? `Show all ${more.left + view.visible}` : `Show ${more.next} more`}
             </button>
           ) : (
-            <a class="ws-btn uc-more" href={HOME_HASH}>
+            <a class="ws-btn uc-more" href={props.href}>
               {props.screen}
             </a>
           )}
@@ -275,6 +279,7 @@ export function InboxCard(props: CardProps) {
       title="Inbox"
       count={listCountText("inbox", snap.total, changed)}
       screen="Open inbox"
+      href={HOME_HASH}
       view={view}
       more={listMoreOf(snap.total, view, paging.first)}
       onMore={() => {
@@ -304,7 +309,8 @@ export function InboxCard(props: CardProps) {
   );
 }
 
-function InboxRow(props: {
+/** A row of the inbox: its kind, its task and title, its age; it opens in place into its gate, run or task. */
+export function InboxRow(props: {
   r: ListRow<InboxCardRow>;
   data: NodeData;
   mark: RowMark;
@@ -513,6 +519,7 @@ export function TasksCard(props: CardProps) {
       chips={chips}
       count={listCountText("tasks", snap.total, changed)}
       screen="Open board"
+      href={BOARD_HASH}
       view={view}
       more={listMoreOf(snap.total, view, paging.first)}
       onMore={() => {

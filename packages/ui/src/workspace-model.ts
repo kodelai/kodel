@@ -6,7 +6,10 @@ import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
 
 /** What the centre of the workspace shows. A task or a run's panel is not a place: it opens a window on the right. */
 export type WsRoute =
+  /** The Inbox: what waits for the person, in every project. */
   | { kind: "home" }
+  /** The board of the project picked on the left. */
+  | { kind: "board" }
   | { kind: "run"; id: string }
   /** The task screen of a run: its feed. Its panel is a window of the right column. */
   | { kind: "work"; project: string; run: string }
@@ -21,7 +24,7 @@ export type WsRoute =
   | { kind: "node-add" }
   | { kind: "task-new"; project?: string }
   | { kind: "onboarding" }
-  /** The pipelines of the projects the filter shows; one pipeline; a new one; an agent's proposal. */
+  /** The pipelines of the project picked on the left; one pipeline; a new one; an agent's proposal. */
   | { kind: "pipelines" }
   | { kind: "pipeline"; project: string; name: string }
   | { kind: "pipeline-new"; project?: string }
@@ -183,6 +186,7 @@ export function targetOf(hash: string): WsTarget {
       };
   }
   if (hash === "#/tasks") return { route: { kind: "tasks" } };
+  if (hash === "#/board") return { route: { kind: "board" } };
   // The node's settings; `#/readiness` is its older address, still opened by links made before.
   if (hash === "#/node" || hash === "#/readiness") return { route: { kind: "readiness" } };
   const node = /^#\/node\/([a-z-]+)$/.exec(hash);
@@ -202,6 +206,8 @@ export function hashOf(route: WsRoute): string {
   switch (route.kind) {
     case "home":
       return "#/";
+    case "board":
+      return "#/board";
     case "run":
       return `#/run/${encodeURIComponent(route.id)}`;
     case "step":
@@ -247,26 +253,11 @@ export function hashOf(route: WsRoute): string {
   }
 }
 
-/** The projects the left column, the board and the inbox are narrowed to: all of them, or one. */
-export type ProjectFilter = { all: true } | { all: false; project: string };
-
-/** The sessions a person opened by hand in one project, the most recent first. */
-export interface ProjectSessions {
-  project: string;
-  /** One a task: the newest session on it stands for the others (`folded`); a session on no task stands alone. */
-  workers: WorkerView[];
-  /** How many older sessions on the same task each listed one stands for, by `wid`; absent: none. */
-  folded: Record<string, number>;
-}
-
 /** The work of the left column: one entry a task, its latest run, and one a run of no task. */
 export interface WorkEntry {
   project: string;
   run: Session;
 }
-
-/** How many ended runs the left column keeps beside the ones that run or wait. */
-export const ENDED_WORK_LISTED = 8;
 
 /** A run that no longer works or waits: done, canceled, failed, or one the node cannot read. */
 const ended = (s: Session) => s.status !== "running" && s.status !== "waiting";
@@ -281,15 +272,12 @@ const byWork = (a: WorkEntry, b: WorkEntry) =>
 
 /**
  * The work of the projects, as one feed a task: the latest run of each task, and each run of no task. The agents a
- * run started are not listed one by one: the run's entry leads to its feed, where all of them are.
+ * run started are not listed one by one: the run's entry leads to its feed, where all of them are. A task whose run
+ * failed and that was started again is listed by its new run, so the failure leaves the list.
  */
-export function workOf(
-  runs: ReadonlyMap<string, { sessions: readonly Session[] }>,
-  filter: ProjectFilter,
-): WorkEntry[] {
+export function workOf(runs: ReadonlyMap<string, { sessions: readonly Session[] }>): WorkEntry[] {
   const out: WorkEntry[] = [];
   for (const [project, got] of runs) {
-    if (!filter.all && filter.project !== project) continue;
     const latest = new Map<string, Session>();
     for (const run of got.sessions) {
       if (run.taskKey === undefined) {
@@ -304,50 +292,140 @@ export function workOf(
     }
     for (const run of latest.values()) out.push({ project, run });
   }
-  out.sort(byWork);
-  const live = out.filter((w) => !ended(w.run));
-  return [...live, ...out.filter((w) => ended(w.run)).slice(0, ENDED_WORK_LISTED)];
+  return out.sort(byWork);
 }
 
+/** One line of Work: a run (a task's latest, or one of no task), or a session a person opened by hand. */
+export type WorkItem =
+  | { kind: "run"; project: string; run: Session; at: number }
+  | {
+      kind: "session";
+      project: string;
+      worker: WorkerView;
+      /** How many older sessions on the same task this one stands for. */
+      folded: number;
+      at: number;
+    };
+
+/** The groups of Work, in the order the column shows them. */
+export interface WorkGroups {
+  waiting: WorkItem[];
+  failed: WorkItem[];
+  working: WorkItem[];
+  done: WorkItem[];
+}
+
+/** How many lines of Working the column shows before "More". Waiting and Failed are always shown whole. */
+export const WORKING_SHOWN = 5;
+
+/** How many managers the column shows before "More", the latest first. */
+export const MANAGERS_SHOWN = 5;
+
+/** How long an ended run or session stays in Work, unless the person set it (`app.work.keep_days`). */
+export const WORK_KEEP_DAYS = 2;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * The left column: the manager sessions of the node, the work (one entry a task's latest run, `workOf`), and the
- * sessions a person opened by hand, by project, the project with the most recent session first. A manager belongs to
- * no project, so a project picked on the left leaves them out.
+ * Whether a line of Work is the person's. A node has one person for now, so everything on it is theirs; with more
+ * people this is where a run started by someone else, or a session someone else opened, is left out.
+ */
+export const isMine = (_item: WorkItem): boolean => true;
+
+const groupOfRun = (run: Session): keyof WorkGroups => {
+  switch (dotOf(run)) {
+    case "wait":
+      return "waiting";
+    case "fail":
+      return "failed";
+    case "run":
+      return "working";
+    default:
+      return "done";
+  }
+};
+
+/**
+ * Where a session opened by hand stands: working while its agent takes a turn, waiting for the person once the turn
+ * ended (`turn: idle`), failed when its holder was lost, done when it exited or was stopped. A node that does not say
+ * how its turn stands (an older one) has a live session working.
+ */
+const groupOfSession = (w: WorkerView): keyof WorkGroups => {
+  if (w.state === "running" || w.state === "starting") {
+    return w.turn === "idle" ? "waiting" : "working";
+  }
+  return w.state === "lost" ? "failed" : "done";
+};
+
+/**
+ * Work: the runs (`workOf`) and the sessions a person opened by hand, of every project, in one list a group. A
+ * session on a task stands for the older ones on the same task. What ended (done, failed) stays for `keepDays`, the
+ * newest first in each group.
+ */
+export function workGroupsOf(
+  runs: ReadonlyMap<string, { sessions: readonly Session[] }>,
+  workers: ReadonlyMap<string, readonly WorkerView[]>,
+  now: number,
+  keepDays: number = WORK_KEEP_DAYS,
+): WorkGroups {
+  const groups: WorkGroups = { waiting: [], failed: [], working: [], done: [] };
+  const since = now - keepDays * DAY_MS;
+  const put = (group: keyof WorkGroups, item: WorkItem) => {
+    if (!isMine(item)) return;
+    if ((group === "done" || group === "failed") && item.at < since) return;
+    groups[group].push(item);
+  };
+  for (const entry of workOf(runs)) {
+    put(groupOfRun(entry.run), {
+      kind: "run",
+      project: entry.project,
+      run: entry.run,
+      at: entry.run.since,
+    });
+  }
+  for (const [project, list] of workers) {
+    const byTask = new Map<string, WorkItem & { kind: "session" }>();
+    for (const worker of [...list].sort((a, b) => b.last_at - a.last_at)) {
+      const head = worker.task === undefined ? undefined : byTask.get(worker.task);
+      if (head !== undefined) {
+        head.folded += 1;
+        continue;
+      }
+      const item: WorkItem & { kind: "session" } = {
+        kind: "session",
+        project,
+        worker,
+        folded: 0,
+        at: worker.last_at,
+      };
+      if (worker.task !== undefined) byTask.set(worker.task, item);
+      put(groupOfSession(worker), item);
+    }
+  }
+  for (const list of Object.values(groups) as WorkItem[][]) list.sort((a, b) => b.at - a.at);
+  return groups;
+}
+
+/** The address a line of Work opens: a run's task screen, or the session. */
+export const workItemHash = (item: WorkItem): string =>
+  item.kind === "run"
+    ? workHash(item.project, item.run.id)
+    : workerHash(item.project, item.worker.wid);
+
+/**
+ * The left column below the project: the manager sessions of the node, the latest first, and Work. Neither depends on
+ * the project picked: a manager may look after several, and Work lists the person's work of all of them.
  */
 export function leftColumnOf(
   managers: readonly ManagerView[] | null | undefined,
   workers: ReadonlyMap<string, readonly WorkerView[]>,
-  filter: ProjectFilter,
-  runs: ReadonlyMap<string, { sessions: readonly Session[] }> = new Map(),
-): { managers: ManagerView[]; work: WorkEntry[]; sessions: ProjectSessions[] } {
-  const sessions: ProjectSessions[] = [];
-  for (const [project, list] of workers) {
-    if (!filter.all && filter.project !== project) continue;
-    if (list.length === 0) continue;
-    const newest = [...list].sort((a, b) => b.last_at - a.last_at);
-    const kept: WorkerView[] = [];
-    const folded: Record<string, number> = {};
-    const byTask = new Map<string, WorkerView>();
-    for (const w of newest) {
-      const head = w.task === undefined ? undefined : byTask.get(w.task);
-      if (head !== undefined) {
-        folded[head.wid] = (folded[head.wid] ?? 0) + 1;
-        continue;
-      }
-      if (w.task !== undefined) byTask.set(w.task, w);
-      kept.push(w);
-    }
-    sessions.push({ project, workers: kept, folded });
-  }
-  sessions.sort(
-    (a, b) =>
-      (b.workers[0]?.last_at ?? 0) - (a.workers[0]?.last_at ?? 0) ||
-      a.project.localeCompare(b.project),
-  );
+  runs: ReadonlyMap<string, { sessions: readonly Session[] }>,
+  now: number,
+  keepDays: number = WORK_KEEP_DAYS,
+): { managers: ManagerView[]; work: WorkGroups } {
   return {
-    managers: filter.all ? [...(managers ?? [])].sort((a, b) => b.last_at - a.last_at) : [],
-    work: workOf(runs, filter),
-    sessions,
+    managers: [...(managers ?? [])].sort((a, b) => b.last_at - a.last_at),
+    work: workGroupsOf(runs, workers, now, keepDays),
   };
 }
 

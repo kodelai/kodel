@@ -2061,6 +2061,64 @@ button.ws-nswbtn:hover {
 .ws-hist > .ws-cap:first-child {
   padding-top: 10px;
 }
+/* The places of the project picked (TASK-36SQ): its switch and its places, under the node's own. */
+.ws-projblock {
+  display: grid;
+  gap: 1px;
+}
+.ws-projblock > .ws-cap {
+  padding-top: 14px;
+}
+.ws-projblock .ws-projsw {
+  margin-bottom: 2px;
+}
+.ws-projblock .ws-projbtn {
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+}
+/* The caption of a group of Work: its words and how many. */
+span.ws-sproj {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+/* "More" under the latest managers and the first lines of Working. */
+.ws-more {
+  border: 0;
+  background: none;
+  text-align: left;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ws-run);
+  padding: 4px 8px 4px 31px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.ws-more:hover {
+  background: var(--ws-hover);
+}
+/* How long ended work stays, under Done when it is open. */
+.ws-keep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 6px 31px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+/* The end of a line of Work: its task (or "manual" for a session on none) and its project. */
+.ws-worktail {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.ws-manual {
+  font-size: 11px;
+  color: var(--ws-accent);
+}
+.ws-workproj {
+  color: var(--ws-muted);
+}
 /* The sessions of one project, under its name when several projects have some. */
 .ws-sgroup {
   display: grid;
@@ -2713,6 +2771,19 @@ body:has(.ws) {
   overflow: auto;
   overscroll-behavior: contain;
   padding: 16px 20px;
+}
+/* The Inbox (TASK-36SQ): the rows of the inbox card, on the whole screen. */
+.ws-inbox-list {
+  display: grid;
+}
+.ws-inbox-empty {
+  max-width: 520px;
+  margin: 48px auto;
+  text-align: center;
+  font-size: 14px;
+}
+.ws-inbox-empty a {
+  color: var(--ws-run);
 }
 /* A plugin source that does not work: one line per project above the board, with a link to its settings. */
 .ws-plugin-banners {

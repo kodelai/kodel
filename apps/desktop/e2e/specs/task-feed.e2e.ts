@@ -76,7 +76,7 @@ async function openRunWindow(run: string) {
 describe("the task screen", () => {
   before(async () => {
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
   });
 
@@ -89,7 +89,7 @@ describe("the task screen", () => {
     for (const run of ["r-feed", "r-gate"]) {
       if (await runWindow(run).isExisting()) await runWindow(run).$(".ws-wx").click();
     }
-    await go("#/");
+    await go("#/board");
   });
 
   it("opens a run from Open on its card, with one card per attempt and the running one open", async () => {
@@ -191,11 +191,11 @@ describe("the task screen", () => {
 
   it("opens the run's window beside the board from a card's status, and the feed from its rail", async () => {
     await runWindow("r-feed").$(".ws-wx").click();
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
     await $('[data-card="r-feed"] [data-status-of="r-feed"]').click();
     // The board stays in the centre, and so does its address.
-    await expect($(".ws")).toHaveAttribute("data-route", "home");
+    await expect($(".ws")).toHaveAttribute("data-route", "board");
     await expect(browser).toHaveUrl(expect.stringMatching(/#\/$/));
     await expect(runWindow("r-feed").$("#tf-rail")).toBeDisplayed();
     await expect($("#tf-feed")).not.toBeExisting();
@@ -273,7 +273,7 @@ describe("the task screen", () => {
   it("reviews a gate in the file windows: comments on selected text, listed in the card, then sends it back", async () => {
     // The run's screens share one stream, which ended when the test before approved the gate: close them all, so
     // the feed reads the node again once the gate waits again.
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
     if (await runWindow("r-gate").isExisting()) await runWindow("r-gate").$(".ws-wx").click();
     await expect(runWindow("r-gate")).not.toBeExisting();

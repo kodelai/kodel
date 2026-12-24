@@ -58,13 +58,7 @@ import {
   workOf,
 } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
-import {
-  type ProjectFilter,
-  pipelineHash,
-  proposalHash,
-  stepWinId,
-  workerHash,
-} from "./workspace-model";
+import { pipelineHash, proposalHash, stepWinId, workerHash } from "./workspace-model";
 
 type Data = NodeData & { me: Me };
 
@@ -84,17 +78,17 @@ function openStepWindow(project: string, pipeline: string, slug: string) {
   );
 }
 
-/** The projects a list of pipelines covers: the one the filter names, else every one the node serves. */
-function projectsOf(data: Data, filter: ProjectFilter): string[] {
-  if (!filter.all) return [filter.project];
+/** The projects a list of pipelines covers: the one picked on the left, else every one the node serves. */
+function projectsOf(data: Data, project?: string): string[] {
+  if (project !== undefined) return [project];
   return data.projects.filter((p) => p.state === "active" || p.state === "idle").map((p) => p.id);
 }
 
-/** How many proposals of pipelines wait in the projects the filter shows. */
-export function proposalsWaiting(data: NodeData, filter: ProjectFilter): number {
+/** How many proposals of pipelines wait in one project, or in every one. */
+export function proposalsWaiting(data: NodeData, project?: string): number {
   let n = 0;
-  for (const [project, runs] of data.runs) {
-    if (filter.all || filter.project === project) n += runs.proposals;
+  for (const [id, runs] of data.runs) {
+    if (project === undefined || project === id) n += runs.proposals;
   }
   return n;
 }
@@ -128,12 +122,12 @@ function facts(p: { steps: number; gates: number; forks: number }): string {
 
 // ── the list ─────────────────────────────────────────────────────────────────
 
-export function PipelinesScreen(props: { data: Data; filter: ProjectFilter }) {
+export function PipelinesScreen(props: { data: Data; project: string | undefined }) {
   const api = useClient();
-  const { data, filter } = props;
-  const projects = projectsOf(data, filter);
+  const { data } = props;
+  const projects = projectsOf(data, props.project);
   const [lists, setLists] = useState<Map<string, PipelineListView | string>>(new Map());
-  const waiting = proposalsWaiting(data, filter);
+  const waiting = proposalsWaiting(data, props.project);
   const key = projects.join("\u0000");
   useEffect(() => {
     let live = true;
@@ -1437,10 +1431,10 @@ const REDACTED_ACCEPT =
 
 // ── a new pipeline ───────────────────────────────────────────────────────────
 
-export function NewPipelineScreen(props: { project?: string; data: Data; filter: ProjectFilter }) {
+export function NewPipelineScreen(props: { project?: string; data: Data }) {
   const api = useClient();
   const { data } = props;
-  const projects = projectsOf(data, props.filter);
+  const projects = projectsOf(data);
   const [project, setProject] = useState(props.project ?? data.project ?? projects[0] ?? "");
   const [list, setList] = useState<PipelineListView | undefined>();
   const [name, setName] = useState("");

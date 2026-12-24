@@ -25,6 +25,18 @@ new kind of problem. The visual reference (which product's look we follow) is st
   (what kodel ships, what the project already has), the free-form one last.
 - A list with nothing in it says what goes there and offers the action that adds the first one.
 
+## The left column
+
+- **What is of the node is on top; what is of one project is under the project switch.** On top: Inbox, Plugins
+  (what the node has installed), Settings (the node's, where a project is added). Under the switch: the places of the
+  project picked (Board, Tasks, Pipelines, Project settings). A new place goes by the same rule.
+- **One project is always picked.** The switch only picks; there is no "all projects". The device keeps the pick for
+  each node. Opening a run of another project does not pick that project.
+- **Managers and Work do not depend on the project picked.** Managers: the five latest, the rest behind More. Work:
+  the runs and the sessions opened by hand together, each with its task (a session on no task says `manual`) and its
+  project; Waiting for me and Failed whole, the first five of Working, and Done folded, kept for the days set under it
+  (`app.work.keep_days`, a setting of the device). Only the person's work is listed.
+
 ## Panels
 
 What opens beside the centre (a task, a run, a file, a step, a workspace) opens in a panel right of it
@@ -49,10 +61,11 @@ What opens beside the centre (a task, a run, a file, a step, a workspace) opens 
 
 Below 760 px the workspace shows one screen at a time, after the Claude app; there are no tabs at the bottom.
 
-- **The home is the board as a list, with the manager's input under it.** A row is two lines, the title and what it
-  waits for, with no buttons: a decision is made where the task is read (its panel, the run's feed), not on the row.
-- **☰ opens the left column as a menu over the whole screen:** the node first, then the projects, the places, the
-  sessions. The bar on top names what the board shows and adds a task.
+- **The home is the Inbox, with the manager's input under it**; the board of the project picked is a list. A row of
+  the board is two lines, the title and what it waits for, with no buttons: a decision is made where the task is read
+  (its panel, the run's feed), not on the row.
+- **☰ opens the left column as a menu over the whole screen:** the node first, then the project and its places, the
+  managers and Work. The bar on top names the Inbox or the project picked, and adds a task.
 - **A panel covers the screen,** one at a time; the others are in its switcher, named by their kind. ‹ goes back, ×
   closes it. The top bar's ▤ with the count of the open panels switches the screen between them and the centre:
   pressed (filled) while they are shown; a press slides them away to the right, still open (kept through a reload),

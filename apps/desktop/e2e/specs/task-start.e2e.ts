@@ -5,7 +5,7 @@ import { reloadPage } from "../page.ts";
 
 const home = async () => {
   await browser.execute(() => {
-    location.hash = "#/";
+    location.hash = "#/board";
   });
   await expect($("#ws-board")).toBeDisplayed();
 };

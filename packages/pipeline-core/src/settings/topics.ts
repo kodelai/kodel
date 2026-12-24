@@ -15,6 +15,7 @@ import sandbox from "../../agent-docs/settings/sandbox.md" with { type: "text" }
 import secrets from "../../agent-docs/settings/secrets.md" with { type: "text" };
 import tasks from "../../agent-docs/settings/tasks.md" with { type: "text" };
 import voice from "../../agent-docs/settings/voice.md" with { type: "text" };
+import work from "../../agent-docs/settings/work.md" with { type: "text" };
 import { type SettingDef, settingsOf } from "./catalog";
 
 const MARKER = "<!-- reference -->";
@@ -32,6 +33,7 @@ const PROSE: Readonly<Record<string, string>> = {
   projects,
   manager,
   voice,
+  work,
   "mcp-access": mcpAccess,
 };
 

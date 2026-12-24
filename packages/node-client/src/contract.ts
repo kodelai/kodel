@@ -790,6 +790,12 @@ export interface WorkerView extends AgentView {
   /** When the session last did anything: the time of its last output, else of its last state. */
   last_at: number;
   /**
+   * How its agent's turn stands, while it lives: `working` in a turn, `idle` when the turn ended and it waits for
+   * the person's next message. Read from its events, not kept in its record; absent for a session that no longer
+   * lives, and from an older node.
+   */
+  turn?: "working" | "idle";
+  /**
    * The screens of plugins' sidecars beside it (`live_screen`, the browser), by plugin: the window opens each as a
    * WebSocket (`/workers/<wid>/screen/<plugin>`). Only on the view of one session.
    */

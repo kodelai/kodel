@@ -1,11 +1,12 @@
-// The settings of a project (packages/ui/src/settings.tsx) against the fake node: reached from the gear of a project in the project menu,
+// The settings of a project (packages/ui/src/settings.tsx) against the fake node: reached from Project settings under the project switch,
 // they show where the tasks are kept and the adapter, and a change is saved to the node and read back.
 import { $, browser, expect } from "@wdio/globals";
 
-// The gear of a project in the project menu at the top of the left column.
+// The project picked in the left column, then its Project settings under the switch.
 const openSettings = async (project: string) => {
   await $("#ws-project").click();
-  await $(`#ws-project-menu button[data-settings="${project}"]`).click();
+  await $(`#ws-project-menu button[data-project="${project}"]`).click();
+  await $("#ws-project-settings").click();
 };
 
 const go = (hash: string) =>
@@ -16,7 +17,7 @@ const go = (hash: string) =>
 describe("the settings of a project", () => {
   before(async () => {
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
-    await go("#/");
+    await go("#/board");
   });
 
   it("opens from the gear in the project menu and shows where the tasks are kept", async () => {
@@ -36,7 +37,7 @@ describe("the settings of a project", () => {
     await expect($("#ws-set-saved")).toHaveText(expect.stringContaining("Saved"));
     await expect($("#ws-set-folder")).toHaveText(expect.stringContaining(".kodel/tasks"));
     // Read again from the node: leave and come back.
-    await go("#/");
+    await go("#/board");
     await openSettings("etude");
     await expect($('button[data-store="project"]')).toHaveAttribute("aria-pressed", "true");
     await expect($("#ws-set-prefix")).toHaveValue("ETU");
@@ -63,7 +64,7 @@ describe("the settings of a project", () => {
     await $("#ws-set-project-agents-max_open").setValue("4");
     await $("#ws-set-save").click();
     await expect($("#ws-set-saved")).toHaveText(expect.stringContaining("Saved"));
-    await go("#/");
+    await go("#/board");
     await openSettings("etude");
     await $('a[data-section="project:agents"]').click();
     await expect($("#ws-set-project-agents-max")).toHaveValue("3");

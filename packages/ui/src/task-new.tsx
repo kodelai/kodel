@@ -45,8 +45,9 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
+  // A task is made from the board, and is seen there.
   const back = () => {
-    location.hash = "#/";
+    location.hash = "#/board";
   };
   const cancel = () => {
     clearDraft();

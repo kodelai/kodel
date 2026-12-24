@@ -28,13 +28,13 @@ const runWindow = (run: string) => $(`[data-window="run:${run}"]`);
 describe("a plugin's page in the window", () => {
   before(async () => {
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
   });
 
   after(async () => {
     if (await runWindow("r-feed").isExisting()) await runWindow("r-feed").$(".ws-wx").click();
-    await go("#/");
+    await go("#/board");
   });
 
   it("rdet_desktop_frame_runs_the_page_and_reaches_no_command", async () => {

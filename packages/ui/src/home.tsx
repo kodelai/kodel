@@ -79,7 +79,6 @@ import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
 import {
   hashOf,
-  type ProjectFilter,
   runWindowHash,
   settingsHash,
   taskHash,
@@ -90,7 +89,7 @@ import {
 /** How long the board waits after a change of the runs before it reads the tasks again. */
 const TASKS_SETTLE_MS = 1_500;
 
-/** The tasks of every project the filter lets through, read again when the runs change. `undefined`: tasks off. */
+/** The tasks of the projects named, read again when the runs change. `undefined`: tasks off. */
 export function useTasks(
   data: NodeData,
   projects: string[],
@@ -155,17 +154,16 @@ export function useTasks(
  */
 function useEmptyBoard(
   data: NodeData,
-  filter: ProjectFilter,
+  project: string,
   tasks: ReadonlyMap<string, TaskRow[] | undefined>,
 ): boolean {
   const api = useClient();
-  const project = filter.all ? undefined : filter.project;
-  const rows = project === undefined ? undefined : tasks.get(project);
-  const sessions = project === undefined ? 0 : (data.runs.get(project)?.sessions.length ?? 0);
-  const maybe = project !== undefined && rows !== undefined && rows.length === 0 && sessions === 0;
+  const rows = tasks.get(project);
+  const sessions = data.runs.get(project)?.sessions.length ?? 0;
+  const maybe = rows !== undefined && rows.length === 0 && sessions === 0;
   const [sources, setSources] = useState<{ project: string; kinds: { kind: string }[] }>();
   useEffect(() => {
-    if (!maybe || project === undefined) return;
+    if (!maybe) return;
     let live = true;
     api.plugins(project).then(
       (v) => live && setSources({ project, kinds: v.sources ?? [{ kind: "local" }] }),
@@ -176,7 +174,7 @@ function useEmptyBoard(
     };
   }, [maybe, project]);
   return boardIsEmpty({
-    all: filter.all,
+    all: false,
     tasks: rows,
     sessions,
     sources: sources !== undefined && sources.project === project ? sources.kinds : undefined,
@@ -478,12 +476,13 @@ function CardView(props: {
 
 function Board(props: {
   data: NodeData;
-  filter: ProjectFilter;
+  /** The project the board is of: the one picked on the left. */
+  project: string;
   tasks: ReadonlyMap<string, TaskRow[] | undefined>;
   pick?: { refs: readonly ManagerRef[]; toggle: (ref: ManagerRef) => void };
   view: BoardView;
 }) {
-  const { data, filter, tasks } = props;
+  const { data, project: one, tasks } = props;
   const [doneOpen, setDoneOpen] = useState(false);
   const [drag, setDrag] = useState<Drag | undefined>(undefined);
   useCardKeys();
@@ -494,7 +493,7 @@ function Board(props: {
   };
   const board = useMemo(() => {
     const projects: BoardProject[] = data.projects
-      .filter((p) => filter.all || p.id === filter.project)
+      .filter((p) => p.id === one)
       .map((p) => {
         const rows = tasks.get(p.id);
         return {
@@ -504,8 +503,8 @@ function Board(props: {
           ...(rows === undefined ? {} : { tasks: rows }),
         };
       });
-    return { cards: boardOf(projects), head: queueHead(projects, filter.all) };
-  }, [data.projects, data.runs, filter, tasks]);
+    return { cards: boardOf(projects), head: queueHead(projects, false) };
+  }, [data.projects, data.runs, one, tasks]);
   // A drag that ends anywhere ends here too: a card dropped outside the board, a drag the browser cancelled, or a
   // card the board took away while it was dragged (it started, someone else queued it) leave no zones behind.
   const dragging = drag !== undefined;
@@ -527,8 +526,6 @@ function Board(props: {
     if (!there) setDrag(undefined);
   }, [board, drag]);
   const head = <QueueHeadView head={board.head} notify={data.notify} />;
-  // The analyzer speaks for one project: on a board of every project its line and words are left out.
-  const one = filter.all ? undefined : filter.project;
   const [analysis, setAnalysis] = useAnalysis(one, data.runs);
   // The Queue of the one project on the board (TASK-NBWQ): its switches, its Dispatcher, its holds.
   const [queueView, setQueueView] = useQueueView(one, data.projects);
@@ -586,7 +583,7 @@ function Board(props: {
                       onOpened={opened}
                       restartable={restartable}
                       row
-                      showProject={filter.all}
+                      showProject={false}
                     />
                   ))}
             </section>
@@ -691,7 +688,7 @@ function Board(props: {
                 restartable={restartable}
                 onDrag={setDrag}
                 {...(props.pick ? { pick: props.pick } : {})}
-                showProject={filter.all}
+                showProject={false}
               />
             ))}
             {drag === undefined ? null : (
@@ -961,9 +958,12 @@ export type BoardView = "kanban" | "list";
 const LIST_ORDER: readonly Column[] = ["waiting", "running", "queue", "backlog", "done"];
 const VIEW_KEY = "kodel.board.view";
 
-function Composer(props: {
+export function Composer(props: {
   data: NodeData;
-  filter: ProjectFilter;
+  /**
+   * The project a worker opens in: the board's. None (the Inbox) offers the manager only, about every project.
+   */
+  project?: string;
   mode: Mode;
   setMode: (m: Mode) => void;
   /** The tasks picked on the board for the manager's context. */
@@ -984,9 +984,8 @@ function Composer(props: {
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const api = useClient();
-  const { data, filter, mode, setMode, refs, engines, choice } = props;
-  const served = data.projects.filter(isServed);
-  const [project, setProject] = useState(filter.all ? "" : filter.project);
+  const { data, mode, setMode, refs, engines, choice } = props;
+  const project = props.project ?? "";
   // What was typed survives a node that drops and a reload (draft.ts); sending clears it.
   const [text, setText] = useDraft(COMPOSER_DRAFT, "", (t) => t.trim() === "");
   const [busy, setBusy] = useState(false);
@@ -1008,10 +1007,6 @@ function Composer(props: {
     [draft],
   );
   const [dropping, setDropping] = useState(false);
-  // A project picked on the left is the one a new session is about, until the person picks another here.
-  useEffect(() => {
-    if (!filter.all) setProject(filter.project);
-  }, [filter]);
 
   const worker = mode === "worker";
   const [workerEngines, workerEngine, setWorkerEngine] = useWorkerEngines(worker ? project : "");
@@ -1094,21 +1089,23 @@ function Composer(props: {
       <div class="ws-comp">
         <div class="ws-newrow">
           <fieldset class="ws-chips" aria-label="Who the session is with">
-            {(["manager", "worker"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                class="ws-chip"
-                id={`ws-mode-${m}`}
-                aria-pressed={mode === m}
-                onClick={() => {
-                  setMode(m);
-                  field.current?.focus();
-                }}
-              >
-                {m === "manager" ? "Manager" : "Worker"}
-              </button>
-            ))}
+            {(project === "" ? (["manager"] as const) : (["manager", "worker"] as const)).map(
+              (m) => (
+                <button
+                  key={m}
+                  type="button"
+                  class="ws-chip"
+                  id={`ws-mode-${m}`}
+                  aria-pressed={mode === m}
+                  onClick={() => {
+                    setMode(m);
+                    field.current?.focus();
+                  }}
+                >
+                  {m === "manager" ? "Manager" : "Worker"}
+                </button>
+              ),
+            )}
           </fieldset>
           {worker && workerEngines.length > 0 ? (
             <Picker
@@ -1121,17 +1118,6 @@ function Composer(props: {
               onChange={setWorkerEngine}
             />
           ) : null}
-          <Picker
-            id="ws-new-project"
-            class="ws-opt"
-            value={project}
-            label="Project"
-            options={[
-              { value: "", label: worker ? "Pick a project…" : "All projects" },
-              ...served.map((p) => ({ value: p.id, label: p.id })),
-            ]}
-            onChange={setProject}
-          />
         </div>
         <PromptBox
           id="ws-new-text"
@@ -1306,7 +1292,7 @@ function useWorkerEngines(
  * The engines the node starts a manager with (the ready ones), and the choice a new conversation starts with: the last
  * one on this device as long as the node still offers it (`manager-choice.ts`).
  */
-function useManagerChoice(
+export function useManagerChoice(
   supported: boolean,
 ): [readonly ManagerEngine[] | undefined, ManagerChoice, (choice: ManagerChoice) => void] {
   const api = useClient();
@@ -1336,7 +1322,7 @@ const PLUGIN_DOCTOR_MS = 5 * 60_000;
  * the node's GitHub sign-in, or whose tracker says it is not set up (`kodel plugin doctor`); it links to the
  * project's plugin settings. A node of an older build has no doctor: nothing is shown.
  */
-function PluginBanners(props: { projects: readonly string[] }) {
+export function PluginBanners(props: { projects: readonly string[] }) {
   const api = useClient();
   const [banners, setBanners] = useState<ReadonlyMap<string, PluginBanner>>(new Map());
   const key = props.projects.join("\n");
@@ -1385,9 +1371,13 @@ const engineOf = (engines: readonly ManagerEngine[], name: string | undefined) =
 /** The draft of the field that starts a session. */
 export const COMPOSER_DRAFT = "composer";
 
+/**
+ * The board of the project picked on the left, with the composer under it: a manager session about the tasks picked
+ * on the board, or a session in a worktree of this project.
+ */
 export function Home(props: {
   data: NodeData;
-  filter: ProjectFilter;
+  project: string;
   onStartManager: (
     text: string,
     refs: readonly ManagerRef[],
@@ -1396,15 +1386,11 @@ export function Home(props: {
   ) => void;
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
-  const { data, filter } = props;
-  const projects = data.projects
-    .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
-    .map((p) => p.id);
+  const { data, project } = props;
+  const projects = data.projects.filter((p) => isServed(p) && p.id === project).map((p) => p.id);
   const [tasks] = useTasks(data, projects);
-  const startsEmpty = useEmptyBoard(data, filter, tasks);
-  // A new task goes to the project the board is narrowed to, else to the open one.
-  const target = filter.all ? data.project : filter.project;
-  const canCreate = data.me?.canCreateTask === true && target !== undefined;
+  const startsEmpty = useEmptyBoard(data, project, tasks);
+  const canCreate = data.me?.canCreateTask === true;
   const [mode, setMode] = useState<Mode>("manager");
   const [refs, setRefs] = useState<ManagerRef[]>([]);
   const [view, setViewState] = useState<BoardView>(() => {
@@ -1435,8 +1421,8 @@ export function Home(props: {
   return (
     <div class="ws-view ws-home" id="ws-home">
       <header class="ws-head" data-tauri-drag-region>
-        <h1>New session</h1>
-        <span class="ws-faint">{filter.all ? "all projects" : filter.project}</span>
+        <h1>Board</h1>
+        <span class="ws-faint">{project}</span>
         <span class="ws-sp" />
         {canCreate ? (
           <button
@@ -1444,7 +1430,7 @@ export function Home(props: {
             class="ws-btn ws-newtask"
             id="ws-new-task"
             onClick={() => {
-              location.hash = `#/task-new/${encodeURIComponent(target ?? "")}`;
+              location.hash = `#/task-new/${encodeURIComponent(project)}`;
             }}
           >
             + New task
@@ -1469,12 +1455,12 @@ export function Home(props: {
       </header>
       <div class="ws-homebody">
         <PluginBanners projects={projects} />
-        {startsEmpty && !filter.all ? (
-          <BoardStart project={filter.project} />
+        {startsEmpty ? (
+          <BoardStart project={project} />
         ) : (
           <Board
             data={data}
-            filter={filter}
+            project={project}
             tasks={tasks}
             view={shown}
             {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
@@ -1484,7 +1470,7 @@ export function Home(props: {
       {mode === "manager" ? <VoicePanel manager={VOICE_NEW} /> : null}
       <Composer
         data={data}
-        filter={filter}
+        project={project}
         mode={mode}
         setMode={setMode}
         refs={refs}

@@ -15,7 +15,7 @@ describe("a session on a task", () => {
   });
 
   it("opens from a task's card in the centre, takes a message and ends", async () => {
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
     await $('[data-card="T-2"]').moveTo();
     await $('[data-card="T-2"] [data-card-menu="T-2"]').click();
@@ -47,7 +47,7 @@ describe("a session on a task", () => {
 
   it("asks first where the engine's settings are not the committed ones", async () => {
     // The centre shows the home, not the session of the test before: the one this test opens is a new screen.
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
     await $('[data-card="T-3"]').moveTo();
     await $('[data-card="T-3"] [data-card-menu="T-3"]').click();

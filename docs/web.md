@@ -933,15 +933,19 @@ The page is the same code the desktop app will use, in two packages of this repo
   system notifications and a terminal of its own through the same `Platform` interface). A screen at least
   760 px wide (a computer, the desktop app) gets the workspace (`workspace.tsx`): the projects, the places and
   the sessions on the left, the place in the centre, and the windows of the tasks the person opened on the
-  right. Its home is the board of the projects (`home.tsx`, `board-model.ts`): Backlog (open tasks the node does
+  right (`docs/ui.md`, "The left column": what is of the node on top, the places of the one project picked under the
+  project switch, then the managers and Work of every project). Its home is the Inbox (`inbox.tsx`, `#/`): what waits
+  for the person in every project (`GET /v1/inbox`), oldest first and by project, each row opening in place into its
+  gate, run or task as in the inbox card, with the input of a manager session below. The board of the project picked
+  (`home.tsx`, `board-model.ts`, `#/board`) has Backlog (open tasks the node does
   not start by itself; a ready task no `serve.start` rule takes says `no rule starts it`, an agent's task `waits for
   your approval`, with Approve… that opens it to be read and approved), Queue (the ones the node starts on its own, in its order; under its title one line says why it does
   not start them now, `Paused by <device> · <time>`, `autostart is off in the node's settings`, a pipeline that does
   not load, `limit reached: 2 of 2 agents at work`, and Start/Stop pauses or resumes the queue of the project on its
-  board, of the node on the board of every project; its cards say `paused`, `stopped`, `waits for a place`), Running, Waiting for me (gates,
+  board; its cards say `paused`, `stopped`, `waits for a place`), Running, Waiting for me (gates,
   pauses, failed runs, and running runs whose agent ended outside a wait, red like a failed run, with
-  `agent exited (1): <its last error>` and Restart agent on the card) and Done (the newest finished runs), with the input of a new session below; a worker's
-  text makes a task in the project picked there (its first line is the title). A card about a task (a task, or a
+  `agent exited (1): <its last error>` and Restart agent on the card) and Done (the newest finished runs), with the input of a new session below; a worker
+  opens a session in a worktree of the board's project. A card about a task (a task, or a
   run that works on one) opens the task's card in a window beside the board (`task-panel.tsx`), read from the
   task's own project (`#/task/<key>?project=<id>`); a run of no task opens the run. A task is started from its card
   on the board or from its window (`start.tsx`): the node's check first, and the sheet that confirms it when the

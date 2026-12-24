@@ -4,6 +4,7 @@
  */
 import type { SettingValue } from "@kodel-ai/node-client";
 import { readPrefs, writePrefs } from "./voice-settings-model";
+import { readWorkKeepDays, writeWorkKeepDays } from "./work-settings";
 
 interface DeviceSetting {
   read(): SettingValue;
@@ -16,6 +17,12 @@ const DEVICE: Readonly<Record<string, DeviceSetting>> = {
     read: () => !readPrefs().hidden,
     write: (value) => {
       writePrefs({ hidden: value !== true });
+    },
+  },
+  "app.work.keep_days": {
+    read: () => readWorkKeepDays(),
+    write: (value) => {
+      if (typeof value === "number") writeWorkKeepDays(value);
     },
   },
 };

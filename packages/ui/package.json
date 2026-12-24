@@ -18,6 +18,7 @@
     "./groups": "./src/groups.ts",
     "./projects": "./src/projects.ts",
     "./workspace-model": "./src/workspace-model.ts",
+    "./inbox-model": "./src/inbox-model.ts",
     "./panels-model": "./src/panels-model.ts",
     "./board-model": "./src/board-model.ts",
     "./queue-model": "./src/queue-model.ts",

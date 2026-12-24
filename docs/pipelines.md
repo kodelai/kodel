@@ -40,7 +40,8 @@ replaces (`before`). The versions are under the project's folder of the state ba
 
 ## The window
 
-**Pipelines** in the left column, with the number of the agent's proposals that wait.
+**Pipelines** under the project switch in the left column: the pipelines of the project picked, with the number of
+the agent's proposals that wait there.
 
 - **The list**: the proposals that wait, then a card per pipeline (its description, a strip of its steps, how many
   runs go on it), and a file that does not read as a pipeline with the engine's reason.

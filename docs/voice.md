@@ -1,7 +1,7 @@
 # Talking to a manager by voice
 
 A person can talk to a manager of the node (`docs/daemon.md`, managers) by voice from the web page or the desktop app:
-the microphone in the message field of a manager's conversation, or of New session. The voice is an agent of its own, a speech-to-speech model: the node relays
+the microphone in the message field of a manager's conversation, or of the field that starts a session (the Inbox, a board). The voice is an agent of its own, a speech-to-speech model: the node relays
 the microphone to it and its speech back, and runs the tools it calls. It reads what waits and passes questions to the
 manager; it decides nothing.
 
@@ -52,7 +52,7 @@ tool for them.
 
 ## Talking
 
-**From New session** (the start of a session, in Manager mode), the microphone opens a talk before there is a
+**From the field that starts a session** (the Inbox, or a board in Manager mode), the microphone opens a talk before there is a
 conversation: the board stays in sight under the panel, and the voice reads what waits, the tasks and the projects
 without one. The voice's first question to the manager starts a manager conversation with that question as the
 person's words, and the screen goes to it as a start by writing does; the talk goes on there and is written down with
@@ -82,7 +82,7 @@ manager does stays in sight:
 
 ## Dictation
 
-Beside the talk there is dictation: the microphone in the message field of a manager, of a worker and of New session
+Beside the talk there is dictation: the microphone in the message field of a manager, of a worker and of the field that starts a session
 turns what the person says into text **in the field**. The text lands where the cursor stands, the person corrects it, and
 the message goes when they press Send (or Enter); the dictation itself never sends.
 
