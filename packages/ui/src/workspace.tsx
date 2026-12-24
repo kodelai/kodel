@@ -1044,8 +1044,8 @@ function PhoneBar(props: {
   menu: boolean;
   onMenu: () => void;
   waiting: number;
-  /** The panels put aside: how many, and how to bring them back. */
-  panels?: { count: number; show: () => void } | undefined;
+  /** The open panels: how many, whether they are on the screen, and the switch between them and the centre. */
+  panels?: { count: number; shown: boolean; flip: () => void } | undefined;
 }) {
   const { data } = props;
   return (
@@ -1073,11 +1073,12 @@ function PhoneBar(props: {
       {props.panels !== undefined && !props.menu ? (
         <button
           type="button"
-          class="ws-phonepanels"
-          id="ws-panels-show"
-          aria-label={`Show the panels (${props.panels.count})`}
-          title="Show the panels"
-          onClick={props.panels.show}
+          class={`ws-phonepanels${props.panels.shown ? " on" : ""}`}
+          id="ws-panels-flip"
+          aria-pressed={props.panels.shown}
+          aria-label={`Panels (${props.panels.count})`}
+          title={props.panels.shown ? "Hide the panels" : "Show the panels"}
+          onClick={props.panels.flip}
         >
           <span aria-hidden="true">▤</span>
           <span class="ws-phonepanels-n">{props.panels.count}</span>
@@ -1443,10 +1444,11 @@ export function Workspace(props: {
     document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
   }, [waiting]);
 
-  const right = data !== undefined && layout.cols.length > 0 && !aside;
+  // A phone's panels put aside stay drawn, out of the screen, so that they slide away and back.
+  const right = data !== undefined && layout.cols.length > 0;
   return (
     <div
-      class={`ws${right ? "" : " no-right"}${phone ? " phone" : ""}${menu ? " menu" : ""}`}
+      class={`ws${right && !aside ? "" : " no-right"}${phone ? " phone" : ""}${aside ? " aside" : ""}${menu ? " menu" : ""}`}
       data-route={route.kind}
       data-pending={data === undefined ? "" : undefined}
       style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${usedWidth(layout)}px` }}
@@ -1459,8 +1461,12 @@ export function Workspace(props: {
           onMenu={() => setMenu(!menu)}
           waiting={waiting}
           panels={
-            aside
-              ? { count: panelCount(layout), show: () => setLayout((l) => hidePanels(l, false)) }
+            right
+              ? {
+                  count: panelCount(layout),
+                  shown: !aside,
+                  flip: () => setLayout((l) => hidePanels(l, !aside)),
+                }
               : undefined
           }
         />
@@ -1495,7 +1501,6 @@ export function Workspace(props: {
           layout={layout}
           room={room}
           phone={phone}
-          onHide={() => setLayout((l) => hidePanels(l, true))}
           onLayout={setLayout}
           words={(ref) => refWords(data, ref)}
           body={(at, head, deep) => (

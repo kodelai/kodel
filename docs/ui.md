@@ -54,8 +54,9 @@ Below 760 px the workspace shows one screen at a time, after the Claude app; the
 - **☰ opens the left column as a menu over the whole screen:** the node first, then the projects, the places, the
   sessions. The bar on top names what the board shows and adds a task.
 - **A panel covers the screen,** one at a time; the others are in its switcher, named by their kind. ‹ goes back, ×
-  closes it. ‹ Chat puts the panels aside, still open (kept through a reload); the top bar's ▤ with their count brings
-  them back as they were, and so does anything opened from the centre. Nothing is dragged or resized. Opening a run's
+  closes it. The top bar's ▤ with the count of the open panels switches the screen between them and the centre:
+  pressed (filled) while they are shown; a press slides them away to the right, still open (kept through a reload),
+  and the next one slides them back as they were, as does anything opened from the centre. Nothing is dragged or resized. Opening a run's
   feed from a panel closes the panels: the feed takes the screen.
 
 ## Forms

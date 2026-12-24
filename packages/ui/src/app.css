@@ -2540,11 +2540,6 @@ body.ws-moving * {
   white-space: nowrap;
   cursor: pointer;
 }
-.ws-pswitch button.ws-pchat {
-  border-color: transparent;
-  color: var(--ws-ink);
-  padding-left: 4px;
-}
 .ws-pswitch button.on {
   color: var(--ws-ink);
   background: var(--ws-hover);
@@ -11035,6 +11030,37 @@ body:has(.ws.phone) {
 }
 .ws-phonepanels + .ws-phonenew {
   margin-left: 8px;
+}
+.ws-phonepanels.on {
+  border-color: var(--ws-ink);
+  background: var(--ws-ink);
+  color: var(--ws-bg);
+}
+/* A phone's panels slide in from the right, and away to it when put aside: they stay open there. */
+.ws.phone .ws-right {
+  transition:
+    transform 200ms ease,
+    visibility 0s linear 0s;
+  animation: ws-panels-in 200ms ease;
+}
+.ws.phone.aside .ws-right {
+  transform: translateX(100%);
+  visibility: hidden;
+  transition:
+    transform 200ms ease,
+    visibility 0s linear 200ms;
+}
+@keyframes ws-panels-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws.phone .ws-right,
+  .ws.phone.aside .ws-right {
+    transition: none;
+    animation: none;
+  }
 }
 .ws.phone .ws-pcol {
   flex: 1;
