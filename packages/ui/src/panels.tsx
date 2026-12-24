@@ -265,6 +265,10 @@ export function Panels(props: {
               <div class="ws-pswitch" role="tablist" aria-label="Panels of this column">
                 {c.panels.map((p) => {
                   const w = props.words(hereOf(p));
+                  // A panel is named by its kind; two of one kind (two runs) by their titles as well.
+                  const twin = c.panels.some(
+                    (o) => o !== p && props.words(hereOf(o)).kind === w.kind,
+                  );
                   return (
                     <button
                       type="button"
@@ -275,7 +279,7 @@ export function Panels(props: {
                       title={w.tip}
                       onClick={() => set(showPanel(layout, p.id))}
                     >
-                      {w.title}
+                      {twin ? `${w.kind} · ${w.title}` : w.kind}
                     </button>
                   );
                 })}
