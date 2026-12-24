@@ -3,7 +3,7 @@
  * a headless Chromium, from the network), then driven by an agent's calls against a local site, in the `none` and the
  * `disk` sandbox. Slow and online: runs only with KODEL_TEST_BROWSER=1 (and a Node 25+), skipped otherwise.
  */
-import { afterAll, beforeAll, beforeEach, expect } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -35,7 +35,7 @@ import { describe25, NODE25, test25 } from "./helpers/node25";
 const ON = process.env.KODEL_TEST_BROWSER === "1" && NODE25 !== undefined;
 if (!ON)
   console.log("skipped: the browser plugin's tests download a browser (KODEL_TEST_BROWSER=1)");
-const maybe = ON ? test25 : test25.skip;
+const maybe = ON ? test25 : test.skip;
 
 const top = realpathSync(mkdtempSync(join(tmpdir(), "browser-plugin-")));
 const base = join(top, "state");
