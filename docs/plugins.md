@@ -913,6 +913,22 @@ cannot be read until the plugin's connector is added again, and says so (never "
   check ran fails unless `no_ci: pass`. Neither runs yet in a workspace of several repositories, and a node with no
   code host stops the run for the person.
 
+### Skills of a plugin
+
+A plugin may bring skills (`docs/skills.md`): instructions agents follow, folders of the plugin with a `SKILL.md`.
+
+```json
+"skills": [
+  { "name": "fix-findings", "path": "skills/fix-findings", "roles": ["worker"], "explicit": true }
+]
+```
+
+The frontmatter's `name` is the skill's; an agent sees `<plugin>-<name>`, a pipeline names `<plugin>.<name>`. `roles`
+says who is offered it; `explicit` keeps it out of every implicit grant. A skill's text names a tool of its plugin as
+`{{tool:<name>}}`. A step kind of the plugin hands its own skills at every attempt with `steps[].skills`
+(`["self.fix-findings"]`). A plugin of skills alone has no `entry` and runs no process. Skills are text, never run: the
+trust of the plugin's code covers them, and its trust summary names them.
+
 ## The author's tools
 
 The plugin api (`"api": 1` in the manifest: `permissions`, options with `secret: true`, `ctx` in every handler) comes
