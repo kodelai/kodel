@@ -3175,6 +3175,10 @@ body:has(.ws) {
   gap: 6px;
   margin-top: 8px;
 }
+/* What a tool of the agent's showed the person: on the agent's side. */
+.ws-msg-shared .ws-sent {
+  justify-content: flex-start;
+}
 .ws-sent-img {
   display: block;
   width: 96px;
@@ -14387,6 +14391,10 @@ span.ct-shot {
   outline: 2px solid var(--wait);
   outline-offset: -1px;
   cursor: default;
+}
+/* What the person may use now: a finger on the picture scrolls the page in it, not the window. */
+.ls[data-use="yes"] .ls-frame {
+  touch-action: none;
 }
 .ls-frame img {
   display: block;

@@ -226,6 +226,29 @@ export function LiveScreen(props: LiveScreenProps) {
     if (p === undefined) return;
     input({ kind: "wheel", ...p, dy: Math.round(e.deltaY) });
   };
+  // A finger scrolls the page (a touch screen sends no wheel): its move goes as the wheel would, a tap stays a click.
+  const swipe = useRef<{ y: number; x: number } | undefined>(undefined);
+  const onTouchStart = (e: TouchEvent) => {
+    const t = e.touches[0];
+    swipe.current =
+      e.touches.length === 1 && t !== undefined ? { x: t.clientX, y: t.clientY } : undefined;
+  };
+  const onTouchMove = (e: TouchEvent) => {
+    const t = e.touches[0];
+    const from = swipe.current;
+    if (!usable || frame === undefined || t === undefined || from === undefined) return;
+    const dy = from.y - t.clientY;
+    if (Math.abs(dy) < 8) return;
+    e.preventDefault();
+    const p = screenPoint(
+      { clientX: from.x, clientY: from.y },
+      e.currentTarget as HTMLElement,
+      frame,
+    );
+    swipe.current = { x: t.clientX, y: t.clientY };
+    if (p === undefined) return;
+    input({ kind: "wheel", ...p, dy: Math.round(dy * 2) });
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (!usable) return;
     const key = keyOf(e);
@@ -262,7 +285,12 @@ export function LiveScreen(props: LiveScreenProps) {
   };
 
   return (
-    <div class={`ls ls-pane${big ? " ls-big" : ""}`} data-holder={view.holder} data-conn={conn}>
+    <div
+      class={`ls ls-pane${big ? " ls-big" : ""}`}
+      data-holder={view.holder}
+      data-conn={conn}
+      data-use={usable ? "yes" : "no"}
+    >
       <div class="ls-strip">
         <div class="ls-tabs" role="tablist" aria-label={`${title}: pages`}>
           {view.pages.map((p) => (
@@ -474,6 +502,8 @@ export function LiveScreen(props: LiveScreenProps) {
           onClick(e);
         }}
         onWheel={onWheel}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
       >
         {conn === "closed" && "workspace" in where ? (
           <div class="ls-empty">

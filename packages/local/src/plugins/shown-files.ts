@@ -17,10 +17,6 @@ export const shownFiles = {
   connect(fn: ((file: ShownFile) => void) | undefined): void {
     sink = fn;
   },
-  /** Whether a file can be shown here. */
-  get open(): boolean {
-    return sink !== undefined;
-  },
   send(file: ShownFile): void {
     if (sink === undefined) throw new Error("this session has no chat to show a file in");
     sink(file);

@@ -1431,7 +1431,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         session === undefined
           ? session
           : local === undefined
-            ? runId === undefined && shownFiles.open
+            ? runId === undefined
               ? {
                   ...session,
                   attach: async (
