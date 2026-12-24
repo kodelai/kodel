@@ -33,6 +33,7 @@ import {
   sidecarInstallProblem,
   sidecarPlatform,
   sweepSidecarAreas,
+  sweepSidecarInstallWork,
 } from "../src";
 import { noneSandbox } from "../src/sandbox";
 import { NODE25 } from "./helpers/node25";
@@ -178,6 +179,64 @@ describe.skipIf(NODE25 === undefined && process.env.KODEL_NODE === undefined)(
       );
       writeFileSync(join(dir, "sidecar.mjs"), "export default { setup() {} };");
       expect((await inspectPlugin(dir, "only")).manifest.entry).toBeUndefined();
+    });
+
+    test("wsbr_the_installer_reaches_only_the_hosts_its_manifest_names", async () => {
+      // It is told the proxy, and the proxy refuses a host the manifest does not name.
+      const p = plugin(
+        "net",
+        `${WRITES}
+import { request } from "node:http";
+console.log("proxy " + (process.env.HTTPS_PROXY ? "set" : "unset"));
+const u = new URL(process.env.HTTP_PROXY);
+await new Promise((done) => {
+  const r = request({ host: u.hostname, port: u.port, method: "CONNECT", path: "not-named.example:443" });
+  r.on("connect", (res) => { console.log("connect " + res.statusCode); done(); });
+  r.on("response", (res) => { console.log("connect " + res.statusCode); done(); });
+  r.on("error", (e) => { console.log("connect error " + e.message); done(); });
+  r.end();
+});
+`,
+      );
+      const decl = declOf([{ path: "bin/tool", sha256: sha("the tool") }]);
+      const named = {
+        ...decl,
+        install: {
+          ...(decl.install as NonNullable<typeof decl.install>),
+          network: ["example.org"],
+        },
+      } as PluginSidecarDecl;
+      const lines: string[] = [];
+      await installSidecar({
+        base: p.base,
+        plugin: "acme",
+        code: "c1",
+        root: p.dir,
+        decl: named,
+        sandbox: noneSandbox,
+        onLine: (l) => lines.push(l),
+      });
+      expect(lines).toContain("proxy set");
+      expect(lines.some((l) => /^connect (403|407|502)/.test(l))).toBe(true);
+      expect(lines.some((l) => l.startsWith("refused: not-named.example:443"))).toBe(true);
+    });
+
+    test("wsbr_what_a_cut_off_install_left_is_swept", () => {
+      const root = join(top, "tmp-sweep");
+      mkdirSync(root, { recursive: true });
+      const dead = join(root, "kodel-sidecar-install-acme-dead");
+      const live = join(root, "kodel-sidecar-install-acme-live");
+      const fresh = join(root, "kodel-sidecar-install-acme-fresh");
+      const other = join(root, "something-else");
+      for (const d of [dead, live, fresh, other]) mkdirSync(d, { recursive: true });
+      // A process that is gone: one that exited a moment ago.
+      const gone = spawnSync(process.execPath, ["-e", "0"]).pid;
+      writeFileSync(join(dead, ".kodel-owner"), JSON.stringify({ pid: gone }));
+      writeFileSync(join(live, ".kodel-owner"), JSON.stringify({ pid: process.pid }));
+      expect(sweepSidecarInstallWork(root)).toEqual([dead]);
+      expect(existsSync(dead)).toBe(false);
+      // A running install's folder, one not marked yet and one not of an install stay.
+      for (const d of [live, fresh, other]) expect(existsSync(d)).toBe(true);
     });
   },
 );

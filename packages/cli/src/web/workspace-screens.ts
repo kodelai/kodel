@@ -17,7 +17,7 @@ export interface WorkspaceScreen {
    * What the person does first: install the plugin on the node, turn it on in this project, or download what its
    * sidecar needs. The browser that comes with Kodel is listed before either, so a workspace shows where to begin.
    */
-  need?: "install" | "turn_on" | "download";
+  need?: "install" | "turn_on" | "download" | "settings";
 }
 
 /** The browser that comes with Kodel: offered in every workspace, installed or not. */
@@ -120,28 +120,39 @@ export function workspaceScreens(o: {
         });
       }
       if (!out.some((x) => x.plugin === BROWSER.plugin)) {
-        const { connectorPlace, InstalledPlugins } = await import("@kodel-ai/local");
+        const { connectorPlace, InstalledPlugins, recordCode, TURNED_OFF } = await import(
+          "@kodel-ai/local"
+        );
         const place = await connectorPlace(o.root, o.environment).catch(() => undefined);
-        if (place !== undefined) {
-          const record = await new InstalledPlugins(place.base)
-            .read(BROWSER.plugin)
-            .catch(() => undefined);
-          if (record === undefined) {
-            out.push({
-              plugin: BROWSER.plugin,
-              title: BROWSER.title,
-              running: false,
-              missing: "it is not installed on this node",
-              need: "install",
-            });
-          } else if (record.source.from === BROWSER.from) {
-            out.push({
-              plugin: BROWSER.plugin,
-              title: BROWSER.title,
-              running: false,
-              missing: "it is not turned on in this project",
-              need: "turn_on",
-            });
+        // A record it cannot read (damaged, a newer kodel's) is not "not installed": nothing is offered then.
+        const record =
+          place === undefined
+            ? null
+            : await new InstalledPlugins(place.base).read(BROWSER.plugin).catch(() => null);
+        const base = { plugin: BROWSER.plugin, title: BROWSER.title, running: false };
+        if (place !== undefined && record === undefined) {
+          out.push({ ...base, missing: "it is not installed on this node", need: "install" });
+        } else if (place !== undefined && record && record.source.from === BROWSER.from) {
+          // Off: never turned on here, or turned off by the person; turned off for a reason, it is held back.
+          const tools = record.projects[place.project]?.parts.tools;
+          if (
+            tools === undefined ||
+            (!tools.on && (tools.reason === undefined || tools.reason === TURNED_OFF))
+          ) {
+            out.push({ ...base, missing: "it is not turned on in this project", need: "turn_on" });
+          } else {
+            // On here and still held back (its settings, a permission taken away): its window says what to do.
+            const code = await recordCode(place.base, record, {
+              project: place.project,
+              part: "tools",
+            }).catch(() => undefined);
+            const reason =
+              code === undefined
+                ? "its record cannot be read"
+                : code.ok
+                  ? "its permission to show a screen is off"
+                  : code.reason;
+            out.push({ ...base, missing: reason, need: "settings" });
           }
         }
       }

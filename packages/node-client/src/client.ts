@@ -1936,7 +1936,7 @@ export function createNodeClient(options: NodeClientOptions) {
           title: string;
           running: boolean;
           missing?: string;
-          need?: "install" | "turn_on" | "download";
+          need?: "install" | "turn_on" | "download" | "settings";
         }[];
       }>("GET", `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens`).then(
         (r) => r.screens,

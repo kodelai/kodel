@@ -970,7 +970,11 @@ export default {
   Download in the plugin's window (`/v1/node/plugins/installed/{plugin}/sidecar`: the same plan shown first and sent
   back, checked against what would run now; the node runs it in the background, one at a time, with its last lines
   and Cancel, which keeps nothing; its start and end go to the node's journal): the script
-  runs in the node's sandbox in a fresh folder with a copy of the plugin, and what it left is kept only when every file
+  runs in the node's sandbox in a fresh folder with a copy of the plugin, its way out an egress proxy of its own that
+  reaches only the hosts `sidecar.install.network` names and never an internal address (`HTTPS_PROXY`, npm's and
+  Node's own proxy settings point at it; each refusal is a line of its output; as for a sidecar, a program that ignores
+  the proxy is held by the sandbox alone), and a folder a cut-off install left (a node killed mid-download) is removed
+  as the node exits or by the next install; what it left is kept only when every file
   of this platform has its sha256, in `<state base>/plugins/install/<plugin>/<code>-<platform>`, one per version of the
   plugin's code. The sidecar's sandbox opens that folder read only (`place.installDir`); no agent's opens it. Until it
   is installed, a plugin whose tools all run in its sidecar is `unavailable` (with the command in its detail), so a run
@@ -1040,7 +1044,7 @@ while the run goes. A view opened from the centre never takes the browser's pane
   person marked as watched (the plugin's option `watch_hosts`) with `SCREEN_NEEDS_WATCHER` while nobody watches the
   screen. It is the one way an agent learns, indirectly, that nobody looks.
 
-Not yet: Kodel Server (unavailable there), limiting the installer's network to its hosts, the hosts and sign-ins a
+Not yet: Kodel Server (unavailable there), the hosts and sign-ins a
 pipeline's step asks for (the person's `allowed_hosts`, and every sign-in kept for the project, stand for every step),
 writing `place.outputDir` in the working copy, the screen of a session in a terminal of its own (`worker: terminal`), and keeping the trace of a step whose run is cancelled (the run keeps no attachment once it has
 ended).

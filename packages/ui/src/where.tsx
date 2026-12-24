@@ -317,7 +317,7 @@ function BrowserTiles(props: { project: string; ws: string }) {
         title: string;
         running: boolean;
         missing?: string;
-        need?: "install" | "turn_on" | "download";
+        need?: "install" | "turn_on" | "download" | "settings";
       }[]
     >();
   useEffect(() => {
@@ -367,9 +367,11 @@ function BrowserTiles(props: { project: string; ws: string }) {
                 ? "Running"
                 : s.need === "turn_on"
                   ? "Off here"
-                  : s.need
-                    ? "Not installed"
-                    : "Stopped"}
+                  : s.need === "settings"
+                    ? "Held back"
+                    : s.need
+                      ? "Not installed"
+                      : "Stopped"}
             </span>
           </span>
         </button>

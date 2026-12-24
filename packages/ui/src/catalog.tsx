@@ -176,21 +176,28 @@ function ActionButton(props: { action: CardAction; onClick(): void }) {
   );
 }
 
-/** Whether the node has the browser that comes with Kodel: its card then says Installed and opens its window. */
-function useBrowserOnNode(): [boolean, () => void] {
+/**
+ * What the node has under the browser's id: nothing, the browser that comes with Kodel, another plugin of that id, or
+ * unknown while the list cannot be read (then Install waits: it would be refused or wrong).
+ */
+type BrowserOnNode = "unknown" | "none" | "builtin" | "other";
+function useBrowserOnNode(): BrowserOnNode {
   const api = useClient();
-  const [has, setHas] = useState(false);
-  const read = () =>
-    api.installedPlugins().then(
-      (list) => setHas(list.some((p) => p.from === BUILTIN_BROWSER)),
-      () => setHas(false),
-    );
+  const [has, setHas] = useState<BrowserOnNode>("unknown");
   useEffect(() => {
+    const read = () =>
+      api.installedPlugins().then(
+        (list) => {
+          const p = list.find((x) => x.plugin === BUILTIN_BROWSER_CARD.id);
+          setHas(p === undefined ? "none" : p.from === BUILTIN_BROWSER ? "builtin" : "other");
+        },
+        () => setHas("unknown"),
+      );
     void read();
     window.addEventListener(INSTALLED_CHANGED_EVENT, read);
     return () => window.removeEventListener(INSTALLED_CHANGED_EVENT, read);
   }, []);
-  return [has, read];
+  return has;
 }
 
 /** Whether GitHub's task source is in the open project: its card then says Installed. */
@@ -219,7 +226,8 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState<CatalogGroup>("all");
   const github = useGithubInProject(props.project);
-  const [browser] = useBrowserOnNode();
+  const browserOnNode = useBrowserOnNode();
+  const browser = browserOnNode === "builtin";
   const [installing, setInstalling] = useState(false);
   // The browser installed on the node from its card, as `kodel plugin install builtin:browser`; its window goes on.
   const installBrowser = async () => {
@@ -275,10 +283,17 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
         : {}),
       ...(props.project === undefined ? {} : { project: props.project }),
     });
-    const action: CardAction =
-      isBrowser(c) && installing && given.kind === "install"
-        ? { ...given, disabled: "Installing…" }
-        : given;
+    const action: CardAction = !isBrowser(c)
+      ? given
+      : browserOnNode === "other"
+        ? { kind: "needs", text: "Another plugin is installed as browser" }
+        : given.kind !== "install"
+          ? given
+          : installing
+            ? { ...given, disabled: "Installing…" }
+            : browserOnNode === "unknown"
+              ? { ...given, disabled: "The installed plugins cannot be read now" }
+              : given;
     const author = authorOf(c);
     return (
       // biome-ignore lint/a11y/useSemanticElements: a card holds links and a button, which a button may not.

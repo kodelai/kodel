@@ -13,6 +13,7 @@
  * returns it to the agent, with a note; where the agent asked for the screen, the note answers it.
  */
 import { useEffect, useRef, useState } from "preact/hooks";
+import { BUILTIN_BROWSER } from "./catalog-model";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
 import { INSTALLED_CHANGED_EVENT, openInstalledWindow } from "./installed";
@@ -201,14 +202,34 @@ export function LiveScreen(props: LiveScreenProps) {
   };
   const needsYou = usable ? undefined : "Take control to use the browser";
   // A workspace's browser that is not installed on the node: its Install opens the plugin's window, with Download.
-  const [need, setNeed] = useState<"install" | "turn_on" | "download" | undefined>(undefined);
+  type Need = "install" | "turn_on" | "download" | "settings";
+  const [need, setNeed] = useState<{ what: Need; why: string; sites?: string } | undefined>(
+    undefined,
+  );
   useEffect(() => {
     if (!("workspace" in where) || conn !== "closed") return;
     let gone = false;
     const ask = () =>
       api.workspaceScreens(where.workspace, where.project).then(
         (list) => {
-          if (!gone) setNeed(list.find((s) => s.plugin === props.screen.plugin)?.need);
+          if (gone) return;
+          const found = list.find((s) => s.plugin === props.screen.plugin);
+          if (found?.need === undefined) return setNeed(undefined);
+          const what = found.need;
+          setNeed({ what, why: found.missing ?? "" });
+          // What turning it on gives, before the press: the sites its agents may open.
+          if (what === "turn_on")
+            api.installedPlugin(props.screen.plugin).then(
+              (v) => {
+                const hosts = v.options?.allowed_hosts;
+                const sites =
+                  typeof hosts === "string" && hosts.trim() !== ""
+                    ? hosts.trim()
+                    : "any public site";
+                if (!gone) setNeed({ what, why: found.missing ?? "", sites });
+              },
+              () => undefined,
+            );
         },
         () => undefined,
       );
@@ -221,12 +242,12 @@ export function LiveScreen(props: LiveScreenProps) {
     };
   }, [conn, starting, props.screen.plugin]);
   // What the person does first, in the plugin's window: it is installed on the node here, then turned on or downloaded.
-  const begin = async (what: "install" | "turn_on" | "download") => {
+  const begin = async (what: Need) => {
     if (what === "install") {
       setStarting(true);
       setError(undefined);
       try {
-        await api.installPlugin({ folder: "builtin:browser" });
+        await api.installPlugin({ folder: BUILTIN_BROWSER });
         window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT));
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -259,7 +280,10 @@ export function LiveScreen(props: LiveScreenProps) {
         setStarting(false);
       }
     }
-    openInstalledWindow(props.screen.plugin, what === "turn_on" ? "projects" : undefined);
+    openInstalledWindow(
+      props.screen.plugin,
+      what === "turn_on" || what === "settings" ? "projects" : undefined,
+    );
   };
   const start = async () => {
     if (!("workspace" in where)) return;
@@ -569,26 +593,36 @@ export function LiveScreen(props: LiveScreenProps) {
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
       >
-        {conn === "closed" && "workspace" in where && need !== undefined ? (
-          <div class="ls-empty" id="ls-missing" data-need={need}>
+        {conn !== "open" && "workspace" in where && need !== undefined ? (
+          <div class="ls-empty" id="ls-missing" data-need={need.what}>
             <p>
-              {need === "install"
+              {need.what === "install"
                 ? "The browser is not installed on this node."
-                : need === "turn_on"
+                : need.what === "turn_on"
                   ? "The browser is off in this project."
-                  : "The browser needs a download (about 270 MB)."}
+                  : need.what === "settings"
+                    ? `The browser cannot start here: ${need.why}.`
+                    : "The browser needs a download (about 270 MB)."}
             </p>
+            {need.what === "turn_on" ? (
+              <p class="ws-faint ls-consent">
+                Agents here get a browser that starts programs beside them and shows you its screen.
+                Sites: {need.sites ?? "…"}.
+              </p>
+            ) : null}
             <button
               type="button"
               class="ws-btn primary"
               disabled={starting}
-              onClick={() => void begin(need)}
+              onClick={() => void begin(need.what)}
             >
-              {need === "install"
+              {need.what === "install"
                 ? "Install"
-                : need === "turn_on"
-                  ? `Turn on in ${where.project}`
-                  : "Download"}
+                : need.what === "turn_on"
+                  ? "Turn on in this project"
+                  : need.what === "settings"
+                    ? "Open settings"
+                    : "Download"}
             </button>
           </div>
         ) : conn === "closed" && "workspace" in where ? (

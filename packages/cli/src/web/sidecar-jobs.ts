@@ -3,8 +3,8 @@
  * install, as `kodel plugin sidecar install <id>` makes it at a terminal, run by the node in the background. The person
  * sees the plan first and sends it back (`confirmed`), so what runs is what was shown; one install of a plugin runs at a
  * time, its last lines are kept for the window, and Cancel stops it with nothing kept. A node that stops stops it
- * (its temporary folder may stay behind); a docker pull that is cancelled stops its client, and the daemon may still
- * finish the pull of that pinned image.
+ * (its temporary folder goes as the node exits, or with the next install); a docker pull that is cancelled stops its
+ * client, and the daemon may still finish the pull of that pinned image.
  */
 import { KodelError, redactText } from "@kodel-ai/pipeline-core";
 import { z } from "zod/v3";

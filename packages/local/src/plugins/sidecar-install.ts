@@ -12,7 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, realpathSync } from "node:fs";
+import { createReadStream, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -20,6 +20,7 @@ import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import type { PluginSidecarDecl } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
 import { dockerClientEnv } from "../sandbox/docker";
+import { startEgressProxy } from "./egress-proxy";
 import { findNode } from "./process";
 
 /** This machine's platform as `sidecar.install.outputs` names it. */
@@ -146,6 +147,61 @@ export interface SidecarInstallInput {
   signal?: AbortSignal;
 }
 
+/** The temporary folders of installs: `kodel-sidecar-install-<plugin>-…` under the temporary folder. */
+const WORK_PREFIX = "kodel-sidecar-install-";
+/** In each, who made it: an install whose process is gone left it behind. */
+const OWNER = ".kodel-owner";
+/** The folders of the installs this process runs: removed as it exits, whatever stops it. */
+const working = new Set<string>();
+let exitHooked = false;
+function holdWork(dir: string): void {
+  working.add(dir);
+  if (exitHooked) return;
+  exitHooked = true;
+  process.once("exit", () => {
+    for (const d of working) rmSync(d, { recursive: true, force: true });
+  });
+}
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/**
+ * Removes what installs that were cut off left (a node killed mid-download): a folder of ours whose process is gone.
+ * Exported for the tests.
+ */
+export function sweepSidecarInstallWork(root: string = realpathSync(tmpdir())): string[] {
+  const gone: string[] = [];
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return gone;
+  }
+  for (const name of names) {
+    if (!name.startsWith(WORK_PREFIX)) continue;
+    const dir = join(root, name);
+    if (working.has(dir)) continue;
+    let pid: number | undefined;
+    try {
+      pid = Number(JSON.parse(readFileSync(join(dir, OWNER), "utf8")).pid);
+    } catch {
+      pid = undefined;
+    }
+    // A folder without its owner is one being made this moment, or not ours to judge: left as it is.
+    if (pid === undefined || !Number.isInteger(pid) || alive(pid)) continue;
+    rmSync(dir, { recursive: true, force: true });
+    gone.push(dir);
+  }
+  return gone;
+}
+
 /** Install a plugin's sidecar for this platform. Returns the install folder; throws with what went wrong. */
 export async function installSidecar(input: SidecarInstallInput): Promise<string> {
   const platform = input.platform ?? sidecarPlatform();
@@ -175,11 +231,19 @@ export async function installSidecar(input: SidecarInstallInput): Promise<string
   const env = input.env ?? process.env;
   const node = findNode(env);
   // A folder made for this install alone (0700, ours): never one another user of the machine could have made first.
-  const work = await mkdtemp(
-    join(realpathSync(tmpdir()), `kodel-sidecar-install-${input.plugin}-`),
-  );
+  sweepSidecarInstallWork();
+  const work = await mkdtemp(join(realpathSync(tmpdir()), `${WORK_PREFIX}${input.plugin}-`));
+  holdWork(work);
+  await writeFile(join(work, OWNER), JSON.stringify({ pid: process.pid }), { mode: 0o600 });
   const area = join(work, "install");
   const pluginCopy = join(work, "install", ".kodel-plugin");
+  // Its way out: an egress proxy that lets it reach only the hosts the manifest names (`sidecar.install.network`),
+  // never an internal address, as a sidecar's; npm, Playwright and Node's own fetch go through it.
+  const proxy = await startEgressProxy({
+    rules: install.network,
+    loopback: false,
+    onRefused: (r) => input.onLine?.(`refused: ${r.host}:${r.port} (${r.reason})`),
+  });
   try {
     await mkdir(area, { recursive: true, mode: 0o700 });
     await cp(input.root, pluginCopy, { recursive: true, verbatimSymlinks: true });
@@ -189,6 +253,13 @@ export async function installSidecar(input: SidecarInstallInput): Promise<string
       ...(env.LANG === undefined ? {} : { LANG: env.LANG }),
       KODEL_INSTALL_DIR: area,
       KODEL_PLUGIN_DIR: pluginCopy,
+      HTTPS_PROXY: proxy.url,
+      HTTP_PROXY: proxy.url,
+      https_proxy: proxy.url,
+      http_proxy: proxy.url,
+      npm_config_proxy: proxy.url,
+      npm_config_https_proxy: proxy.url,
+      NODE_USE_ENV_PROXY: "1",
     };
     const started = input.sandbox.wrap({
       argv: [node.path, join(pluginCopy, args[0]), ...args.slice(1)],
@@ -268,7 +339,9 @@ export async function installSidecar(input: SidecarInstallInput): Promise<string
     await writeFile(join(dir, MARKER), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
     return dir;
   } finally {
+    await proxy.close().catch(() => undefined);
     await rm(work, { recursive: true, force: true }).catch(() => undefined);
+    working.delete(work);
   }
 }
 
