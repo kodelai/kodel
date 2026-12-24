@@ -13766,12 +13766,16 @@ span.ct-shot {
 .tf-card.prc .tf-meta {
   align-items: baseline;
 }
+/* The pull request and its CI matter most in a narrow column: they keep their width, the time goes first. */
 .tf-pstat {
-  min-width: 0;
+  flex: none;
   white-space: nowrap;
+  color: var(--ws-muted);
+}
+.tf-card.prc .tf-meta > :last-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--ws-muted);
 }
 .tf-pstat .rt-code {
   color: var(--ws-ink);
