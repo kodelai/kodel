@@ -1485,9 +1485,11 @@ async function sessionSkills(
   const skills = projectSkills({ root: deps.root, env: deps.environment });
   if (skills === undefined) return undefined;
   try {
-    const dir = join(privateHomeFor(deps.stateBase, input.workdir), "kodel-skills", input.name);
-    await skills.writeSessionCatalog(dir, "worker", (plugin, tool) =>
-      agentToolName(engine, plugin, tool),
+    const { dir } = await skills.writeSessionCatalog(
+      privateHomeFor(deps.stateBase, input.workdir),
+      input.name,
+      "worker",
+      (plugin, tool) => agentToolName(engine, plugin, tool),
     );
     return { dir, personal: (await skills.settings()).personal };
   } catch {

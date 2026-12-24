@@ -1,7 +1,16 @@
 /** Skills on a run (`docs/skills.md`): pinned at the start, handed out by the answer of a step, read from the store. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,6 +23,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   acceptSkillProposal,
+  currentSkillVersion,
   discardSkillProposal,
   LocalPipelineHost,
   LocalSkills,
@@ -21,6 +31,7 @@ import {
   projectHome,
   proposeSkill,
   readSkillDir,
+  updateProjectSettings,
 } from "../src";
 
 let dir: string;
@@ -235,6 +246,15 @@ describe("skl1a skills on a run", () => {
     );
     git("add", "-A");
     git("commit", "-q", "-m", "init");
+    // Kept in the repository by the person's choice; the committed version waits for the person first.
+    const home = await projectHome(dir, env());
+    await updateProjectSettings(home, (s) => ({ ...s, skills: { ...s.skills, store: "project" } }));
+    const pending = await host()
+      .start({ pipeline: "dev", task: "t0", restart: false })
+      .catch((e: unknown) => e);
+    expect((pending as KodelError).code).toBe("SKILL_UNAVAILABLE");
+    expect((await skills().catalog()).problems[0]?.pending).toBeDefined();
+    await skills().acceptCommitted("migrations");
     // An agent's edit of the working tree is not what a run is given.
     await writeFile(
       join(dir, ".kodel", "skills", "migrations", "SKILL.md"),
@@ -244,6 +264,15 @@ describe("skl1a skills on a run", () => {
     const step = agentStep(await started.run.nextStep({ serve: {} }));
     expect(String(step.skills?.[0]?.text)).toContain("Committed.");
     expect((await skills().place())?.store).toBe("project");
+    // A new commit of the skill (an agent's, say) is not given until a person accepts it.
+    await writeFile(
+      join(dir, ".kodel", "skills", "migrations", "SKILL.md"),
+      md("migrations", "Agent's."),
+    );
+    git("commit", "-q", "-am", "change");
+    expect((await skills().catalog("worker")).skills.map((s) => s.ref)).not.toContain(
+      "project.migrations",
+    );
   });
 
   test("skl1a_a_folder_that_breaks_a_rule_is_left_out_and_named", async () => {
@@ -341,5 +370,51 @@ describe("skl5 the history of skills", () => {
     expect(stats).toMatchObject({ ref: "project.migrations", runs: 2, attempts: 2, invoked: 2 });
     expect(stats?.firstTry).toEqual({ passed: 2, steps: 2 });
     expect(stats?.versions.length).toBe(2);
+  });
+});
+
+describe("skl3 a proposal never replaces a skill unseen", () => {
+  const ask = {
+    scope: "node" as const,
+    name: "triage",
+    description: "How the backlog is sorted.",
+    body: "Sort by risk.",
+    why: "Asked by the person.",
+    by: { role: "manager" as const },
+  };
+
+  test("skl3_a_new_proposal_of_a_name_that_exists_is_refused_and_a_stale_change_too", async () => {
+    await acceptSkillProposal(state, (await proposeSkill(state, ask)).id);
+    // A second "new" skill of the same name would replace the first unseen.
+    const again = await proposeSkill(state, { ...ask, body: "Sort by age." });
+    const refused = (await acceptSkillProposal(state, again.id).catch(
+      (e: unknown) => e,
+    )) as KodelError;
+    expect(refused.message).toContain("exists already");
+    // A change names the version there is now; once the skill moved on, it is refused.
+    const now = await currentSkillVersion(state, "node", "triage");
+    expect(now).toBeDefined();
+    const change = await proposeSkill(state, {
+      ...ask,
+      body: "Sort by risk, then age.",
+      changes: now as string,
+    });
+    const other = await proposeSkill(state, { ...ask, body: "Other.", changes: now as string });
+    await acceptSkillProposal(state, change.id);
+    const stale = (await acceptSkillProposal(state, other.id).catch(
+      (e: unknown) => e,
+    )) as KodelError;
+    expect(stale.message).toContain("changed since");
+  });
+
+  test("skl3_a_link_planted_on_the_way_refuses_the_write", async () => {
+    const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "kodel-skills-elsewhere-")));
+    await mkdir(join(state, "skills"), { recursive: true });
+    await symlink(elsewhere, join(state, "skills", "node"));
+    const p = await proposeSkill(state, ask);
+    const refused = (await acceptSkillProposal(state, p.id).catch((e: unknown) => e)) as KodelError;
+    expect(refused.message).toContain("not a folder of its own");
+    expect(await readdir(elsewhere)).toEqual([]);
+    await rm(elsewhere, { recursive: true, force: true });
   });
 });

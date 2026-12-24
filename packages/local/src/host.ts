@@ -800,6 +800,8 @@ export const processOwnerId = (): string => `${hostname()}:${process.pid}`;
 export function servedPart(
   step: AgentStep,
   change?: PipelineChange,
+  /** For the record of what was shown: the skills by version, without their texts (the store has them). */
+  record = false,
 ): AgentStep & { pipeline_change?: PipelineChange } {
   const out: AgentStep & { pipeline_change?: PipelineChange } = {
     slug: step.slug,
@@ -816,7 +818,12 @@ export function servedPart(
   if (step.outcomes !== undefined) out.outcomes = step.outcomes;
   if (step.workdir !== undefined) out.workdir = step.workdir;
   // What skills the step was given, by version: the texts are in the store under these hashes.
-  if (step.skills !== undefined) out.skills = step.skills.map(({ text: _text, ...rest }) => rest);
+  if (step.skills !== undefined) {
+    out.skills = record ? step.skills.map(({ text: _text, ...rest }) => rest) : step.skills;
+    if (!record && step.skills_instruction !== undefined) {
+      out.skills_instruction = step.skills_instruction;
+    }
+  }
   return out;
 }
 
@@ -5674,7 +5681,7 @@ export class LocalRun {
         if (only !== undefined && handed.slug !== only) continue;
         // The directory is the run's (its `meta.json` has it), not the step's: an absolute path of
         // this machine is kept out of the record of what the agent was shown.
-        const { workdir: _where, ...own } = servedPart(handed, step.node.pipeline_change);
+        const { workdir: _where, ...own } = servedPart(handed, step.node.pipeline_change, true);
         await this.recordServed(own, options.serve.caller, state);
       }
     }

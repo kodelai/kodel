@@ -2063,7 +2063,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const { skillsAnswer } = await import("./web/skills");
       const skills = projectSkills({ root, env: env.environment ?? process.env });
       if (skills !== undefined) {
-        api = { ...api, skills: { list: (role) => skillsAnswer(skills, role) } };
+        api = {
+          ...api,
+          skills: {
+            list: (role) => skillsAnswer(skills, role),
+            accept: (name, version) => skills.acceptCommitted(name, version),
+          },
+        };
       }
     }
     // Where a run or a session works (RWSP): the same folders the manager's workspace tools read.
@@ -2568,14 +2574,35 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
-      proposeSkill: async (ask) =>
-        (await import("@kodel-ai/local")).proposeSkill(base, {
+      proposeSkill: async (ask) => {
+        const local = await import("@kodel-ai/local");
+        // The version it changes is the one there now, as kodel reads it: the agent does not need to know it.
+        const root =
+          ask.scope === "project"
+            ? (await readRegistry(base).catch(() => undefined))?.projects.find(
+                (p) => p.id === ask.project,
+              )?.path
+            : undefined;
+        const changes = await local.currentSkillVersion(
+          base,
+          ask.scope,
+          ask.name,
+          root === undefined
+            ? undefined
+            : projectSkills({
+                root,
+                env: { ...(env.environment ?? process.env), KODEL_STATE_DIR: base },
+              }),
+        );
+        return local.proposeSkill(base, {
           ...ask,
+          ...(changes === undefined ? {} : { changes }),
           by: {
             role: "manager",
             ...(input.session === undefined ? {} : { session: input.session }),
           },
-        }),
+        });
+      },
       // Read and proposed here; only the node's own process writes a setting (TASK-9W9E).
       settings: (await import("./settings-node")).nodeSettingsService({ base }),
     };
@@ -5619,7 +5646,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `${skillProposalText(p)}\n\nAccept it? Agents will follow these instructions.`,
       );
-      const skills = p.scope === "project" ? await projectSkillsOf() : undefined;
+      // The proposal's own project, as the node registered it: never the checkout the command runs in.
+      let skills: ReturnType<typeof projectSkills>;
+      if (p.scope === "project") {
+        const root = (await readRegistry(base).catch(() => undefined))?.projects.find(
+          (x) => x.id === p.project,
+        )?.path;
+        if (root === undefined) {
+          throw new UserError(
+            `the project ${plain(p.project ?? "")} is not registered on this node`,
+          );
+        }
+        skills = projectSkills({ root, env: env.environment ?? process.env });
+      }
       const done = await acceptSkillProposal(base, id, skills).catch((error: unknown) => {
         if (error instanceof KodelError) throw new UserError(plain(error.message));
         throw error;
@@ -5629,6 +5668,33 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ? `accepted: ${plain(done.ref)}\n`
           : `accepted: ${plain(done.ref)}, written to ${plain(done.commit)}; agents are given it once it is committed\n`,
       );
+    });
+
+  skill
+    .command("accept <ref>")
+    .description(
+      "Accept the committed version of a project's skill kept in the repository: agents are given it",
+    )
+    .action(async (ref: string) => {
+      requireHuman();
+      const skills = await projectSkillsOf();
+      const name = ref.startsWith("project.") ? ref.slice("project.".length) : ref;
+      const pending = (await skills.catalog()).problems.find(
+        (p) => p.ref === `project.${name}` && p.pending !== undefined,
+      );
+      if (pending === undefined) {
+        throw new UserError(
+          `project.${plain(name)} has no committed version that waits; kodel skill ls lists them`,
+        );
+      }
+      await mustConfirm(
+        `Accept the committed version ${pending.pending?.slice(0, 12) ?? ""} of project.${plain(name)}? Agents will follow it (kodel skill show is not yet given it; read it in the repository's .kodel/skills/${plain(name)}).`,
+      );
+      const done = await skills.acceptCommitted(name, pending.pending).catch((error: unknown) => {
+        if (error instanceof KodelError) throw new UserError(plain(error.message));
+        throw error;
+      });
+      env.out(`accepted: ${plain(done.ref)}, version ${done.hash.slice(0, 12)}\n`);
     });
 
   skillProposals

@@ -180,6 +180,11 @@ import type { WorkerSessions } from "./workers";
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
 export const COOKIE = "kodel_device";
+/** A person accepts the committed version of a project's skill. */
+const skillAcceptBody = z
+  .object({ name: z.string().min(2).max(41), version: z.string().regex(/^[0-9a-f]{64}$/) })
+  .strict();
+
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
 /** Failed pairings an address may make in a window, and in all. */
 const PAIR_LIMIT_PER_IP = 10;
@@ -456,7 +461,11 @@ export interface WebApi {
    */
   pipelines?: WebPipelines;
   /** The project's skills for a role (`docs/skills.md`). Absent where the server reads none (the demo). */
-  skills?: { list(role?: "worker" | "manager"): Promise<SkillsAnswer> };
+  skills?: {
+    list(role?: "worker" | "manager"): Promise<SkillsAnswer>;
+    /** A person accepts the committed version of a project's skill. */
+    accept(name: string, version: string): Promise<{ ref: string; hash: string }>;
+  };
 }
 
 /** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
@@ -3121,6 +3130,21 @@ function projectRoutes(
         }
         const listed = await api.skills.list(role ?? undefined);
         return json(200, { ok: true, ...redactDeep(listed, redact) });
+      }
+      case "POST /v1/projects/{id}/skills/accept": {
+        if (!api.skills) return fail(404, "not_found", "This project gives no skills here.");
+        const body = parse(skillAcceptBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        try {
+          const done = await api.skills.accept(body.name, body.version);
+          audit(
+            `device ${device.id} accepted the committed skill ${done.ref} ${done.hash.slice(0, 12)}`,
+          );
+          return json(200, { ok: true, ...done });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(409, "refused", redact(error.message));
+          throw error;
+        }
       }
       case "GET /v1/projects/{id}/pipelines": {
         if (!api.pipelines) return noPipelines();

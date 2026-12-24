@@ -17,10 +17,12 @@ ordinary command of that agent, in its sandbox. Something kodel itself must do i
 | Kodel | the build (`packages/cli/src/skills/registry.ts`) | a release of kodel | `kodel.<name>` | `/kodel-<name>` |
 | A plugin | the plugin's folder (`skills` in its manifest, `docs/plugins.md`) | the plugin's author; the person's trust | `<plugin>.<name>` | `/<plugin>-<name>` |
 
-A project's skills kept in the repository are read from the committed `HEAD`, never from the working tree: an agent
-of a run can write those files, and what the next step or the manager is given must not change with that. Not
-chosen, the place is found as the pipelines' is: the repository when its `HEAD` has `.kodel/skills` and the state base
-has none, else the state base.
+The place of the project's skills is the person's choice (`skills.store`), the state base when not chosen; it is
+never found from the repository, so a commit cannot move it. Kept in the repository, they are read from the committed
+`HEAD`, never from the working tree, and a committed version is given only once a person accepted it: an agent of a
+run can write and commit those files. A version that waits is listed with "Needs your review" (the Skills section of
+the project's settings, `kodel skill ls`); `kodel skill accept <ref>` or Accept there takes it. An accepted proposal
+written into the repository is accepted already.
 
 A skill's own name is lowercase letters, digits and single dashes, 2 to 41 long; `kodel-` starts only kodel's own.
 The frontmatter's `name` is the folder's. Its `description` is what an agent reads to decide when to open it, and what
@@ -60,7 +62,7 @@ agent). What each engine can turn off:
 
 | | the person's own (`personal: false`) | the engine's own (`engine_builtin: false`) |
 | --- | --- | --- |
-| claude | `--setting-sources project,local` (the user's settings and skills are not read) | not supported |
+| claude | `--setting-sources project,local`: the user's settings are not read, their skills nor anything else of them (an `env`, an API key helper) | not supported |
 | codex | not supported | not supported |
 | opencode | off already in kodel's sessions (`OPENCODE_DISABLE_CLAUDE_CODE`, an empty config folder) | not supported |
 
@@ -107,15 +109,19 @@ manifest).
 
 ### The history
 
-`history_stats` has a `skills` block: for each skill, the runs and attempts that had it, how many were invoked, how many
+`history_stats` has a `skills` block, counted from the `step_served` lines (so on a run that keeps prompts,
+`history.prompts`, the default): for each skill, the runs and attempts that had it, how many were invoked, how many
 failed, how many steps passed at the first attempt with it, and the same per version. A change of a skill can so be
 judged from the runs on each side of it.
 
 ## Sessions
 
-A session with no run (the Worker mode of the window, a manager) gets a folder of its skills, filled from the role's
-catalog at every start: `<private home of the area>/kodel-skills/<session>/.claude/skills/<agent name>/` for a worker,
-`<manager home>/kodel-skills/` for the node's manager (only the node's and kodel's skills of the manager role). Each
+A session with no run (the Worker mode of the window, a manager) gets a folder of its skills, made new from the role's
+catalog at every start: `<private home of the area>/kodel-skills/<session>.<random>/.claude/skills/<agent name>/` for
+a worker, `<manager home>/kodel-skills/manager.<random>/` for the node's manager (only the node's and kodel's skills of
+the manager role). The agent can write its home, so every folder on the way is checked to be no link before kodel
+writes or removes there, and the adapters keep the texts as kodel wrote them at the start: what the agent writes there
+later is not what a call of a skill sends. Each
 engine gets it its way:
 
 | | the folder | `/<name> words` |
@@ -138,8 +144,10 @@ one, for a project or for the node, with its description, roles, instructions, f
 - in a terminal: `kodel skill proposals show [id]`, `kodel skill proposals apply <id>`,
   `kodel skill proposals discard <id>` (the last two are a person's).
 
-Accepting writes the skill where its source keeps it. A project that keeps its skills in the repository gets the files
-in its checkout; agents are given the skill once it is committed.
+Kodel puts in a proposal the version of the skill there is now; accepting refuses when the skill changed since, or when
+a proposal of a new skill names one that exists. Accepting writes the skill where its source keeps it, every folder on
+the way checked to be no link. A project that keeps its skills in the repository gets the files in its checkout;
+agents are given the skill once it is committed. A session that sees only some projects proposes no skill of the node.
 
 ## Plugins
 
@@ -153,6 +161,7 @@ person's trust of the plugin's code covers their text.
 - `kodel skill ls [--role worker|manager] [--json]`: the catalog, the names that lost to another source, the folders
   left out.
 - `kodel skill show <ref> [--file <path>]`: a skill as it is now.
+- `kodel skill accept <ref>`: a person accepts the committed version of a project's skill kept in the repository.
 - `kodel skill proposals show|apply|discard`: above.
 
 ## Errors

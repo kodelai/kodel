@@ -59,7 +59,7 @@ import {
   workerWaitCommand,
 } from "./claude-worker";
 import { dataUrlOf, engineFileLine, readEngineFile } from "./engine-files";
-import { sessionSkillCall, skillCallAsText } from "./skills/session";
+import { loadSessionSkills, sessionSkillCall, skillCallAsText } from "./skills/session";
 
 export const OPENCODE_ENGINE = "opencode";
 
@@ -1209,6 +1209,8 @@ export class OpencodeSdkAdapter implements EngineAdapter {
   }
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
+    // The session's skills as kodel wrote them now (`docs/skills.md`): a later write of the agent there is not read.
+    const sessionSkills = loadSessionSkills(request.skills);
     const launch = opencodeLaunchOf(request.argv);
     if (!launch.ok) throw new Error(`the argv of opencode cannot be read: ${launch.problem}`);
     const id = request.resume ?? request.session;
@@ -1512,7 +1514,7 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       send: (message, files) => {
         if (http === undefined || !readyNow) throw new Error("opencode has no session yet");
         // opencode takes no folder of skills from kodel: `/<name>` of one of the session's is its text in the turn.
-        const call = sessionSkillCall(message, request.skills);
+        const call = sessionSkillCall(message, sessionSkills);
         const said = call === undefined ? message : skillCallAsText(call);
         void prompt(said, undefined, files).then((taken) => {
           if (taken || gone) return;

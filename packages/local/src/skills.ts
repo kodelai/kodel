@@ -43,6 +43,7 @@ import type { SkillSettings } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
 import { git } from "./git-run";
 import { type ProjectHome, projectHome, readProjectSettings } from "./project-settings";
+import { realPath } from "./real-path";
 import { resolveBase } from "./storage-paths";
 
 /** The version of a skill: the sha256 of its files (`skillContentKey`). */
@@ -105,21 +106,27 @@ async function readCommittedSkills(
   const out = new Map<string, { files: SkillFile[] } | { problems: string[] }>();
   let listing: string;
   try {
-    listing = (await git(["ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", `${dir}/`], root))
-      .stdout;
+    listing = (
+      await git(["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD", "--", `${dir}/`], root)
+    ).stdout;
   } catch {
     return out;
   }
-  const byName = new Map<string, { mode: string; sha: string; path: string }[]>();
+  const byName = new Map<string, { mode: string; sha: string; size: number; path: string }[]>();
   for (const line of listing.split("\0")) {
-    const m = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/.exec(line);
+    const m = /^(\d+) (\w+) ([0-9a-f]+) +(-|\d+)\t(.+)$/.exec(line);
     if (m === null) continue;
-    const rest = (m[4] ?? "").slice(dir.length + 1);
+    const rest = (m[5] ?? "").slice(dir.length + 1);
     const slash = rest.indexOf("/");
     if (slash < 0) continue;
     const name = rest.slice(0, slash);
     const list = byName.get(name) ?? [];
-    list.push({ mode: m[1] ?? "", sha: m[3] ?? "", path: rest.slice(slash + 1) });
+    list.push({
+      mode: m[1] ?? "",
+      sha: m[3] ?? "",
+      size: Number(m[4]) || 0,
+      path: rest.slice(slash + 1),
+    });
     byName.set(name, list);
   }
   for (const [name, list] of byName) {
@@ -127,6 +134,12 @@ async function readCommittedSkills(
     const files: SkillFile[] = [];
     if (list.length > SKILL_MAX_FILES) {
       out.set(name, { problems: [`a skill has at most ${SKILL_MAX_FILES} files`] });
+      continue;
+    }
+    // The sizes first: a huge file is never read to be refused.
+    const total = list.reduce((n, item) => n + item.size, 0);
+    if (total > SKILL_MAX_BYTES) {
+      out.set(name, { problems: [`a skill has at most ${SKILL_MAX_BYTES} bytes`] });
       continue;
     }
     let bytes = 0;
@@ -280,19 +293,55 @@ interface Listed {
 export interface SkillProblem {
   ref: string;
   problems: string[];
+  /** A version committed in the repository that waits for a person to accept it. */
+  pending?: string;
+}
+
+/** Why a committed version of a project's skill is not given. */
+export const PENDING_VERSION =
+  "this version is committed in the repository and waits for a person to accept it (kodel skill accept, or Accept in the Skills section of the project's settings)";
+
+/** `<project folder>/skills/.accepted.json`: the versions of the repository's skills a person accepted. */
+const acceptedFile = (homeDir: string) => join(homeDir, ".accepted.json");
+
+async function readAcceptedVersions(homeDir: string): Promise<Record<string, string[]>> {
+  try {
+    const raw = JSON.parse(await readFile(acceptedFile(homeDir), "utf8")) as {
+      v?: unknown;
+      versions?: unknown;
+    };
+    if (raw.v !== 1 || typeof raw.versions !== "object" || raw.versions === null) return {};
+    const out: Record<string, string[]> = {};
+    for (const [name, list] of Object.entries(raw.versions as Record<string, unknown>)) {
+      if (Array.isArray(list))
+        out[name] = list.filter((h): h is string => /^[0-9a-f]{64}$/.test(String(h)));
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** A person accepts a version of a project's skill kept in the repository. */
+export async function acceptSkillVersion(
+  homeDir: string,
+  name: string,
+  hash: string,
+): Promise<void> {
+  if (!/^[0-9a-f]{64}$/.test(hash))
+    throw new KodelError("INVALID_ARGUMENTS", "not a version of a skill");
+  const versions = await readAcceptedVersions(homeDir);
+  const list = [...(versions[name] ?? []).filter((h) => h !== hash), hash].slice(-50);
+  versions[name] = list;
+  const dir = await safeFolder(join(homeDir, ".."), ["skills"]);
+  const tmp = join(dir, `.accepted.${randomUUID()}.tmp`);
+  await writeFile(tmp, `${JSON.stringify({ v: 1, versions }, null, 1)}\n`, { mode: 0o600 });
+  await rename(tmp, acceptedFile(homeDir));
 }
 
 /** The node's folder of skills and the store under the state base. */
 export const nodeSkillsDir = (base: string): string => join(base, "skills", "node");
 export const skillStoreDir = (base: string): string => join(base, "skills", "store");
-
-async function hasFolders(dir: string): Promise<boolean> {
-  try {
-    return (await readdir(dir, { withFileTypes: true })).some((d) => d.isDirectory());
-  } catch {
-    return false;
-  }
-}
 
 /** Everything a project's agents may be given, from every source, and the store of the versions. */
 export class LocalSkills {
@@ -328,13 +377,45 @@ export class LocalSkills {
     const home = await this.home();
     if (home === undefined) return undefined;
     const homeDir = join(home.folder, "skills");
+    // Never found from the repository: a commit of an agent must not move where the project's skills come from.
     const chosen = (await this.settings()).store;
-    let store = chosen;
-    if (store === undefined) {
-      const inRepo = (await readCommittedSkills(home.root, PROJECT_SKILLS_DIR)).size > 0;
-      store = inRepo && !(await hasFolders(homeDir)) ? "project" : "home";
+    return { store: chosen ?? "home", chosen: chosen !== undefined, homeDir, root: home.root };
+  }
+
+  /** The files of a project's skill as committed in the repository (a version that waits for the person). */
+  async committedFiles(name: string): Promise<SkillFile[] | undefined> {
+    const place = await this.place();
+    if (place?.store !== "project") return undefined;
+    const read = (await readCommittedSkills(place.root, PROJECT_SKILLS_DIR)).get(name);
+    return read !== undefined && "files" in read ? read.files : undefined;
+  }
+
+  /**
+   * A person accepts the committed version of a project's skill kept in the repository (`kodel skill accept`): from
+   * now on it is given. `hash` is the version the person was shown; another one now refuses.
+   */
+  async acceptCommitted(name: string, hash?: string): Promise<{ ref: string; hash: string }> {
+    const place = await this.place();
+    if (place?.store !== "project") {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        "the project keeps its skills under the state base: nothing to accept",
+      );
     }
-    return { store, chosen: chosen !== undefined, homeDir, root: home.root };
+    const read = (await readCommittedSkills(place.root, PROJECT_SKILLS_DIR)).get(name);
+    if (read === undefined || !("files" in read)) {
+      throw new KodelError("INVALID_ARGUMENTS", `the repository has no skill "${name}" committed`);
+    }
+    const made = skillEntryOf("project", name, read.files);
+    if ("problems" in made) throw new KodelError("INVALID_ARGUMENTS", made.problems.join("; "));
+    if (hash !== undefined && hash !== made.entry.hash) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        "the skill changed since it was shown: look at it again",
+      );
+    }
+    await acceptSkillVersion(place.homeDir, name, made.entry.hash);
+    return { ref: `project.${name}`, hash: made.entry.hash };
   }
 
   /** The folder a person's save or an accepted proposal writes a project's skill to (the state base's place). */
@@ -381,10 +462,20 @@ export class LocalSkills {
     if (place?.store === "home") {
       await this.fromDir("project", place.homeDir, listed, problems);
     } else if (place?.store === "project") {
+      // A version committed in the repository is given only once a person accepted it: an agent of a run can commit.
+      const accepted = await readAcceptedVersions(place.homeDir);
       for (const [name, read] of await readCommittedSkills(place.root, PROJECT_SKILLS_DIR)) {
         const made = "files" in read ? skillEntryOf("project", name, read.files) : read;
         if ("problems" in made) {
           problems.push({ ref: `project.${name}`, problems: made.problems });
+          continue;
+        }
+        if (!(accepted[name] ?? []).includes(made.entry.hash)) {
+          problems.push({
+            ref: `project.${name}`,
+            problems: [PENDING_VERSION],
+            pending: made.entry.hash,
+          });
           continue;
         }
         const files = "files" in read ? read.files : [];
@@ -479,17 +570,35 @@ export class LocalSkills {
    * Returns the names an agent calls the skills by.
    */
   async writeSessionCatalog(
-    dir: string,
+    home: string,
+    session: string,
     role: SkillRole,
     toolName?: (plugin: string, tool: string) => string,
-  ): Promise<string[]> {
+    /** Several conversations share the home (the node's manager): the others' folders stay until a week old. */
+    shared = false,
+  ): Promise<{ dir: string; names: string[] }> {
+    // The home is the session's: its agent can write there. The folder is made new at every start, every part of
+    // its way checked to be a folder and no link, so a link an agent left cannot send a write or a removal elsewhere.
+    const parent = await safeFolder(home, ["kodel-skills"]);
+    for (const old of await readdir(parent).catch(() => [] as string[])) {
+      if (old !== session && !old.startsWith(`${session}.`)) continue;
+      if (shared) {
+        const info = await lstat(join(parent, old)).catch(() => undefined);
+        if (info !== undefined && Date.now() - info.mtimeMs < SHARED_CATALOG_KEEP_MS) continue;
+      }
+      // `rm` removes a link itself and never what it names; the folder above was checked.
+      await rm(join(parent, old), { recursive: true, force: true });
+    }
+    const dir = await safeFolder(parent, [
+      `${session}.${randomUUID().slice(0, 8)}`,
+      ".claude",
+      "skills",
+    ]);
     const catalog = await this.catalog(role);
-    const root = join(dir, ".claude", "skills");
-    await rm(root, { recursive: true, force: true });
-    await mkdir(root, { recursive: true, mode: 0o700 });
+    const { listed } = await this.list();
     const names: string[] = [];
-    for (const skill of catalog.skills) {
-      const files = await this.filesOf(skill.ref);
+    for (const skill of catalog.skills.slice(0, MAX_CATALOG_SKILLS)) {
+      const files = await listed.find((l) => skillEntryRef(l.entry) === skill.ref)?.files();
       if (files === undefined) continue;
       const rendered = files.map((f) =>
         f.path === SKILL_FILE
@@ -503,10 +612,10 @@ export class LocalSkills {
             }
           : f,
       );
-      await writeSkillDir(join(root, skill.agent_name), rendered);
+      await writeSkillDir(join(dir, skill.agent_name), rendered);
       names.push(skill.agent_name);
     }
-    return names;
+    return { dir: join(dir, "..", ".."), names };
   }
 
   /** A pinned version's files from the store. */
@@ -525,6 +634,42 @@ export function skillsUnavailableError(missing: readonly string[]): KodelError {
     "SKILL_UNAVAILABLE",
     `the pipeline names skills there are none of: ${missing.join(", ")}. Add them (a project's or the node's skill), turn them back on in the project's settings, or mark the entries optional`,
   );
+}
+
+/** How long the folder of a conversation that shares its home with others is kept. */
+const SHARED_CATALOG_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The most skills a session's folder holds. */
+export const MAX_CATALOG_SKILLS = 200;
+
+/**
+ * `<base>/<parts...>`, each part made where it is missing and checked: a folder of its own, no link, and the path is
+ * where it says (its real path is the real base's, part by part). A link in the way is refused, never followed.
+ */
+export async function safeFolder(base: string, parts: readonly string[]): Promise<string> {
+  await mkdir(base, { recursive: true, mode: 0o700 });
+  let real = await realPath(base);
+  let at = base;
+  for (const part of parts) {
+    if (part === "" || part === "." || part === ".." || part.includes("/") || part.includes("\\")) {
+      throw new KodelError("INVALID_ARGUMENTS", `"${part}" is not a name of a folder`);
+    }
+    at = join(at, part);
+    real = join(real, part);
+    try {
+      await mkdir(at, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const info = await lstat(at);
+    if (info.isSymbolicLink() || !info.isDirectory() || (await realPath(at)) !== real) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `${at} is not a folder of its own (a link?): nothing is written there`,
+      );
+    }
+  }
+  return at;
 }
 
 /** Write a skill's files into a folder, replacing what was there (a person's save, an accepted proposal). */

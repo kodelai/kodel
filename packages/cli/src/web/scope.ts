@@ -309,6 +309,7 @@ export const SCOPE = [
   { method: "GET", path: `${P}/engines`, auth: "device" },
   // The skills of the project for a role (`docs/skills.md`): the `/` menu of a session.
   { method: "GET", path: `${P}/skills`, auth: "device" },
+  { method: "POST", path: `${P}/skills/accept`, auth: "device" },
   // The project's pipelines (`docs/pipelines.md`): read, checked by the engine, saved by the person; the agent's
   // proposals accepted or dropped by the person. `check` is a literal and comes before `{name}`.
   { method: "GET", path: `${P}/pipelines`, auth: "device" },

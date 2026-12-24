@@ -816,10 +816,6 @@ export interface EngineFactsView {
   login?: string;
 }
 
-/**
- * An engine a session or a run can be driven with in a project (`GET /v1/projects/{id}/engines`): every `worker: sdk`
- * engine of the project, ready or not. A node older than these facts sends only `name`, `default` and `needs_confirm`.
- */
 /** A skill an agent of a role may call (`docs/skills.md`): the `/` menu of a session lists them. */
 export interface SkillView {
   /** How a pipeline and the window name it: `project.migrations`, `kodel.design`. */
@@ -858,9 +854,19 @@ export interface SkillProposalView {
 export interface SkillsAnswer {
   skills: SkillView[];
   shadowed: { ref: string; by: string }[];
-  problems: { ref: string; problems: string[] }[];
+  /** `pending`: a version committed in the repository that waits for the person, with its files to read. */
+  problems: {
+    ref: string;
+    problems: string[];
+    pending?: string;
+    files?: { path: string; text: string }[];
+  }[];
 }
 
+/**
+ * An engine a session or a run can be driven with in a project (`GET /v1/projects/{id}/engines`): every `worker: sdk`
+ * engine of the project, ready or not. A node older than these facts sends only `name`, `default` and `needs_confirm`.
+ */
 export interface WorkerEngine extends Partial<EngineFactsView> {
   name: string;
   /** The first one ready (claude when it is). */

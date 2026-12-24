@@ -275,6 +275,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     person_first,
     idle_stop_ms,
     mcp,
+    skills,
     ...rest
   } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
@@ -322,6 +323,15 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (session !== undefined && resume !== undefined)
     return "give at most one of sdk.session or sdk.resume";
+  if (skills !== undefined) {
+    const { dir, personal, ...more } = (
+      typeof skills === "object" && skills !== null ? skills : { dir: undefined }
+    ) as Record<string, unknown>;
+    if (typeof dir !== "string" || dir === "" || typeof personal !== "boolean") {
+      return "sdk.skills is not a folder of skills and whether the person's own stay";
+    }
+    if (Object.keys(more).length > 0) return `sdk.skills.${Object.keys(more)[0]} is not known`;
+  }
   if (mcp !== undefined) {
     const { argv, env } = (typeof mcp === "object" && mcp !== null ? mcp : {}) as {
       argv?: unknown;

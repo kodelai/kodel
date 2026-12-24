@@ -13,7 +13,12 @@
  * `permissions` an unknown value is always an error: a permission cannot be understood "roughly".
  */
 
-import { SKILL_AGENT_NAME_MAX, skillAgentName, skillNameProblem } from "../skills";
+import {
+  SKILL_AGENT_NAME_MAX,
+  SKILL_SOURCE_WORDS,
+  skillAgentName,
+  skillNameProblem,
+} from "../skills";
 import type { TaskAdapterCapabilities } from "../tasks";
 import type { PluginManifest, PluginToolDecl } from "./manifest";
 import { CODE_HOST, isInsidePath, isRecord, stringList } from "./manifest-shared";
@@ -877,6 +882,13 @@ function readCapabilities(r: Reading, value: unknown): TaskAdapterCapabilities |
 /** `skills[]`: each a folder of the plugin, its roles, whether it is given only where named. */
 function readSkills(r: Reading, value: unknown): PluginSkillDecl[] {
   const out: PluginSkillDecl[] = [];
+  // A pipeline names a skill by its source: a plugin of these ids would take a word of kodel's own.
+  if (r.id !== undefined && (SKILL_SOURCE_WORDS as readonly string[]).includes(r.id)) {
+    r.issues.push(
+      `skills: "${r.id}" names a source of skills of kodel's own; a plugin with skills takes another id`,
+    );
+    return out;
+  }
   const seen = new Set<string>();
   list(r, "skills", value, 50).forEach((e, i) => {
     const at = `skills[${i}]`;
@@ -1024,6 +1036,10 @@ function readSteps(
           );
         } else if (!skills.some((x) => x.name === name)) {
           r.issues.push(`${at}.skills[${k}]: the plugin declares no skill "${name}"`);
+        } else if (!skills.some((x) => x.name === name && x.roles.includes("worker"))) {
+          r.issues.push(
+            `${at}.skills[${k}]: the skill "${name}" is not offered to a worker (roles)`,
+          );
         } else if (!own.includes(`${r.id}.${name}`)) own.push(`${r.id}.${name}`);
       });
       if (own.length > 0) step.skills = own;

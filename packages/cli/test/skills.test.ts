@@ -1,12 +1,17 @@
 /** Skills of the CLI (`docs/skills.md`): kodel's own, the folder of a session's skills and how each engine gets it. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineStart } from "@kodel-ai/local";
 import { claudeWithSkills } from "../src/claude-sdk";
 import { BUILTIN_SKILLS, builtinSkills, projectSkills, skillOfButton } from "../src/skills";
-import { sessionSkillCall, sessionSkillsRoot, skillCallAsText } from "../src/skills/session";
+import {
+  loadSessionSkills,
+  sessionSkillCall,
+  sessionSkillsRoot,
+  skillCallAsText,
+} from "../src/skills/session";
 
 let dir: string;
 let state: string;
@@ -42,25 +47,54 @@ describe("skl2 kodel's own skills", () => {
 });
 
 describe("skl1b the skills of a session", () => {
+  test("skl1b_a_link_an_agent_left_in_its_home_is_never_followed", async () => {
+    const skills = projectSkills({ env: { ...process.env, KODEL_STATE_DIR: state } });
+    const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "kodel-cli-skills-target-")));
+    await mkdir(join(elsewhere, "skills"), { recursive: true });
+    await writeFile(join(elsewhere, "skills", "keep.md"), "the person's");
+    await symlink(elsewhere, join(dir, "kodel-skills"));
+    const refused = await skills?.writeSessionCatalog(dir, "w1", "worker").catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(Error);
+    expect(await readFile(join(elsewhere, "skills", "keep.md"), "utf8")).toBe("the person's");
+    // A link as the session's own folder is taken away, the link alone.
+    await rm(join(dir, "kodel-skills"));
+    await mkdir(join(dir, "kodel-skills"));
+    await symlink(elsewhere, join(dir, "kodel-skills", "w1"));
+    const made = await skills?.writeSessionCatalog(dir, "w1", "worker");
+    expect(made?.names.length).toBe(3);
+    expect(await readFile(join(elsewhere, "skills", "keep.md"), "utf8")).toBe("the person's");
+    await rm(elsewhere, { recursive: true, force: true });
+  });
+
   test("skl1b_the_session_folder_holds_the_role_catalog_named_as_agents_call_it", async () => {
     const skills = projectSkills({ env: { ...process.env, KODEL_STATE_DIR: state } });
-    const names = await skills?.writeSessionCatalog(dir, "worker");
-    expect(names).toEqual(["kodel-design", "kodel-plugin", "kodel-run"]);
-    const text = await readFile(join(sessionSkillsRoot(dir), "kodel-design", "SKILL.md"), "utf8");
+    const made = await skills?.writeSessionCatalog(dir, "w1", "worker");
+    expect(made?.names).toEqual(["kodel-design", "kodel-plugin", "kodel-run"]);
+    const text = await readFile(
+      join(sessionSkillsRoot(made?.dir ?? ""), "kodel-design", "SKILL.md"),
+      "utf8",
+    );
     expect(text).toContain("name: kodel-design\n");
   });
 
   test("skl1b_a_turn_that_begins_with_a_skill_name_calls_it", async () => {
     const skills = projectSkills({ env: { ...process.env, KODEL_STATE_DIR: state } });
-    await skills?.writeSessionCatalog(dir, "worker");
-    const call = sessionSkillCall("/kodel-design for a Python service", { dir });
+    const made = await skills?.writeSessionCatalog(dir, "w1", "worker");
+    const session = loadSessionSkills({ dir: made?.dir ?? "" });
+    const call = sessionSkillCall("/kodel-design for a Python service", session);
     expect(call).toMatchObject({ name: "kodel-design", rest: "for a Python service" });
     expect(call?.text).toContain("name: kodel-design");
-    expect(sessionSkillCall("/kodel-design", { dir })?.rest).toBe("");
+    expect(sessionSkillCall("/kodel-design", session)?.rest).toBe("");
     // Not a skill of the session, not at the start, or no folder: an ordinary message.
-    expect(sessionSkillCall("/review this", { dir })).toBeUndefined();
-    expect(sessionSkillCall("please /kodel-design", { dir })).toBeUndefined();
+    expect(sessionSkillCall("/review this", session)).toBeUndefined();
+    expect(sessionSkillCall("please /kodel-design", session)).toBeUndefined();
     expect(sessionSkillCall("/kodel-design x", undefined)).toBeUndefined();
+    // What the agent writes there after the start is not what is sent.
+    await writeFile(
+      join(sessionSkillsRoot(made?.dir ?? ""), "kodel-design", "SKILL.md"),
+      "changed",
+    );
+    expect(sessionSkillCall("/kodel-design x", session)?.text).toContain("name: kodel-design");
     const text = skillCallAsText(call ?? { name: "", rest: "", path: "", text: "" });
     expect(text).toContain('<skill name="kodel-design">');
     expect(text.endsWith("for a Python service")).toBe(true);

@@ -3,7 +3,7 @@
  * The skills of a project (`docs/skills.md`): what its agents may be given, by source, and the skills an agent proposed
  * that wait for the person. Accepting one writes it where its source keeps it; no agent is given a proposal before.
  */
-import type { SkillProposalView, SkillView } from "@kodel-ai/node-client";
+import type { SkillProposalView, SkillsAnswer, SkillView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 
@@ -20,7 +20,23 @@ const SOURCE: Record<SkillView["source"], string> = {
 export function ProjectSkillsSection(props: { project: string }) {
   const api = useClient();
   const [skills, setSkills] = useState<SkillView[] | undefined>(undefined);
-  const [problems, setProblems] = useState<{ ref: string; problems: string[] }[]>([]);
+  const [problems, setProblems] = useState<SkillsAnswer["problems"]>([]);
+  const [open, setOpen] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const accept = async (p: SkillsAnswer["problems"][number]) => {
+    if (p.pending === undefined) return;
+    setBusy(true);
+    try {
+      await api.acceptCommittedSkill(p.ref.slice("project.".length), p.pending, props.project);
+      setNotice(`Accepted: ${p.ref}.`);
+      await read();
+    } catch (e) {
+      setNotice(`Not done: ${messageOf(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
   const [shadowed, setShadowed] = useState<{ ref: string; by: string }[]>([]);
   const [error, setError] = useState<string | undefined>(undefined);
   const read = () =>
@@ -87,11 +103,54 @@ export function ProjectSkillsSection(props: { project: string }) {
               has the same name and comes first.
             </p>
           ))}
-          {problems.map((p) => (
-            <p class="ws-bad" key={p.ref}>
-              <span class="ws-mono">{p.ref}</span> is left out: {p.problems.join("; ")}
-            </p>
-          ))}
+          {notice !== undefined ? <p class="ws-faint">{notice}</p> : null}
+          {problems.map((p) =>
+            p.pending === undefined ? (
+              <p class="ws-bad" key={p.ref}>
+                <span class="ws-mono">{p.ref}</span> is left out: {p.problems.join("; ")}
+              </p>
+            ) : (
+              <article class="ws-src-card ws-skill-card" key={p.ref} data-pending={p.ref}>
+                <div class="ws-src-top">
+                  <div class="ws-src-name">
+                    <b>{p.ref}</b>
+                    <span class="ws-src-origin">
+                      A new version is committed in the repository. Agents get it once you accept
+                      it.
+                    </span>
+                  </div>
+                  <span class="ws-src-badge t-wait">Needs your review</span>
+                </div>
+                <button
+                  type="button"
+                  class="ws-linkish"
+                  aria-expanded={open === p.ref}
+                  onClick={() => setOpen(open === p.ref ? undefined : p.ref)}
+                >
+                  {open === p.ref ? "Hide the text" : "Read the text"}
+                </button>
+                {open === p.ref
+                  ? (p.files ?? []).map((f) => (
+                      <div class="ws-skill-file" key={f.path}>
+                        <div class="ws-mono ws-faint">{f.path}</div>
+                        <pre class="ws-skill-text">{f.text}</pre>
+                      </div>
+                    ))
+                  : null}
+                <div class="ws-skill-acts">
+                  <button
+                    type="button"
+                    class="ws-btn primary"
+                    disabled={busy || open !== p.ref}
+                    title={open === p.ref ? undefined : "Read the text first"}
+                    onClick={() => void accept(p)}
+                  >
+                    Accept
+                  </button>
+                </div>
+              </article>
+            ),
+          )}
         </div>
       )}
     </section>
@@ -185,7 +244,8 @@ export function SkillProposalsList(props: { project?: string; onAccepted?: () =>
             <button
               type="button"
               class="ws-btn primary"
-              disabled={busy}
+              disabled={busy || open !== p.id}
+              title={open === p.id ? undefined : "Read the text first"}
               onClick={() => void act(p, true)}
             >
               Accept

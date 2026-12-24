@@ -140,6 +140,7 @@ export const MCP_TOOL_RIGHTS: Readonly<Record<string, McpRight>> = {
   task_publish: "tasks",
   pipeline_propose_change: "propose",
   manager_propose_plugin: "propose",
+  skill_propose_change: "propose",
   settings_docs: "see",
   settings_get: "see",
   settings_propose_change: "propose",

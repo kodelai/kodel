@@ -868,7 +868,7 @@ describe("the tool surface", () => {
     // event source (TASK-VAKC); from 9 for the manager's tools of the sessions started by hand (TASK-W6WY);
     // from 11 for the CI tools of a host that reaches a code host; from 13 for pipeline_propose_plugin (TASK-YX58);
     // from 17 for pipeline_ask and the rounds of pipeline_complete_step (TASK-F8Y4).
-    expect(CONTRACT_VERSION).toBe(17);
+    expect(CONTRACT_VERSION).toBe(18);
     expect(TOOLS.map((t) => t.name)).toEqual([
       "pipeline_list",
       "pipeline_docs",

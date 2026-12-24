@@ -6,7 +6,7 @@
  * state base). An agent never writes a skill itself.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   KodelError,
@@ -19,10 +19,13 @@ import {
 import { z } from "zod/v3";
 import { writeAtomic } from "./pipeline-store";
 import {
+  acceptSkillVersion,
   type LocalSkills,
-  nodeSkillsDir,
   PROJECT_SKILLS_DIR,
+  readSkillDir,
+  safeFolder,
   skillEntryOf,
+  skillHash,
   writeSkillDir,
 } from "./skills";
 
@@ -217,11 +220,10 @@ export async function acceptSkillProposal(
       `the skill cannot be written: ${made.problems.join("; ")}`,
     );
   }
-  let accepted: AcceptedSkill;
+  // Where it goes: every folder on the way made and checked to be no link (an agent may have planted one).
+  let target: { base: string; parts: string[]; ref: string; commit?: string; homeDir?: string };
   if (proposal.scope === "node") {
-    const dir = join(nodeSkillsDir(base), proposal.name);
-    await writeSkillDir(dir, proposal.files);
-    accepted = { ref: `node.${proposal.name}`, dir };
+    target = { base, parts: ["skills", "node", proposal.name], ref: `node.${proposal.name}` };
   } else {
     const place = await skills?.place();
     if (place === undefined) {
@@ -230,20 +232,76 @@ export async function acceptSkillProposal(
         `the project ${proposal.project ?? ""} cannot be found here`,
       );
     }
-    if (place.store === "project") {
-      const dir = join(place.root, ...PROJECT_SKILLS_DIR.split("/"), proposal.name);
-      await writeSkillDir(dir, proposal.files);
-      accepted = {
-        ref: `project.${proposal.name}`,
-        dir,
-        commit: `${PROJECT_SKILLS_DIR}/${proposal.name}`,
-      };
-    } else {
-      const dir = join(place.homeDir, proposal.name);
-      await writeSkillDir(dir, proposal.files);
-      accepted = { ref: `project.${proposal.name}`, dir };
-    }
+    target =
+      place.store === "project"
+        ? {
+            base: place.root,
+            parts: [...PROJECT_SKILLS_DIR.split("/"), proposal.name],
+            ref: `project.${proposal.name}`,
+            commit: `${PROJECT_SKILLS_DIR}/${proposal.name}`,
+            homeDir: place.homeDir,
+          }
+        : {
+            base: join(place.homeDir, ".."),
+            parts: ["skills", proposal.name],
+            ref: `project.${proposal.name}`,
+          };
   }
+  const parent = await safeFolder(target.base, target.parts.slice(0, -1));
+  const dir = join(parent, proposal.name);
+  // The version the agent saw must be the one there now; a new skill must not replace one.
+  const now = await readSkillDir(dir).catch(() => undefined);
+  const nowHash = now !== undefined && "files" in now ? skillHash(now.files) : undefined;
+  const exists = await lstat(dir).then(
+    () => true,
+    () => false,
+  );
+  if (exists && proposal.changes === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `${target.ref} exists already: the proposal is of a new skill and would replace it; ask for a change of it`,
+    );
+  }
+  if (proposal.changes !== undefined && proposal.changes !== nowHash) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `${target.ref} changed since the proposal was made (or is gone): ask for the change again`,
+    );
+  }
+  await writeSkillDir(dir, proposal.files);
+  if (target.homeDir !== undefined) {
+    // The person accepted these words: once committed, this version is given.
+    await acceptSkillVersion(target.homeDir, proposal.name, skillHash(proposal.files));
+  }
+  const accepted: AcceptedSkill = {
+    ref: target.ref,
+    dir,
+    ...(target.commit === undefined ? {} : { commit: target.commit }),
+  };
   await rm(fileOf(base, id), { force: true });
   return accepted;
+}
+
+/**
+ * The version a proposal of this name changes, as the skill is now (the node's folder, or the project's skill as its
+ * source keeps it): kodel puts it in the proposal, so its acceptance can tell a change from a replacement.
+ */
+export async function currentSkillVersion(
+  base: string,
+  scope: "project" | "node",
+  name: string,
+  skills?: LocalSkills,
+): Promise<string | undefined> {
+  if (scope === "node") {
+    const read = await readSkillDir(join(base, "skills", "node", name)).catch(() => undefined);
+    return read !== undefined && "files" in read ? skillHash(read.files) : undefined;
+  }
+  const place = await skills?.place();
+  if (place === undefined) return undefined;
+  const dir =
+    place.store === "project"
+      ? join(place.root, ...PROJECT_SKILLS_DIR.split("/"), name)
+      : join(place.homeDir, name);
+  const read = await readSkillDir(dir).catch(() => undefined);
+  return read !== undefined && "files" in read ? skillHash(read.files) : undefined;
 }

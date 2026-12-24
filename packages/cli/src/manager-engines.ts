@@ -543,8 +543,7 @@ export async function managerConnectorTools(
 
 /**
  * The skills of the node's manager (`docs/skills.md`, "Sessions"): the manager's catalog of the node and of kodel, in
- * a folder of the manager's home filled at every start. The person's own skills stay out, as everything of theirs does
- * from the manager.
+ * a folder of its own in the manager's home, made at every start.
  */
 async function managerSkills(
   deps: Pick<NodeManagersDeps, "base" | "environment">,
@@ -552,9 +551,15 @@ async function managerSkills(
   const skills = projectSkills({ env: { ...deps.environment, KODEL_STATE_DIR: deps.base } });
   if (skills === undefined) return {};
   try {
-    const dir = join(ensureManagerHome(deps.base), "kodel-skills");
-    await skills.writeSessionCatalog(dir, "manager");
-    return { skills: { dir, personal: false } };
+    const { dir } = await skills.writeSessionCatalog(
+      ensureManagerHome(deps.base),
+      "manager",
+      "manager",
+      undefined,
+      true,
+    );
+    // The person's own settings of claude stay as they were for the manager (its sign-in may come from them).
+    return { skills: { dir, personal: true } };
   } catch {
     return {};
   }

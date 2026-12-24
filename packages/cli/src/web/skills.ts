@@ -26,6 +26,12 @@ export async function skillsAnswer(
       };
     }),
     shadowed: catalog.shadowed,
-    problems: catalog.problems,
+    problems: await Promise.all(
+      catalog.problems.map(async (p) => {
+        if (p.pending === undefined) return p;
+        const files = await skills.committedFiles(p.ref.slice("project.".length));
+        return files === undefined ? p : { ...p, files };
+      }),
+    ),
   };
 }

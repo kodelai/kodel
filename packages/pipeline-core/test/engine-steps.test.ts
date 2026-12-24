@@ -594,13 +594,13 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
-    expect(CONTRACT_VERSION).toBe(17);
+    expect(CONTRACT_VERSION).toBe(18);
     const hash = (taskLink: boolean) =>
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
-    expect(hash(false)).toBe("2dfdb1e8183746195df89c85e6425e6227c2ff2a2ad7e0b875fb8b2f3d34bd94");
-    expect(hash(true)).toBe("6c7941a4437d253032f6b571ca81f56d18dd7095c04275796f9ed8c67e083a8b");
+    expect(hash(false)).toBe("8ddf3fee694228ea0575e116a9d7f3b323af80d2568623cd920dd04b196ab853");
+    expect(hash(true)).toBe("15138b69c3fa178d3c731bd0d5672fc7fe939c2c5c975c5b8b477f46b37a5bff");
   });
 
   test("t42_error_codes_unchanged", async () => {

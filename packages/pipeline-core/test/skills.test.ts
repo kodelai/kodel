@@ -301,6 +301,17 @@ describe("skl4 skills of a plugin", () => {
     expect(refused([{ name: "fix", path: "../out", roles: ["worker"] }])).toContain("inside");
     expect(refused([{ name: "fix", path: "s" }])).toContain("roles");
     expect(refused([{ name: "fix", path: "s", roles: ["worker"], extra: 1 }])).toContain("extra");
+    // A plugin of an id kodel names sources by cannot bring skills.
+    expect(() =>
+      parseManifest(
+        JSON.stringify({
+          id: "node",
+          version: "1.0.0",
+          api: 1,
+          skills: [{ name: "fix", path: "s", roles: ["worker"] }],
+        }),
+      ),
+    ).toThrow("source of skills");
   });
 
   test("skl4_a_step_of_the_plugin_hands_its_own_skills", () => {

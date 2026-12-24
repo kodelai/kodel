@@ -8,8 +8,8 @@
  * A call made on a run's step holds the run's binding (part 6) while it goes, so `ctx.run` reaches that run's working
  * copy and nothing else, and passes the run in the call's `ctx`.
  */
-import { readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readFile, stat } from "node:fs/promises";
+import { join, sep } from "node:path";
 import {
   type CatalogEntry,
   connectorConfigText,
@@ -44,6 +44,7 @@ import {
   pluginFolderOf,
 } from "../connectors/plugin";
 import { readProjectSettings } from "../project-settings";
+import { realPath } from "../real-path";
 import { commandSandbox } from "../sandbox";
 import { type PluginSkills, readSkillDir, skillEntryOf } from "../skills";
 import { runtimeAuthFor } from "./auth-service";
@@ -386,7 +387,13 @@ class LocalPluginSteps implements PluginSteps {
     const files = new Map<string, SkillFile[]>();
     for (const plugin of this.plugins) {
       for (const decl of plugin.manifest.skills ?? []) {
-        const read = await readSkillDir(join(plugin.root, ...decl.path.split("/")));
+        // The folder must be the plugin's own, not a link out of it.
+        const at = join(plugin.root, ...decl.path.split("/"));
+        const inside = await realPath(at)
+          .then(async (real) => real.startsWith(`${await realPath(plugin.root)}${sep}`))
+          .catch(() => false);
+        if (!inside || (await lstat(at)).isSymbolicLink()) continue;
+        const read = await readSkillDir(at);
         if (!("files" in read)) continue;
         const made = skillEntryOf("plugin", decl.name, read.files, {
           plugin: plugin.id,

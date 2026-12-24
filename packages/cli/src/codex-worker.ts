@@ -58,7 +58,13 @@ import {
   workerWaitCommand,
 } from "./claude-worker";
 import { dataUrlOf, type EngineFileContent, engineFileLine, readEngineFile } from "./engine-files";
-import { sessionSkillCall, sessionSkillsRoot } from "./skills/session";
+import {
+  loadSessionSkills,
+  sessionSkillCall,
+  sessionSkillsRoot,
+  skillCallAsText,
+  skillFileUnchanged,
+} from "./skills/session";
 
 export const CODEX_ENGINE = "codex";
 
@@ -1016,6 +1022,8 @@ export class CodexSdkAdapter implements EngineAdapter {
   }
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
+    // The session's skills as kodel wrote them now (`docs/skills.md`): a later write of the agent there is not read.
+    const sessionSkills = loadSessionSkills(request.skills);
     // The token lives here only: the server gets its hash, no file and no environment holds it.
     const token = randomBytes(32).toString("base64url");
     const hash = createHash("sha256").update(token).digest("hex");
@@ -1135,9 +1143,12 @@ export class CodexSdkAdapter implements EngineAdapter {
         client.notify("initialized");
         // The session's skills (`docs/skills.md`): the folder kodel filled is one more root of skills.
         if (request.skills !== undefined) {
-          await client.request("skills/extraRoots/set", {
-            extraRoots: [sessionSkillsRoot(request.skills.dir)],
-          });
+          // A codex that does not know the method starts without them: a call of one is then its text (`send`).
+          await client
+            .request("skills/extraRoots/set", {
+              extraRoots: [sessionSkillsRoot(request.skills.dir)],
+            })
+            .catch(() => undefined);
         }
         // A read-only session (a manager) has no sandbox of kodel's around it: the person's servers are turned off
         // only by this list, so a config codex did not give means no thread.
@@ -1236,12 +1247,17 @@ export class CodexSdkAdapter implements EngineAdapter {
             });
         };
         // `/<name>` of one of the session's skills calls it: codex takes the skill as an input of the turn.
-        const call = sessionSkillCall(said, request.skills);
+        const call = sessionSkillCall(said, sessionSkills);
         if (call !== undefined && (files === undefined || files.length === 0)) {
-          start([
-            { type: "skill", name: call.name, path: call.path },
-            ...(call.rest === "" ? [] : textInput(call.rest)),
-          ]);
+          // codex reads the skill's file itself: changed since the start, the text kodel wrote goes instead.
+          start(
+            skillFileUnchanged(call)
+              ? [
+                  { type: "skill", name: call.name, path: call.path },
+                  ...(call.rest === "" ? [] : textInput(call.rest)),
+                ]
+              : textInput(skillCallAsText(call)),
+          );
           return;
         }
         if (files === undefined || files.length === 0) {

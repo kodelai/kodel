@@ -1973,13 +1973,19 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ workers: WorkerView[] }>("GET", workersApi(project)).then((r) => r.workers),
     worker: (wid: string, project?: string) =>
       call<{ worker: WorkerView }>("GET", worker(wid, project)).then((r) => r.worker),
-    /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
     /** The skills of the project for a role (`docs/skills.md`): the `/` menu of a worker session, the Skills screen. */
     projectSkills: (role?: "worker" | "manager", project?: string) =>
       call<SkillsAnswer & { ok: true }>(
         "GET",
         `${projectApi(project)}/skills${role === undefined ? "" : `?role=${role}`}`,
       ),
+    /** A person accepts the committed version of a project's skill (`version`: the one they read). */
+    acceptCommittedSkill: (name: string, version: string, project?: string) =>
+      call<{ ref: string; hash: string }>("POST", `${projectApi(project)}/skills/accept`, {
+        name,
+        version,
+      }),
+    /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
     workerEngines: (project?: string) =>
       call<{ engines: WorkerEngine[] }>("GET", `${projectApi(project)}/engines`).then(
         (r) => r.engines,

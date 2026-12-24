@@ -46,8 +46,10 @@ import { START_WORKSPACES } from "../workspace-template";
  * 14: `pipeline_propose_plugin` (TASK-YX58): the agent of a run proposes a plugin for the person to develop.
  * 15: `workspace_add_repo` (TASK-WS): the agent adds a repository of the project's catalog to its workspace of clones.
  * 16: `workspace_open_port`, `workspace_list_ports`, `workspace_close_port` (TASK-WS): the ports of the run's workspace.
+ * 18: skills (`docs/skills.md`): `pipeline_skill_read`, `skills` and `skills_instruction` of a step's answer, the
+ * `skills` block of `history_stats`, and the code `SKILL_UNAVAILABLE` of `pipeline_start`.
  */
-export const CONTRACT_VERSION = 17;
+export const CONTRACT_VERSION = 18;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the

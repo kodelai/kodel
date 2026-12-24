@@ -334,7 +334,9 @@ const proposeSkillShape = {
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional()
-    .describe("The version of the skill you change; absent for a new skill."),
+    .describe(
+      "Leave it out: kodel names the version there is now, so the person sees a change of it.",
+    ),
   why: z
     .string()
     .min(1)
@@ -503,6 +505,13 @@ export async function callManagerNodeTool(
         return failure("INVALID_ARGUMENTS", parsed.error.issues.map((i) => i.message).join("; "));
       }
       const ask = parsed.data;
+      // A skill of the node reaches every project: only a session that sees all of them proposes one.
+      if (ask.scope === "node" && access !== undefined && access.projects !== "all") {
+        return failure(
+          "INVALID_ARGUMENTS",
+          "this session sees some projects only: propose a skill of a project (scope project)",
+        );
+      }
       if (ask.scope === "project" && ask.project === undefined && projects.length !== 1) {
         return failure("INVALID_ARGUMENTS", "name the project of the skill in `project`");
       }
