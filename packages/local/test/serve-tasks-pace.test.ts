@@ -56,6 +56,22 @@ describe("the serve cycle's reads of the tasks", () => {
     expect(calls.list).toBe(3);
   });
 
+  test("t44_cycle_follows_a_cursor_within_the_read_that_gave_it", async () => {
+    let at = 0;
+    const { port, calls } = fakePort();
+    const paced = pacedServeTasks(port, { now: () => at, remote: () => true });
+    const first = await paced.tasks.list(filter);
+    await paced.tasks.priorities();
+    // The window ends between the first page and the next: the read goes on with the pages it began with.
+    at = SERVE_TASKS_FRESH_MS + 1;
+    await paced.tasks.list({ ...filter, cursor: first.next as string });
+    await paced.tasks.priorities();
+    expect(calls).toMatchObject({ list: 2, priorities: 1 });
+    // The next read begins anew.
+    await paced.tasks.list(filter);
+    expect(calls.list).toBe(3);
+  });
+
   test("t44_cycle_reads_the_tracker_again_after_a_write", async () => {
     const { port, calls } = fakePort();
     const paced = pacedServeTasks(port, { now: () => 0, remote: () => true });

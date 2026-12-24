@@ -282,7 +282,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         // The limit line of an agent's feed and a failed launch's words go through the project's own redaction.
         launcher: serveLauncherOf(launcher, { redact: built.redact }),
         redact: built.redact,
-        ...(paced === undefined ? {} : { tasks: paced.tasks }),
+        ...(paced === undefined ? {} : { tasks: paced.tasks, dropTasks: paced.drop }),
         ...(slots === undefined ? {} : { slots }),
         ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
         // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).

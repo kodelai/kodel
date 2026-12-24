@@ -35,9 +35,10 @@ export function pacedServeTasks(
     pages = new Map();
     ladder = undefined;
   };
-  const current = () => {
+  // A read expires only when it begins again (a first page): the next pages and the ladder are of the same read.
+  const current = (begins: boolean) => {
     const at = options.now();
-    if (since === undefined || at - since >= fresh) {
+    if (since === undefined || (begins && at - since >= fresh)) {
       drop();
       since = at;
     }
@@ -57,7 +58,7 @@ export function pacedServeTasks(
     ...(port.autostart === undefined ? {} : { autostart: () => port.autostart?.() ?? {} }),
     list(filter) {
       if (!options.remote()) return port.list(filter);
-      current();
+      current(filter.cursor === undefined);
       const key = JSON.stringify(filter);
       const known = pages.get(key);
       if (known !== undefined) return known;
@@ -70,7 +71,7 @@ export function pacedServeTasks(
     },
     priorities() {
       if (!options.remote()) return port.priorities();
-      current();
+      current(false);
       if (ladder !== undefined) return ladder;
       const read = kept(port.priorities(), (r) => {
         if (ladder === r) ladder = undefined;
