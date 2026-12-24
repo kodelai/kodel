@@ -108,7 +108,7 @@ const V2_LOCAL_RUNS = [V2_LOCAL_OPEN, V2_LOCAL_CANCELED];
 /** TASK-RDET part 4: a plugin's step with a status, facts, a tool's row and a check's summary. */
 const V3_PLUGIN_VIEWS_RUN = "r_0mxzbmfga_bvnc";
 /** The run of `v3-skills/`: two skills of the project pinned at its start, one invoked and one read (docs/skills.md). */
-const V3_SKILLS_RUN = "r_0my0zr3zb_urv7";
+const V3_SKILLS_RUN = "r_0my11aykh_zhh7";
 /**
  * The format-2 run with attachments (T-45, `scripts/take-v2-attachment-fixture.mjs`): two versions of a plan (the
  * first too short for the step's `attachment` check), a PNG, the gate and a later step.

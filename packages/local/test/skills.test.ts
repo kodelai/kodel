@@ -4,7 +4,14 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KodelError, type RunHandle } from "@kodel-ai/pipeline-core";
+import {
+  type JournalRecord,
+  KodelError,
+  type RunHandle,
+  type StatsRun,
+  skillStatsOf,
+  summarizeRun,
+} from "@kodel-ai/pipeline-core";
 import {
   acceptSkillProposal,
   discardSkillProposal,
@@ -303,5 +310,36 @@ describe("skl3 proposals of skills", () => {
       "INVALID_ARGUMENTS",
     );
     expect(await listSkillProposals(state)).toEqual([]);
+  });
+});
+
+describe("skl5 the history of skills", () => {
+  test("skl5_stats_count_each_skill_and_tell_its_versions_apart", async () => {
+    await homeSkill("migrations", "Version one.");
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "dev.yaml"),
+      pipeline("[{ use: project.migrations, invoke: true }]"),
+    );
+    const runs: StatsRun[] = [];
+    for (const [i, body] of ["Version one.", "Version two."].entries()) {
+      await homeSkill("migrations", body);
+      const started = await host().start({ pipeline: "dev", task: `t${i}`, restart: false });
+      await started.run.nextStep({ serve: {} });
+      await started.run.completeStep("write", 1, "done");
+      const runDir = join(dir, ".kodel", "runs", started.run.runId);
+      const journal = (await readFile(join(runDir, "journal.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as JournalRecord);
+      runs.push({
+        runId: started.run.runId,
+        at: i,
+        report: summarizeRun(await started.run.state(), journal),
+      });
+    }
+    const [stats] = skillStatsOf(runs);
+    expect(stats).toMatchObject({ ref: "project.migrations", runs: 2, attempts: 2, invoked: 2 });
+    expect(stats?.firstTry).toEqual({ passed: 2, steps: 2 });
+    expect(stats?.versions.length).toBe(2);
   });
 });

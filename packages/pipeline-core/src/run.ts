@@ -1425,6 +1425,8 @@ export type RunEvent =
       key: string;
       promptHash: string;
       executor?: ExecutorRecord;
+      /** The skills the step was given, by version (`docs/skills.md`): what the history counts per skill. */
+      skills?: { ref: string; hash: string; invoked: boolean }[];
     }
   /** The file of a `step_served` event could not be written. */
   | { type: "served_write_failed"; node: string; attempt: number; n: number; message: string }
@@ -3999,6 +4001,9 @@ class Machine {
       ref: `served/${event.node}-${event.attempt}-${n}.json`,
       prompt_hash: event.promptHash,
       ...(event.executor === undefined ? {} : { executor: event.executor }),
+      ...(event.skills === undefined || event.skills.length === 0
+        ? {}
+        : { skills: event.skills.slice(0, 64) }),
     });
   }
 

@@ -1,11 +1,11 @@
 {
   "v": 3,
-  "runId": "r_0my0zr3zb_urv7",
+  "runId": "r_0my11aykh_zhh7",
   "epoch": 1,
   "task": "t",
   "specHash": "435f81f4a78111ff",
   "status": "completed",
-  "startedAt": 1798082261110,
+  "startedAt": 1798084866789,
   "nodes": {
     "write": {
       "slug": "write",
@@ -24,9 +24,9 @@
   "pauses": [],
   "nextVisitId": 2,
   "seq": 10,
-  "project": "01a2a60d-efcf-74d2-8894-6530d0116f97",
+  "project": "01a2a635-b26d-716a-8407-3b9816404c53",
   "slug": "t",
-  "workdir": "/kodel-fixture/workdir/r_0my0zr3zb_urv7",
+  "workdir": "/kodel-fixture/workdir/r_0my11aykh_zhh7",
   "baseBranch": "main",
   "skills": [
     {
@@ -129,5 +129,5 @@
     ]
   },
   "servedEvents": 1,
-  "finishedAt": 1798082261744
+  "finishedAt": 1798084867324
 }
