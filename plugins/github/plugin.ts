@@ -1972,28 +1972,38 @@ const badge = (tone: "ok" | "bad" | "wait" | "run" | "off", text: string): RichN
   c: [text],
 });
 
-/** The status line of `github.pr`: its pull request and CI, from its facts. */
+/**
+ * The status line of `github.pr`: its pull request as one badge that links to it, toned by where the pull request and
+ * its CI stand. The words are its title (a hover), the colour says it at a glance.
+ */
 function prStatus(pr: PrFact | undefined, ci: CiFact | undefined): Rich | undefined {
   if (pr === undefined) return undefined;
-  const prLinked = link(pr.url, `PR #${pr.number}`);
   const ciNow = ci !== undefined && ci.head === pr.head_sha ? ci : undefined;
-  const state =
+  const [tone, state]: [Parameters<typeof badge>[0], string] =
     pr.state === "merged"
-      ? badge("ok", "merged")
+      ? ["ok", "merged"]
       : pr.state === "closed"
-        ? badge("off", "closed")
+        ? ["off", "closed"]
         : pr.mergeable === false
-          ? badge("bad", "conflicts with its base")
+          ? ["bad", "conflicts with its base"]
           : ciNow === undefined
-            ? badge(pr.draft ? "off" : "wait", pr.draft ? "draft" : "open")
+            ? pr.draft
+              ? ["off", "draft"]
+              : ["wait", "open"]
             : ciNow.state === "pending"
-              ? badge("run", `CI ${ciNow.done}/${ciNow.total}`)
+              ? ["run", `CI ${ciNow.done}/${ciNow.total}`]
               : ciNow.state === "failed"
-                ? badge("bad", `CI failed: ${ciNow.failed.slice(0, 3).join(", ")}`)
+                ? ["bad", `CI failed: ${ciNow.failed.slice(0, 3).join(", ")}`]
                 : ciNow.state === "passed"
-                  ? badge("ok", "CI green")
-                  : badge("off", "no CI yet");
-  return rich(prLinked, " ", state);
+                  ? ["ok", "CI green"]
+                  : ["off", "no CI yet"];
+  const title = `PR #${pr.number}: ${state}`;
+  return rich({
+    k: "link",
+    href: pr.url,
+    title,
+    c: [{ k: "badge", tone, title, c: [`PR #${pr.number}`] }],
+  });
 }
 
 /**

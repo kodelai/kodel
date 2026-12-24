@@ -46,7 +46,10 @@ function part(p: RichPart, key: number, onKodel?: (href: string) => void): JSX.E
           type="button"
           class="rt-link rt-button"
           title={p.title}
-          onClick={() => onKodel(href)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onKodel(href);
+          }}
         >
           {inner}
         </button>
@@ -62,6 +65,8 @@ function part(p: RichPart, key: number, onKodel?: (href: string) => void): JSX.E
         rel="noopener noreferrer"
         title={p.title ?? href}
         onClick={(e) => {
+          // A link inside a card's header is no click on the header: it does not fold the card.
+          e.stopPropagation();
           if (!confirm(confirmLinkText(href))) e.preventDefault();
         }}
       >

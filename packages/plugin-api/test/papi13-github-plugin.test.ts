@@ -517,8 +517,14 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
             : "";
     return walk(rich);
   };
-  const lastStatus = (h: TestHost) =>
-    textOf(h.statuses.filter((x) => x.of === "step").at(-1)?.text);
+  /** The step's status: one badge of the pull request, its tone and its words (a hover) beside its text. */
+  const lastStatus = (h: TestHost) => {
+    const rich = h.statuses.filter((x) => x.of === "step").at(-1)?.text as
+      | { nodes: { k: string; title?: string; c: { k: string; tone: string }[] }[] }
+      | undefined;
+    const link = rich?.nodes[0];
+    return `${textOf(rich)} [${link?.c[0]?.tone}] ${link?.title}`;
+  };
   /** A pull request of the run's branch on its HEAD, that merges. */
   const openPr = async (h: TestHost) => {
     await call(h, "pr_open", { title: "T", body: "B" });
@@ -539,19 +545,19 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
     const h = await open({ run: onStep() });
     await call(h, "pr_open", { title: "T", body: "B" });
     expect(h.facts.pr).toMatchObject({ number: 1, state: "open", draft: true, head_sha: HEAD });
-    expect(lastStatus(h)).toBe("PR #1 draft");
+    expect(lastStatus(h)).toBe("PR #1 [off] PR #1: draft");
     // The status links to the pull request: the window draws it, the manifest's `links` allow github.com.
     expect(JSON.stringify(h.statuses.at(-1)?.text)).toContain("https://github.com/acme/app/pull/1");
     fake.state.checkRuns[HEAD] = [run("test", "in_progress"), run("lint", "completed", "success")];
     await call(h, "ci_status");
     expect(h.facts.ci).toMatchObject({ head: HEAD, state: "pending", total: 2, done: 1 });
-    expect(lastStatus(h)).toBe("PR #1 CI 1/2");
+    expect(lastStatus(h)).toBe("PR #1 [run] PR #1: CI 1/2");
     fake.state.checkRuns[HEAD] = [
       run("test", "completed", "failure"),
       run("lint", "completed", "success"),
     ];
     await call(h, "ci_status");
-    expect(lastStatus(h)).toBe("PR #1 CI failed: test");
+    expect(lastStatus(h)).toBe("PR #1 [bad] PR #1: CI failed: test");
   });
 
   test("rdet_github_tools_on_another_step_keep_no_facts", async () => {
@@ -593,7 +599,7 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
     expect(r.retry_after_s).toBe(20);
     expect(textOf(r.waiting)).toBe("1 of 2 checks done on aaaaaaa; running: test");
     expect(h.facts.ci).toMatchObject({ state: "pending", total: 2, done: 1 });
-    expect(lastStatus(h)).toBe("PR #1 CI 1/2");
+    expect(lastStatus(h)).toBe("PR #1 [run] PR #1: CI 1/2");
   });
 
   test("rdet_github_ci_check_passes_only_on_the_same_green_checks_twice", async () => {
@@ -613,7 +619,7 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
     const settled = await h.callCheck("ci", {}, { run: onStep() });
     expect(settled.passed).toBe(true);
     expect(textOf(settled.summary)).toBe("2 checks green on aaaaaaa");
-    expect(lastStatus(h)).toBe("PR #1 CI green");
+    expect(lastStatus(h)).toBe("PR #1 [ok] PR #1: CI green");
   });
 
   test("rdet_github_ci_check_fails_with_the_checks_that_failed", async () => {
@@ -697,7 +703,7 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
     const r = await h.callCheck("ci", {}, { run: onStep() });
     expect(r.passed).toBe(false);
     expect(r.facts).toMatchObject({ pr: { number: 1, mergeable: false } });
-    expect(lastStatus(h)).toBe("PR #1 conflicts with its base");
+    expect(lastStatus(h)).toBe("PR #1 [bad] PR #1: conflicts with its base");
     const s = await h.callStep("pr", {
       settings: {},
       failures: [{ kind: "github.ci", reason: r.reason ?? "", facts: r.facts }],

@@ -13671,10 +13671,18 @@ span.ct-shot {
 .rt-muted {
   color: var(--muted);
 }
-.rt-link {
+.rt-link,
+.ws a.rt-link {
   color: var(--run);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+/* A badge that is the link says it by its colour and border: no underline. */
+.ws a.rt-link:has(> .rt-badge:only-child) {
+  text-decoration: none;
+}
+.ws a.rt-link:has(> .rt-badge:only-child):hover .rt-badge {
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 .rt-badge {
   display: inline-block;
@@ -13753,9 +13761,14 @@ span.ct-shot {
 }
 
 /* what plugins show of a step in its card (plugin-step-feed.tsx) */
+.tf-ch:has(> .tf-pstat) > .tf-name {
+  align-self: baseline;
+}
 .tf-pstat {
   margin-left: 8px;
   font-size: 12px;
+  /* The step's name sets the line: the status sits on its baseline, not on a centre of its own. */
+  align-self: baseline;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
