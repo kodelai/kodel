@@ -15,6 +15,7 @@ import {
   type PluginMeta,
   type PluginPlace,
   type PluginSidecarDecl,
+  type PluginSkillDecl,
   type PluginStepDecl,
   readManifestV2,
 } from "./manifest-v2";
@@ -88,6 +89,8 @@ export interface PluginManifest {
    * here, so the list and every schema are pinned by the person's approval; the process cannot add one.
    */
   tools?: PluginToolDecl[];
+  /** Skills an agent may be given (`docs/skills.md`): folders of the plugin, read, never run. */
+  skills?: PluginSkillDecl[];
 }
 
 /** One tool of a plugin's `tools` surface. */

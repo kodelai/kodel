@@ -21,6 +21,7 @@ import {
   stepSkillsFromPinned,
   validatePipeline,
 } from "../src";
+import { parseManifest } from "../src/plugins";
 
 const entry = (over: Partial<SkillEntry> & Pick<SkillEntry, "name">): SkillEntry => ({
   source: "project",
@@ -266,5 +267,58 @@ describe("skl1a the catalog and the grant", () => {
       { name: "project.a", agent_name: "a", description: "about a", invoked: true, hash: "h-a" },
     ]);
     expect(out.unpinned).toEqual(["project.new"]);
+  });
+});
+
+describe("skl4 skills of a plugin", () => {
+  const manifest = (over: Record<string, unknown>) =>
+    JSON.stringify({ id: "analyzer", version: "1.0.0", api: 1, ...over });
+
+  test("skl4_a_plugin_of_skills_alone_needs_no_entry", () => {
+    const m = parseManifest(
+      manifest({
+        skills: [
+          { name: "fix-findings", path: "skills/fix-findings", roles: ["worker"], explicit: true },
+        ],
+      }),
+    );
+    expect(m.entry).toBeUndefined();
+    expect(m.skills).toEqual([
+      { name: "fix-findings", path: "skills/fix-findings", roles: ["worker"], explicit: true },
+    ]);
+  });
+
+  test("skl4_a_bad_skill_refuses_the_manifest", () => {
+    const refused = (skills: unknown) => {
+      try {
+        parseManifest(manifest({ skills }));
+        return "";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(refused([{ name: "Fix", path: "s", roles: ["worker"] }])).toContain("not a skill name");
+    expect(refused([{ name: "fix", path: "../out", roles: ["worker"] }])).toContain("inside");
+    expect(refused([{ name: "fix", path: "s" }])).toContain("roles");
+    expect(refused([{ name: "fix", path: "s", roles: ["worker"], extra: 1 }])).toContain("extra");
+  });
+
+  test("skl4_a_step_of_the_plugin_hands_its_own_skills", () => {
+    const m = parseManifest(
+      manifest({
+        entry: "plugin.mjs",
+        skills: [{ name: "fix-findings", path: "skills/fix", roles: ["worker"] }],
+        steps: [{ name: "fix", base: "agent", skills: ["self.fix-findings"] }],
+      }),
+    );
+    expect(m.steps?.[0]?.skills).toEqual(["analyzer.fix-findings"]);
+    expect(() =>
+      parseManifest(
+        manifest({
+          entry: "plugin.mjs",
+          steps: [{ name: "fix", base: "agent", skills: ["other.x"] }],
+        }),
+      ),
+    ).toThrow("not a skill of this plugin");
   });
 });
