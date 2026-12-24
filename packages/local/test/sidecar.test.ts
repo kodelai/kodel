@@ -67,6 +67,13 @@ const manifest = (sandbox: Record<string, unknown> = { none: {}, disk: {} }) => 
       input: { type: "object", properties: {} },
     },
     {
+      name: "big",
+      description: "Shows a large file.",
+      runs_in: "sidecar",
+      screen: false,
+      input: { type: "object", properties: {} },
+    },
+    {
       name: "die",
       description: "Ends its process.",
       runs_in: "sidecar",
@@ -105,6 +112,7 @@ export default {
     }));
     host.tools.handle("bump", async () => ({ count: ++count }));
     host.tools.handle("die", async () => { process.exit(3); });
+    host.tools.handle("big", async (_input, ctx) => ctx.attach({ name: "big.bin", mime: "application/octet-stream", bytes: new Uint8Array(6 * 1024 * 1024).fill(7) }));
     host.tools.handle("slow", async () => { mark("slow begins"); await new Promise((r) => setTimeout(r, 700)); mark("slow ends"); return { ok: true }; });
   },
 };
@@ -247,7 +255,7 @@ function sidecarOfFolder(name: string) {
         permissions: { sidecar: true },
         surfaces: ["tools"],
         serve: ["tools"],
-        tools: ["where", "bump", "die", "slow"],
+        tools: ["where", "bump", "die", "slow", "big"],
         sandbox: noneSandbox,
         role: "sidecar",
         sidecar: {
@@ -404,6 +412,31 @@ describe25("a sidecar's steps", () => {
           "utf8",
         ),
       ).toBe("stop\n");
+    },
+    60_000,
+  );
+
+  test25(
+    "wsbr_a_file_larger_than_a_line_is_shown_by_reference",
+    async () => {
+      const got: { name: string; size: number; last?: number }[] = [];
+      const c = await connect("big", {
+        session: {
+          session: "kx-b",
+          workspace: join(top, "big", "work"),
+          inRun: false,
+          attach: async (_run, file) => {
+            got.push({ name: file.name, size: file.bytes.length, last: file.bytes.at(-1) });
+            return { id: file.name };
+          },
+        },
+      });
+      // 6 MB is more than one line of the protocol holds: it goes in parts, and the sidecar lives on.
+      await c.connection.callTool("big", {}, call);
+      expect(got).toEqual([{ name: "big.bin", size: 6 * 1024 * 1024, last: 7 }]);
+      expect(dataOf(await c.connection.callTool("bump", {}, call)).count).toBe(1);
+      await stopSidecars();
+      await c.pool.close();
     },
     60_000,
   );

@@ -32,7 +32,8 @@ import type { Screen } from "./screen-hub";
 import type { SidecarCall, SidecarFile, SidecarLike } from "./sidecar";
 
 /** One line of the wire at most: a frame of the screen is the largest thing on it. */
-const MAX_LINE = 4 * 1024 * 1024;
+/** A line of the wire: a file a sidecar shows (20 MB, in base64) fits in one. */
+const MAX_LINE = 32 * 1024 * 1024;
 /** How long a session waits for a host it started to listen. */
 const START_WAIT_MS = 60_000;
 /** How often the host looks whether anything still keeps it. */

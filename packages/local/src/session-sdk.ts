@@ -1232,6 +1232,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         p.name,
         Buffer.from(p.bytes, "base64"),
       );
+      if (over) return;
       out({
         ...head(),
         type: "files.shared",
@@ -1240,6 +1241,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         files: [{ id: kept.id, name: label(kept.name), mime: kept.mime, kind: kept.kind }],
       });
     } catch (error) {
+      if (over) return;
       out({
         ...head(),
         type: "error",

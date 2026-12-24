@@ -312,7 +312,7 @@ goes only when every chip is ready.
   screenshot, video, PDF or log, `docs/plugins.md`) shows the file in the chat instead of keeping it with a run: the
   worker's server hands it to the session's holder (`notifications/kodel/file`, which the bridge takes from the
   engine's way both ways), the holder keeps it in `<state base>/chat-files/.agents/<wid>/` (as sent: it never waits
-  for a message, and goes after 7 days or with the session) and writes `files.shared` in the feed (`from`, the plugin;
+  for a message, and goes after 7 days or with the session; 200 files and 500 MB a session at most) and writes `files.shared` in the feed (`from`, the plugin;
   the files as `message.person` names them). The window shows it on the agent's side with the same thumbnail, viewer
   and Download, from the same route, which serves a worker's file of either folder. Like a person's, its content is
   not scanned: the browser takes out what signs someone in before (see its tools).

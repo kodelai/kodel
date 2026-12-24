@@ -1014,6 +1014,8 @@ export class PluginProcess {
         { plugin, role: call.role },
       );
     }
+    // A file kept by reference (`ctx.attach` of a large one): its parts, put with this call, become its bytes.
+    if (req.method === "host.attach") this.attachedBlob(params, call);
     if (extra !== undefined) return extra(params, call);
     switch (req.method) {
       case "host.fetch":
@@ -1100,6 +1102,26 @@ export class PluginProcess {
     }
     blob.parts.push(data);
     return { blob: id as string };
+  }
+
+  /** `host.attach` with `{ $blob }`: the body this call put, taken (it is used once) as the file's bytes. */
+  private attachedBlob(params: Record<string, unknown>, call: CallBinding): void {
+    const file = params.file as { bytes?: unknown } | undefined;
+    const ref = (file?.bytes as { $blob?: unknown } | undefined)?.$blob;
+    if (file === undefined || typeof ref !== "string") return;
+    const blob = this.blobs.get(ref);
+    if (blob === undefined || blob.call !== call.id) {
+      throw new KodelError(
+        "PLUGIN_FAILED",
+        `plugin "${this.o.plugin}": no such body ${ref}`,
+        undefined,
+        {
+          plugin: this.o.plugin,
+        },
+      );
+    }
+    this.blobs.delete(ref);
+    file.bytes = blob.parts.length === 1 ? (blob.parts[0] as Buffer) : Buffer.concat(blob.parts);
   }
 
   private blobGet(

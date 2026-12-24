@@ -1144,24 +1144,34 @@ shows that it works beside the agent and starts programs there). Its tools (45; 
 Shown to the person: `take_screenshot`, `pdf_save`, `stop_video`, `console_messages`, `network_requests` and
 `network_request` take `attach: true` ("only when they asked to see it"). The file (a picture, a PDF, the video, the log
 as a text file) goes to the session's chat, where the person opens and saves it (`docs/attachments.md`, "Files in a
-chat"); in a run it is kept with the step. Without it a picture, a PDF or a video is only named in the answer: no
-file of the sidecar's folder but a snapshot or a log is ever given to the agent as text.
+chat"); in a run it is kept with the step. A file goes to kodel in parts, by reference, and 10 MB at most (a longer video
+is refused, with its size); a session's chat keeps 200 shown files and 500 MB at most. Without `attach` a picture, a
+PDF or a video is only named in the answer: no file of the sidecar's folder but a snapshot or a log is ever given to
+the agent as text.
 
 - Each step of a run begins in a new browser context (no cookie or page of the step before); Chromium is driven over a
   pipe, with no debugging port.
 - Closed: code in the page and in the sidecar (`evaluate`, `run_code_unsafe`), the sign-ins (`cookie_*`,
   `localstorage_*`, `sessionstorage_*`, `storage_state`, `set_storage_state`), the files of the sidecar's own folder
   (`file_upload`, `drop`), closing the browser, its config, Playwright's own windows (`annotate`, `resume`) and its own
-  trace (the sidecar keeps one per step); `route` takes no `upstream` (the sidecar would fetch any address itself, past
-  the egress). No tool takes a file name, and a snapshot comes in the answer, not as a path.
+  trace (the sidecar keeps one per step); `route` takes no `upstream` or `allow_origin` (the sidecar would fetch a page
+  itself, with the context's cookies) and no `body_file`. No tool takes a file name, and a snapshot comes in the answer,
+  not as a path.
+- A mocked answer (`route` with a body) is for the dev server's pages only (`localhost`, `127.0.0.1`, `[::1]`,
+  `*.localhost`): on another site a page made up by the agent would run in that site's origin, with its cookies and
+  storage. Elsewhere a route may block a request or change its headers. A navigation is checked by watch mode before
+  any route of the agent's sees it.
 - What no answer holds: the values of the headers that sign someone in (`Authorization`, `Cookie`, `Set-Cookie`,
-  `X-Api-Key`, `X-Auth-Token`, `X-CSRF-Token`, ...) in the network log; the text typed in a recording (`fill('<typed>')`);
-  and what a password field of the session's pages holds (a snapshot shows a field's value: a password the person
-  typed and gave back unsent would reach the agent), replaced with `[hidden]` in every answer.
+  `X-Api-Key`, `X-Auth-Token`, `X-CSRF-Token`, ...) in the network log, and of the fields of a body that look like it
+  (`password`, `token`, `secret`, `session`, `auth`, `code`, ...); a request's body at all (what a form sent:
+  `part: "request-body"` is refused); the text typed in a recording (`fill('<typed>')`); and what a password field of
+  the session's pages holds, in its shadow roots too (a snapshot shows a field's value: a password the person typed and
+  gave back unsent would reach the agent), replaced with `[hidden]` in every answer, as typed, URL-encoded and in JSON
+  (a value under 4 characters is not hunted for: it would cut every word).
 - In a workspace's browser a session's `route` handles the requests of its own pages only (another session's go on past
-  it), and the watch check stays the last route of all; `network_state_set` works in a step's clean browser only (it
-  is the whole context's). A video records what the page shows, the person's typing in a plain field included: it
-  goes to the person or the step, never to the agent.
+  it); `network_state_set` and `start_recording` work in a clean browser of a run's step only (both are the whole
+  context's: offline for every session, a recording of every page). A video is never given to the agent, and one that
+  ran while the person drove a page is not shown either (it holds what they typed in plain fields).
 - Only `http`, `https` and `about:blank` pages are opened (never `file:`, `view-source:` or a browser page); the
   arguments of a call are checked against the manifest, so no key it does not name reaches Playwright.
 - Each step's files (snapshots) are kept in a folder of their own, removed when the step ends.

@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatFileStore } from "@kodel-ai/local";
+import { chatReduce, EMPTY_CHAT } from "../../ui/src/chat-model";
 import { chatAttach } from "../src/chat-files-send";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
@@ -61,5 +62,29 @@ describe("files an agent's tools show the person", () => {
     await store.sweep((owner) => owner.kind === "agent" && owner.wid === "w1");
     expect(existsSync(join(dir, "chat-files", ".agents", "w1"))).toBe(true);
     expect(existsSync(join(dir, "chat-files", ".agents", "w2"))).toBe(false);
+  });
+
+  test("wsbr_the_chat_shows_a_shown_file_on_the_agents_side", () => {
+    const file = {
+      id: "0123456789abcdef0123456789abcdef",
+      name: "page.png",
+      mime: "image/png",
+      kind: "image" as const,
+    };
+    const state = chatReduce(EMPTY_CHAT, {
+      v: 2,
+      id: "00000000-0000-7000-8000-000000000000",
+      seq: 1,
+      ts: 1,
+      type: "files.shared",
+      turn: 1,
+      from: "browser",
+      files: [file],
+    });
+    expect(state.lines.at(-1)).toMatchObject({
+      kind: "shared",
+      text: "From browser",
+      files: [file],
+    });
   });
 });

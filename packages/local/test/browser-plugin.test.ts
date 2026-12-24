@@ -598,16 +598,17 @@ describe25("the bundled browser plugin", () => {
       expect(quiet).toContain("attach: true");
       expect(quiet).not.toContain("PNG");
       expect(shown).toHaveLength(1);
-      // What was typed while recording is not in the recorded code.
-      await a.callTool("start_recording", {}, call);
+      // A recording would take every page of the shared browser: refused there.
+      expect(text(await a.callTool("start_recording", {}, call))).toContain("clean browser");
+      // A password typed in a field is in no answer, a snapshot's included.
       const snap = text(await a.callTool("snapshot", {}, call));
       const pw = /textbox "Password" \[ref=(e\d+)\]/.exec(snap)?.[1] ?? "";
       const go = /button "Go" \[ref=(e\d+)\]/.exec(snap)?.[1] ?? "";
       await a.callTool("type", { target: pw, element: "Password", text: "hunter2-secret" }, call);
+      const typed = text(await a.callTool("snapshot", {}, call));
+      expect(typed).toContain("[hidden]");
+      expect(typed).not.toContain("hunter2-secret");
       await a.callTool("click", { target: go, element: "Go" }, call);
-      const recorded = text(await a.callTool("stop_recording", {}, call));
-      expect(recorded).toContain("<typed>");
-      expect(recorded).not.toContain("hunter2-secret");
       // The network log has no header that signs anyone in.
       await new Promise((r) => setTimeout(r, 500));
       const list = text(await a.callTool("network_requests", {}, call));
@@ -616,6 +617,9 @@ describe25("the bundled browser plugin", () => {
       const one = text(await a.callTool("network_request", { index }, call));
       expect(one).toContain("[hidden]");
       expect(one).not.toContain("token-secret-123");
+      // A request's body (what a form sent) is never given.
+      const body = await a.callTool("network_request", { index, part: "request-body" }, call);
+      expect(text(body)).toContain("not given");
       // Logs and a video are shown as files.
       await a.callTool("console_messages", { attach: true }, call);
       expect(shown.at(-1)?.mime).toBe("text/plain");
@@ -623,6 +627,14 @@ describe25("the bundled browser plugin", () => {
         "shown to the person",
       );
       expect(shown.at(-1)?.mime).toMatch(/^video\//);
+      // A page made up by the agent is for the dev server only: elsewhere it would run in that site's origin.
+      await a.callTool(
+        "route",
+        { pattern: "**/kodel-test.invalid/**", body: "<p>made up</p>", content_type: "text/html" },
+        call,
+      );
+      await a.callTool("navigate", { url: "http://kodel-test.invalid/x" }, call);
+      expect(text(await a.callTool("snapshot", {}, call))).not.toContain("made up");
       // A mock of one session's is of its pages only.
       await a.callTool("route", { pattern: "**/api", body: "mocked api" }, call);
       await a.callTool("navigate", { url: `${url}api` }, call);
@@ -646,6 +658,23 @@ describe25("the bundled browser plugin", () => {
       };
       const c = await connect("kw-fresh", () => noneSandbox, attach);
       const step = (slug: string) => ({ ...call, run: { id: "r_fresh", attempt: 1, step: slug } });
+      // In a step's clean browser a recording works, and what was typed is not in its code.
+      const rec = async () => {
+        await c.callTool("navigate", { url: `${url}form` }, step("rec"));
+        await c.callTool("fresh", {}, step("rec"));
+        await c.callTool("navigate", { url: `${url}form` }, step("rec"));
+        expect(text(await c.callTool("start_recording", {}, step("rec")))).toContain("started");
+        const snap = text(await c.callTool("snapshot", {}, step("rec")));
+        const pw = /textbox "Password" \[ref=(e\d+)\]/.exec(snap)?.[1] ?? "";
+        await c.callTool(
+          "type",
+          { target: pw, element: "Password", text: "hunter2-secret" },
+          step("rec"),
+        );
+        const recorded = text(await c.callTool("stop_recording", {}, step("rec")));
+        expect(recorded).toContain("<typed>");
+        expect(recorded).not.toContain("hunter2-secret");
+      };
       expect(text(await c.callTool("navigate", { url: `${url}signed` }, step("one")))).toContain(
         "ready",
       );
@@ -660,6 +689,9 @@ describe25("the bundled browser plugin", () => {
         "signed in",
       );
       expect(kept.some((n) => n.startsWith("trace-one"))).toBe(true);
+      await endSidecarSteps({ run_id: "r_fresh", node_slug: "two", attempt: 1 });
+      await rec();
+      await endSidecarSteps({ run_id: "r_fresh", node_slug: "rec", attempt: 1 });
     },
     300_000,
   );

@@ -498,6 +498,8 @@ const SHOWN_TYPES: Record<string, string> = {
   mp4: "video/mp4",
   webm: "video/webm",
 };
+/** The largest file shown the person: the most a plugin hands kodel by reference. */
+const SHOWN_MAX = 10 * 1024 * 1024;
 /** The files given to the agent as text: a page's snapshot, a log. */
 const TEXT_FILE = /\.(ya?ml|log|md|txt)$/i;
 /** The tools whose result is a log: shown as a text file. */
@@ -506,9 +508,24 @@ const LOG_TOOLS = new Set(["console_messages", "network_requests", "network_requ
 const SECRET_HEADER =
   /^(\s*[-*]?\s*)(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)(\s*:\s*).+$/gim;
 
-/** What a call answers, with no header value that signs anyone in. */
+/** Fields of a form or a JSON body whose values sign someone in. */
+const SECRET_FIELD =
+  /(["']?)([\w.-]*(?:pass(?:word|wd)?|pwd|secret|token|session|auth|api[_-]?key|otp|code)[\w.-]*)\1(\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^&\s,}]+)/gi;
+/** A request's body as the network log gives it: what a form sent (a password), never given. */
+const REQUEST_BODY = /^( {2})Request body\n(?:\1 {2}.*(?:\n|$))*/gm;
+/** The most of the network log one answer gives. */
+const LOG_TEXT_MAX = 256 * 1024;
+
+/** What a call answers, with no header value, form field or JSON value that signs anyone in, and no request body. */
 function scrubHeaders(text: string): string {
-  return text.replace(SECRET_HEADER, "$1$2$3[hidden]");
+  const out = text
+    .replace(SECRET_HEADER, "$1$2$3[hidden]")
+    .replace(REQUEST_BODY, "$1Request body\n$1  [not given: it may hold what was typed]\n")
+    .replace(
+      SECRET_FIELD,
+      (_m, q: string, key: string, sep: string) => `${q}${key}${q}${sep}"[hidden]"`,
+    );
+  return out.length > LOG_TEXT_MAX ? `${out.slice(0, LOG_TEXT_MAX)}\n[cut: ask for a part]` : out;
 }
 /** Recorded code with no text that was typed (a password, say): `fill('…')` becomes `fill('<typed>')`. */
 function scrubTyped(text: string): string {
@@ -534,8 +551,6 @@ async function answerPart(
   const t = part as { type?: unknown; text?: unknown };
   if (t.type !== "text" || typeof t.text !== "string") return part;
   let text = t.text;
-  if (name === "stop_recording") text = scrubTyped(text);
-  if (name.startsWith("network_")) text = scrubHeaders(text);
   for (const m of t.text.matchAll(LINK)) {
     const [whole, label, path] = m as unknown as [string, string, string];
     const rel = relative(out, path);
@@ -550,6 +565,13 @@ async function answerPart(
     }
     if (kind !== undefined) {
       const file = basename(path);
+      if (show !== undefined && size > SHOWN_MAX) {
+        text = text.replace(
+          whole,
+          `${label}: ${file} is ${Math.round(size / 1024 / 1024)} MB, too large to show (10 MB at most)`,
+        );
+        continue;
+      }
       if (show === undefined) {
         text = text.replace(
           whole,
@@ -584,6 +606,9 @@ async function answerPart(
         : `\n${fence}yaml\n${await readFile(path, "utf8")}\n${fence}`;
     text = text.replace(whole, `${label}:${body}`);
   }
+  // After the files are in: what a linked log holds is scrubbed as the answer is.
+  if (name === "stop_recording") text = scrubTyped(text);
+  if (name.startsWith("network_")) text = scrubHeaders(text);
   return { ...t, text };
 }
 
@@ -596,15 +621,29 @@ async function passwordsOf(pages: readonly Page[]): Promise<string[]> {
   for (const page of pages) {
     if (page.isClosed()) continue;
     for (const frame of page.frames()) {
-      const values = await frame
-        .evaluate(() =>
-          Array.from(
-            document.querySelectorAll("input[type=password]"),
-            (i) => (i as HTMLInputElement).value,
-          ),
-        )
-        .catch(() => [] as string[]);
-      for (const v of values) if (v !== "") found.add(v);
+      const read = frame.evaluate(() => {
+        const out: string[] = [];
+        const walk = (root: Document | ShadowRoot) => {
+          for (const el of Array.from(root.querySelectorAll("*"))) {
+            if (el instanceof HTMLInputElement && el.type === "password" && el.value !== "")
+              out.push(el.value);
+            if (el.shadowRoot !== null) walk(el.shadowRoot);
+          }
+        };
+        walk(document);
+        return out;
+      });
+      // A page that never answers (a loop of its own) holds no answer of the agent's.
+      const values = await Promise.race([
+        read.catch(() => [] as string[]),
+        new Promise<string[]>((done) => setTimeout(() => done([]), 2_000)),
+      ]);
+      for (const v of values) {
+        if (v.length < 4) continue;
+        found.add(v);
+        found.add(encodeURIComponent(v));
+        found.add(JSON.stringify(v).slice(1, -1));
+      }
     }
   }
   return [...found].sort((x, y) => y.length - x.length);
@@ -654,6 +693,80 @@ async function answerOf(
     parts.push({ type: "text", text: note });
   }
   return parts;
+}
+
+/** The dev server of the agent's working copy: the one place a mocked answer is the agent's own page. */
+function loopback(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return (
+      host === "127.0.0.1" ||
+      host === "localhost" ||
+      host === "[::1]" ||
+      host.endsWith(".localhost")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * An agent's route as the browser has it. A request of a page that is not the caller's goes on past it; a navigation
+ * is checked by watch mode before the agent's handler sees it (a mocked page of a watched host is no way around it);
+ * and a mocked answer is only for the dev server's pages: elsewhere a page made up by the agent would run in that
+ * site's origin, with its cookies and storage (what `evaluate` is closed for). Blocking a request stays open.
+ */
+function agentRoute(
+  handler: RouteHandler,
+  o: { mine(route: Route): boolean; watch(route: Route): Promise<boolean> },
+): RouteHandler {
+  return async (route, request) => {
+    if (!o.mine(route)) return route.fallback();
+    if (route.request().isNavigationRequest() && !(await o.watch(route)))
+      return route.abort("blockedbyclient");
+    if (loopback(route.request().url())) return handler(route, request);
+    const kept = new Proxy(route, {
+      get(target, key) {
+        if (key === "fulfill" || key === "fetch") {
+          return async () => {
+            throw new Error("a mocked answer is for the pages of the dev server (localhost) only");
+          };
+        }
+        const v = (target as unknown as Record<string | symbol, unknown>)[key];
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    return handler(kept, request);
+  };
+}
+
+/** A context of the agent's own (a step's) as its Playwright gets it: every route it sets goes through `agentRoute`. */
+function guardedRoutes(
+  context: BrowserContext,
+  watch: (route: Route) => Promise<boolean>,
+): BrowserContext {
+  const routed = new Map<RouteHandler, RouteHandler>();
+  return new Proxy(context, {
+    get(target, key) {
+      const own = target as unknown as Record<string, (...a: unknown[]) => unknown>;
+      if (key === "route") {
+        return (url: unknown, handler: RouteHandler, opts?: unknown) => {
+          const scoped = agentRoute(handler, { mine: () => true, watch });
+          routed.set(handler, scoped);
+          return own.route?.(url, scoped, opts);
+        };
+      }
+      if (key === "unroute") {
+        return (url: unknown, handler?: RouteHandler) => {
+          const scoped = handler === undefined ? undefined : routed.get(handler);
+          if (handler !== undefined) routed.delete(handler);
+          return own.unroute?.(url, scoped ?? handler);
+        };
+      }
+      const v = (target as unknown as Record<string | symbol, unknown>)[key];
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
 }
 
 /** What the agent asked: `attach` is the sidecar's, never Playwright's. */
@@ -1117,6 +1230,14 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
       });
   };
 
+  /** The sessions whose video runs, and those whose video saw the person drive a page. */
+  const filming = new Set<string>();
+  const seenTyping = new Set<string>();
+  /** Each session's routes on the shared context, as its latest view set them. */
+  const routesOf = new Map<
+    string,
+    { url: unknown; handler: RouteHandler; scoped: RouteHandler }[]
+  >();
   /** The shared context as one session's Playwright sees it: its pages only, and nothing it may close. */
   const viewOf = (real: BrowserContext, session: string): BrowserContext => {
     // One Playwright a session at a time: a new view's listeners replace the old one's.
@@ -1126,6 +1247,10 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     const routes: { url: unknown; handler: RouteHandler; scoped: RouteHandler }[] = [];
     const call = (target: BrowserContext, key: string, args: unknown[]) =>
       (target as unknown as Record<string, (...a: unknown[]) => unknown>)[key]?.(...args);
+    // The Playwright of the view before is gone: its routes go with it (its list went with it).
+    for (const r of routesOf.get(session)?.splice(0) ?? [])
+      void Promise.resolve(call(real, "unroute", [r.url, r.scoped])).catch(() => undefined);
+    routesOf.set(session, routes);
     const proxy: BrowserContext = new Proxy(real, {
       get(target, key) {
         if (key === "pages")
@@ -1162,17 +1287,23 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         // the watch check, which is the last route of all).
         if (key === "route") {
           return async (url: unknown, handler: RouteHandler, opts?: unknown) => {
-            const scoped: RouteHandler = (route, request) => {
-              let page: Page | undefined;
-              try {
-                page = route.request().frame().page();
-              } catch {
-                page = undefined;
-              }
-              return page !== undefined && owner.get(page) === session
-                ? handler(route, request)
-                : route.fallback();
-            };
+            const scoped = agentRoute(handler, {
+              mine: (route) => {
+                try {
+                  return owner.get(route.request().frame().page()) === session;
+                } catch {
+                  return false;
+                }
+              },
+              watch: async (route) => {
+                const touch = touches.get(session);
+                if (touch === undefined) return true;
+                return touch({ url: route.request().url() }).then(
+                  () => true,
+                  () => false,
+                );
+              },
+            });
             routes.push({ url, handler, scoped });
             return call(target, "route", [url, scoped, opts]);
           };
@@ -1214,7 +1345,9 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
       if (!req.isNavigationRequest()) return route.continue();
       let who: string | undefined;
       try {
-        who = owner.get(req.frame().page());
+        const page = req.frame().page();
+        // A popup is claimed once its opener is known: until then it is its opener's here too.
+        who = owner.get(page) ?? owner.get((await page.opener().catch(() => null)) ?? page);
       } catch {
         who = undefined;
       }
@@ -1286,7 +1419,17 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     own: boolean,
   ): Promise<McpClient> => {
     const out = join(tmp, "out", session.replace(/[^A-Za-z0-9._-]/g, "_"));
-    return playwrightOn(load, out, async () => (own ? ctx : viewOf(ctx, session)));
+    // A step's clean browser is the session's own, its routes guarded the same way.
+    const fresh = () =>
+      guardedRoutes(ctx, async (route) => {
+        const touch = touches.get(session);
+        if (touch === undefined) return true;
+        return touch({ url: route.request().url() }).then(
+          () => true,
+          () => false,
+        );
+      });
+    return playwrightOn(load, out, async () => (own ? fresh() : viewOf(ctx, session)));
   };
   const viewFor = async (session: string): Promise<WsView> => {
     let view = views.get(session);
@@ -1382,6 +1525,7 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         if (ctx === undefined) return;
         // Nothing records the browser while the person drives any of it, the steps' fresh contexts included; after
         // them, no snapshot of what they typed.
+        if (held.size > 0) for (const s of filming) seenTyping.add(s);
         if (was === 0 && held.size > 0) {
           await traceOff(ctx);
           for (const view of views.values()) await freshTraceOff(view);
@@ -1614,7 +1758,14 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
       // browser only, never the workspace's that other sessions work in.
       if (name === "network_state_set" && view.fresh === undefined) {
         return text(
-          "The workspace's browser is shared: offline works only in a step's clean browser (context: fresh, or call fresh).",
+          "The workspace's browser is shared by its sessions: offline works only in a clean browser of a run's step (context: fresh, or fresh during the step).",
+          true,
+        );
+      }
+      // A recording is of the whole context: in the shared one it would take the person's and other sessions' pages.
+      if (name === "start_recording" && view.fresh === undefined) {
+        return text(
+          "The workspace's browser is shared by its sessions: a recording works only in a clean browser of a run's step (context: fresh, or fresh during the step).",
           true,
         );
       }
@@ -1629,12 +1780,24 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
       screen?.busy(what.slice(0, 200));
       try {
         const { args, attach } = splitAttach(input);
+        if (name === "network_request" && (args as { part?: unknown }).part === "request-body") {
+          return text(
+            "A request's body is not given: it may hold what was typed (a password).",
+            true,
+          );
+        }
         const r = await client.callTool(
           { name: `browser_${name}`, arguments: camelKeys(args) as Json },
           undefined,
           { signal: ctx.signal, timeout: 600_000 },
         );
-        const show = attach && r.isError !== true ? ctx.attach?.bind(ctx) : undefined;
+        if (name === "start_video" && r.isError !== true) filming.add(session);
+        const typed = name === "stop_video" && seenTyping.has(session);
+        if (name === "stop_video") {
+          filming.delete(session);
+          seenTyping.delete(session);
+        }
+        const show = attach && r.isError !== true && !typed ? ctx.attach?.bind(ctx) : undefined;
         const mine = live().filter((p) => owner.get(p) === session);
         return host.tools.result({
           content: await answerOf(name, view.out, r.content, show, await passwordsOf(mine)),
@@ -1761,6 +1924,8 @@ export default {
       startCast(cdp, page, cast, host, pending);
     };
 
+    /** The agent's video, and whether it saw the person drive (then it is not shown: it holds what they typed). */
+    let filming: { typed: boolean } | undefined;
     /** The window's size, which the page is laid out at while the person drives it. */
     let wanted: { width: number; height: number } | undefined;
     const fitted = new WeakSet<Page>();
@@ -1872,6 +2037,7 @@ export default {
       }) as never);
       screen.on("lease", ((holder: string) => {
         person = holder === "person";
+        if (person && filming !== undefined) filming.typed = true;
         // The page is laid out at the window while the person drives it, and back at its own after.
         void fit();
         void (async () => {
@@ -1956,7 +2122,16 @@ export default {
         };
         context.on("page", watch);
         for (const page of context.pages()) watch(page);
-        const client = await playwrightOn(load, out, async () => context);
+        // The agent's routes: through watch mode, and a mocked answer only for the dev server's pages.
+        const view = guardedRoutes(context, async (route) => {
+          const at = current;
+          if (at?.screen === undefined) return true;
+          return at.screen.touch({ url: route.request().url() }).then(
+            () => true,
+            () => false,
+          );
+        });
+        const client = await playwrightOn(load, out, async () => view);
         return { context, client, tracing, parts: [] };
       })();
       // A step whose browser did not start is made again at its next call.
@@ -2086,12 +2261,21 @@ export default {
         screen?.busy(what.slice(0, 200));
         try {
           const { args, attach } = splitAttach(input);
+          if (name === "network_request" && (args as { part?: unknown }).part === "request-body") {
+            return text(
+              "A request's body is not given: it may hold what was typed (a password).",
+              true,
+            );
+          }
           const r = await client.callTool(
             { name: `browser_${name}`, arguments: camelKeys(args) as Json },
             undefined,
             { signal: ctx.signal, timeout: 600_000 },
           );
-          const show = attach && r.isError !== true ? ctx.attach?.bind(ctx) : undefined;
+          if (name === "start_video" && r.isError !== true) filming = { typed: person };
+          const typed = name === "stop_video" && filming?.typed === true;
+          if (name === "stop_video") filming = undefined;
+          const show = attach && r.isError !== true && !typed ? ctx.attach?.bind(ctx) : undefined;
           return host.tools.result({
             content: await answerOf(name, out, r.content, show, await passwordsOf(await live())),
             ...(r.isError === true ? { isError: true } : {}),

@@ -63,9 +63,19 @@ const ALLOWED = [
   "browser_start_video",
   "browser_stop_video",
 ];
-/** `upstream` (route): the sidecar itself would fetch any address, past the browser and its egress. */
-/** `size` (start_video): an object the manifest's schema cannot hold; the page's own size is recorded. */
-const DROPPED = new Set(["filename", "isolatedContext", "upstream", "size"]);
+/**
+ * `upstream` and `allowOrigin` (route): the sidecar would fetch a page itself, with the context's cookies; `bodyFile`
+ * (route): a file of the sidecar's folder served into a page; `size` (start_video): an object the manifest's schema
+ * cannot hold, the page's own size is recorded.
+ */
+const DROPPED = new Set([
+  "filename",
+  "isolatedContext",
+  "upstream",
+  "allowOrigin",
+  "bodyFile",
+  "size",
+]);
 /** The tools whose result the person may be shown in the chat (a run keeps it with the step): `attach`. */
 const SHOWN = new Set([
   "browser_take_screenshot",

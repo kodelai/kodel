@@ -513,16 +513,29 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
         ask("host.screen.touch", { url: String((r as { url?: unknown })?.url ?? "") }),
     });
   }
-  ctx.attach = (file: unknown) => {
+  ctx.attach = async (file: unknown) => {
     const f = (file ?? {}) as { name?: unknown; mime?: unknown; bytes?: unknown };
-    // Bytes go over the wire as base64: JSON has no place for a Uint8Array.
-    const bytes =
+    const raw =
       f.bytes instanceof Uint8Array
-        ? { $bytes: toBase64(f.bytes) }
+        ? f.bytes
         : typeof f.bytes === "string"
-          ? { $bytes: toBase64(new TextEncoder().encode(f.bytes)) }
-          : f.bytes;
-    return ask("host.attach", { file: { name: f.name, mime: f.mime, bytes } });
+          ? new TextEncoder().encode(f.bytes)
+          : undefined;
+    // Bytes go over the wire as base64 (JSON has no place for a Uint8Array); a large file goes in parts, by
+    // reference, as a large body of a request does: one line of the protocol holds 4 MB at most.
+    if (raw === undefined || raw.length <= fetchInline) {
+      const bytes = raw === undefined ? f.bytes : { $bytes: toBase64(raw) };
+      return ask("host.attach", { file: { name: f.name, mime: f.mime, bytes } });
+    }
+    let blob: string | undefined;
+    for (let at = 0; at < raw.length; at += fetchInline) {
+      const r = (await ask("host.blob.put", {
+        ...(blob === undefined ? {} : { blob }),
+        data: toBase64(raw.subarray(at, at + fetchInline)),
+      })) as { blob?: unknown };
+      blob = String(r?.blob ?? "");
+    }
+    return ask("host.attach", { file: { name: f.name, mime: f.mime, bytes: { $blob: blob } } });
   };
   if (w.check !== null && typeof w.check === "object") ctx.check = deepFreeze({ ...w.check });
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;

@@ -58,6 +58,9 @@ export const DRAFT_ID = /^[0-9a-f]{32}$/;
 const DRAFTS = ".drafts";
 /** The folder of the agents' files, by session: a name no project id can have either. */
 const AGENTS = ".agents";
+/** What one session's tools may show the person, in all (each file under the 20 MB of any). */
+const AGENT_FILES_MAX = 200;
+const AGENT_FILES_BYTES = 500 * 1024 * 1024;
 
 export type ChatFileCode =
   | "too_large"
@@ -222,6 +225,24 @@ export class ChatFileStore {
     rawName: string,
     bytes: Uint8Array,
   ): Promise<ChatFileDescriptor> {
+    // An agent's tools cannot fill the node's disk: a session keeps so many files, so many bytes.
+    const dir = ownerDir(this.root, owner);
+    let count = 0;
+    let held = 0;
+    for (const entry of await readdir(dir).catch(() => [] as string[])) {
+      if (!entry.endsWith(".bin")) continue;
+      count += 1;
+      held += (await stat(join(dir, entry)).catch(() => undefined))?.size ?? 0;
+    }
+    if (count >= AGENT_FILES_MAX) {
+      throw new ChatFileError("too_many", `a session keeps at most ${AGENT_FILES_MAX} shown files`);
+    }
+    if (held + bytes.length > AGENT_FILES_BYTES) {
+      throw new ChatFileError(
+        "too_large",
+        "the shown files of this session are too large together",
+      );
+    }
     const descriptor = await this.upload(
       owner,
       rawName,

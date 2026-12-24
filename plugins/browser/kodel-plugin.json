@@ -916,10 +916,6 @@
             "type": "string",
             "description": "Response body (text or JSON string)"
           },
-          "body_file": {
-            "type": "string",
-            "description": "Path to a file with the response body, read again for each request. Content-Type follows the file extension. Relative file names are resolved against the workspace root."
-          },
           "content_type": {
             "type": "string",
             "description": "Content-Type header (e.g., \"application/json\", \"text/html\")"
@@ -934,10 +930,6 @@
           "remove_headers": {
             "type": "string",
             "description": "Comma-separated list of header names to remove from request"
-          },
-          "allow_origin": {
-            "type": "string",
-            "description": "Access-Control-Allow-Origin header to set on the response, \"*\" or an origin like \"https://example.com\". Applies to mocked, upstream and real responses."
           }
         },
         "required": ["pattern"]
