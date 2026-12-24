@@ -451,20 +451,45 @@ function saveInPage(name: string, file: Blob): Promise<void> {
 
 /** A file at full size over the window (a picture, or a text): a click outside it, Escape or the cross closes it. */
 function Viewer(props: { opened: Opened; onSave: () => void; onClose: () => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  // The video over the whole window, where the page may not take the screen (a webview, a phone's browser).
+  const [fill, setFill] = useState(false);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") props.onClose();
+      if (e.key !== "Escape") return;
+      if (fill) setFill(false);
+      else props.onClose();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [props.onClose]);
+  }, [props.onClose, fill]);
+  const full = async () => {
+    const v = video.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    if (v === null) return;
+    if (document.fullscreenEnabled && typeof v.requestFullscreen === "function") {
+      // A page that may not take the screen can neither take it nor say so: half a second tells.
+      const took = await Promise.race([
+        v.requestFullscreen().then(
+          () => document.fullscreenElement !== null,
+          () => false,
+        ),
+        new Promise<boolean>((done) => setTimeout(() => done(false), 500)),
+      ]);
+      if (took || document.fullscreenElement !== null) return;
+    } else if (typeof v.webkitEnterFullscreen === "function") {
+      // iOS plays it in its own player
+      v.webkitEnterFullscreen();
+      return;
+    }
+    setFill(true);
+  };
   const { opened } = props;
   const stay = (e: Event) => e.stopPropagation();
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes it, from the listener above
     // biome-ignore lint/a11y/noStaticElementInteractions: a click outside the file closes it
     <div
-      class="ws-viewer"
+      class={`ws-viewer${fill ? " fill" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={opened.name}
@@ -478,7 +503,17 @@ function Viewer(props: { opened: Opened; onSave: () => void; onClose: () => void
         <img class="ws-viewer-img" src={opened.url} alt={opened.name} onClick={stay} />
       ) : opened.kind === "video" ? (
         // biome-ignore lint/a11y/useMediaCaption: a recording of a browser has no captions
-        <video class="ws-viewer-video" src={opened.url} controls autoPlay onClick={stay} />
+        <video
+          ref={video}
+          class="ws-viewer-video"
+          src={opened.url}
+          controls
+          // the bar's Full screen does it, and falls back to the window where the page may not take the screen
+          controlsList="nofullscreen"
+          autoPlay
+          playsInline
+          onClick={stay}
+        />
       ) : (
         // biome-ignore lint/a11y/useKeyWithClickEvents: the text itself is not a control
         // biome-ignore lint/a11y/noStaticElementInteractions: a click on the text keeps it open, to select it
@@ -490,6 +525,15 @@ function Viewer(props: { opened: Opened; onSave: () => void; onClose: () => void
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a click on the bar keeps the file open */}
       <div class="ws-viewer-bar" onClick={stay}>
         <span class="ws-viewer-name">{opened.name}</span>
+        {opened.kind === "video" ? (
+          <button
+            type="button"
+            class="ws-btn quiet ws-viewer-save"
+            onClick={() => (fill ? setFill(false) : void full())}
+          >
+            {fill ? "Exit full screen" : "Full screen"}
+          </button>
+        ) : null}
         <button type="button" class="ws-btn quiet ws-viewer-save" onClick={props.onSave}>
           Download
         </button>
