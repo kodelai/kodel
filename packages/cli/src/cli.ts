@@ -2588,6 +2588,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
+      readSkills: async (scope, project) => {
+        const local = await import("@kodel-ai/local");
+        return local.sourceSkills(
+          base,
+          scope,
+          project === undefined
+            ? undefined
+            : projectSkills({
+                root: project.path,
+                env: { ...(env.environment ?? process.env), KODEL_STATE_DIR: base },
+              }),
+        );
+      },
       skillProposal: async (id) => {
         const local = await import("@kodel-ai/local");
         const p = await local.readSkillProposal(base, id);

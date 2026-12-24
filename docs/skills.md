@@ -151,7 +151,10 @@ name. A run already going keeps the version it pinned. The routes are `GET /v1/p
 ## Proposals
 
 An agent never writes a skill. The node's manager proposes one with `skill_propose_change`: a new skill or a change of
-one, for a project or for the node, with its description, roles, instructions, files and why. The proposal waits in
+one, for a project or for the node, with its description, roles, instructions, files and why. It reads the skills as
+they are now with `skill_read` (the list of a source without `name`, every file of one with it), so a change starts
+from the text there is. A change keeps what it does not name: the other files of the skill and the other keys of its
+frontmatter. The proposal waits in
 `<state base>/skills/proposals/<id>.json` (its id is `skp_…`) and no agent is given it. A person accepts or drops it:
 
 - in the manager's conversation: the proposal is shown there as a short card (`show_skill_proposal` shows it again while

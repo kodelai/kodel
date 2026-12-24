@@ -68,6 +68,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "pipeline_resolve",
     "settings_docs",
     "settings_get",
+    "skill_read",
     "task_get",
     "task_list",
     "task_schema",

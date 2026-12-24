@@ -580,7 +580,8 @@ differences are meant:
 - `skill_propose_change` proposes a new skill, or a change of one, for a project or for the node (`docs/skills.md`,
   "Proposals"); like a plugin's proposal it needs no right of a project: no agent is given the skill until a person
   accepts it. It shows the proposal as a card (`show_skill_proposal` shows it again), from which the person reads the
-  text and accepts or discards it;
+  text and accepts or discards it. `skill_read` reads the skills of the node or of a project as they are now (the group
+  `see`), so a change starts from the text there is;
 - `settings_docs` and `settings_get` read the docs of the settings and their values, of the node or of a project
   (`docs/settings.md`); a credential shows only whether it is stored. `settings_propose_change` keeps a proposal of
   settings and shows it as a card (`show_settings_proposal` shows it again), where the person changes values, leaves

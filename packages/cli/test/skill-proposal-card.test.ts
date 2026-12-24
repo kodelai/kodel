@@ -1,6 +1,6 @@
 /** A skill the node's manager proposes is shown as a card in its conversation (`docs/skills.md`, "Proposals"). */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,11 +8,13 @@ import {
   proposeSkill,
   readSkillProposal,
   skillProposalCard,
+  sourceSkills,
 } from "@kodel-ai/local";
 import {
   type CardShow,
   checkCardShow,
   LOCAL_ONLY_TOOLS,
+  MCP_TOOL_RIGHTS,
   NO_MANAGER_RIGHTS,
   type NodeProjectRef,
 } from "@kodel-ai/pipeline-core";
@@ -21,6 +23,7 @@ import {
   MANAGER_NODE_TOOL_NAMES,
   type ManagerNodeDeps,
   SKILL_PROPOSE_TOOL,
+  SKILL_READ_TOOL,
 } from "../src/manager-node-server";
 
 let base: string;
@@ -45,6 +48,7 @@ const managerDeps = (over: Partial<ManagerNodeDeps> = {}): ManagerNodeDeps => ({
     const p = await readSkillProposal(base, id);
     return p === undefined ? undefined : skillProposalCard(p);
   },
+  readSkills: (scope) => sourceSkills(base, scope),
   ...over,
 });
 
@@ -119,5 +123,46 @@ describe("skl6 a proposed skill as a card", () => {
   test("skl6_the_card_tool_is_served_and_only_where_a_card_can_be_shown", () => {
     expect(MANAGER_NODE_TOOL_NAMES).toContain("show_skill_proposal");
     expect(LOCAL_ONLY_TOOLS).toContain("show_skill_proposal");
+  });
+});
+
+describe("skl6 the manager reads a skill before it changes it", () => {
+  test("skl6_skill_read_lists_the_skills_and_gives_every_file_of_one", async () => {
+    const folder = join(base, "skills", "node", "changelog");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "SKILL.md"),
+      "---\nname: changelog\ndescription: Use for a changelog\nroles: [manager]\nlicense: MIT\n---\n\n1. Read.\n",
+    );
+    await writeFile(join(folder, "checklist.md"), "- keep it short\n");
+    const deps = managerDeps();
+    const list = await callManagerNodeTool(deps, SKILL_READ_TOOL, { scope: "node" });
+    expect(list).toMatchObject({
+      ok: true,
+      skills: [
+        {
+          ref: "node.changelog",
+          description: "Use for a changelog",
+          roles: ["manager"],
+          files: ["SKILL.md", "checklist.md"],
+        },
+      ],
+    });
+    const one = (await callManagerNodeTool(deps, SKILL_READ_TOOL, {
+      scope: "node",
+      name: "changelog",
+    })) as { ok: boolean; version: string; files: { path: string; text: string }[] };
+    expect(one.ok).toBe(true);
+    expect(one.version).toMatch(/^[0-9a-f]{64}$/);
+    expect(one.files.find((f) => f.path === "SKILL.md")?.text).toContain("license: MIT");
+    expect(
+      await callManagerNodeTool(deps, SKILL_READ_TOOL, { scope: "node", name: "nope" }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+    expect(
+      await callManagerNodeTool(deps, SKILL_READ_TOOL, { scope: "project", project: "elsewhere" }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+    // Only reads: any token that sees the node may call it.
+    expect(MCP_TOOL_RIGHTS.skill_read).toBe("see");
+    expect(MANAGER_NODE_TOOL_NAMES).toContain(SKILL_READ_TOOL);
   });
 });

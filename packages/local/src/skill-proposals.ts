@@ -339,6 +339,20 @@ export async function acceptSkillProposal(
   return accepted;
 }
 
+/** The folder a source keeps its skills in: the node's, or the project's as its `skills.store` says. */
+async function sourceDir(
+  base: string,
+  scope: "project" | "node",
+  skills?: LocalSkills,
+): Promise<string | undefined> {
+  if (scope === "node") return join(base, "skills", "node");
+  const place = await skills?.place();
+  if (place === undefined) return undefined;
+  return place.store === "project"
+    ? join(place.root, ...PROJECT_SKILLS_DIR.split("/"))
+    : place.homeDir;
+}
+
 /** The files of a project's or the node's skill as it is now, or nothing when there is none. */
 export async function currentSkillFiles(
   base: string,
@@ -346,18 +360,51 @@ export async function currentSkillFiles(
   name: string,
   skills?: LocalSkills,
 ): Promise<SkillFile[] | undefined> {
-  let dir: string;
-  if (scope === "node") dir = join(base, "skills", "node", name);
-  else {
-    const place = await skills?.place();
-    if (place === undefined) return undefined;
-    dir =
-      place.store === "project"
-        ? join(place.root, ...PROJECT_SKILLS_DIR.split("/"), name)
-        : join(place.homeDir, name);
-  }
-  const read = await readSkillDir(dir).catch(() => undefined);
+  const dir = await sourceDir(base, scope, skills);
+  if (dir === undefined) return undefined;
+  const read = await readSkillDir(join(dir, name)).catch(() => undefined);
   return read !== undefined && "files" in read ? read.files : undefined;
+}
+
+/** One skill of a source as its folder is now: what a change of it starts from. */
+export interface SourceSkill {
+  name: string;
+  /** The hash of its files: the version a change names. */
+  version: string;
+  description?: string;
+  roles?: ("worker" | "manager")[];
+  files: SkillFile[];
+  /** Why it is no skill agents are given as it is. */
+  problems?: string[];
+}
+
+/** The skills of the node or of a project, as their folders are now (a repository's working copy included). */
+export async function sourceSkills(
+  base: string,
+  scope: "project" | "node",
+  skills?: LocalSkills,
+): Promise<SourceSkill[]> {
+  const dir = await sourceDir(base, scope, skills);
+  if (dir === undefined) return [];
+  const names = await readdir(dir, { withFileTypes: true }).then(
+    (all) => all.filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name),
+    () => [] as string[],
+  );
+  const out: SourceSkill[] = [];
+  for (const name of names.sort()) {
+    const read = await readSkillDir(join(dir, name)).catch(() => undefined);
+    if (read === undefined || !("files" in read)) continue;
+    const made = skillEntryOf(scope, name, read.files);
+    out.push({
+      name,
+      version: skillHash(read.files),
+      files: read.files,
+      ...("problems" in made
+        ? { problems: made.problems }
+        : { description: made.entry.description, roles: made.entry.roles }),
+    });
+  }
+  return out;
 }
 
 /**
