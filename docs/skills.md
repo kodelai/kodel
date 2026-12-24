@@ -119,9 +119,12 @@ judged from the runs on each side of it.
 A session with no run (the Worker mode of the window, a manager) gets a folder of its skills, made new from the role's
 catalog at every start: `<private home of the area>/kodel-skills/<session>.<random>/.claude/skills/<agent name>/` for
 a worker, `<manager home>/kodel-skills/manager.<random>/` for the node's manager (only the node's and kodel's skills of
-the manager role). The agent can write its home, so every folder on the way is checked to be no link before kodel
-writes or removes there, and the adapters keep the texts as kodel wrote them at the start: what the agent writes there
-later is not what a call of a skill sends. Each
+the manager role). Under a sandbox (`docs/sandbox.md`) `<private home>/kodel-skills` is closed to the agent's writes,
+as the read-only paths of a checkout are: kodel fills it while the session runs, so a link the agent swapped in there
+could send kodel's writes and removals outside the sandbox, and a skill the agent wrote there would be offered to its
+engine. Where the agent can write its home (no sandbox), every folder on the way is checked to be no link before kodel
+writes or removes there, and the adapters keep the texts as kodel wrote them: what the agent writes there is not what
+a call of a skill sends. Each
 engine gets it its way:
 
 | | the folder | `/<name> words` |
@@ -141,7 +144,9 @@ reads the record: a skill whose files in the folder have the hash it names is ta
 then on), one whose files do not is not, and the session keeps what it had of it. What was taken, changed or removed
 is told to the agent in a note before the person's words (`[kodel] The person changed the skills of this session while
 it runs: ...`, with the path of each new skill's `SKILL.md`), so it can use a new skill though its engine read its list
-of skills at the start.
+of skills at the start. Refills run one at a time in a process, and a skill's folder is written beside itself under a
+hidden name and renamed in place, so no listing takes a write that goes on. A message sent while a turn runs (steer)
+goes as it is: a `/<name>` there is not expanded, and the note waits for the next turn.
 
 A turn that begins with `/<name>` of one of the session's skills calls it. The window's field opens a menu at `/`
 (`GET /v1/projects/{id}/skills?role=worker`, `GET /v1/managers/skills`): the skills come in groups by source (project,

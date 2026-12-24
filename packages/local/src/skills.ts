@@ -14,7 +14,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   type CatalogSkill,
   KodelError,
@@ -45,11 +45,28 @@ import { parse } from "yaml";
 import { git } from "./git-run";
 import { type ProjectHome, projectHome, readProjectSettings } from "./project-settings";
 import { realPath } from "./real-path";
+import { SESSION_SKILLS_DIR } from "./sandbox/policy";
 import { resolveBase } from "./storage-paths";
 
 /** The version of a skill: the sha256 of its files (`skillContentKey`). */
 export const skillHash = (files: readonly SkillFile[]): string =>
   createHash("sha256").update(skillContentKey(files)).digest("hex");
+
+/**
+ * Runs one write of a shared file or folder of skills at a time in this process: two accepts of a person (two requests
+ * of the window, a save beside an accept) must not interleave their read and write.
+ */
+const serials = new Map<string, Promise<unknown>>();
+function serial<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const before = serials.get(key) ?? Promise.resolve();
+  const next = before.then(run, run);
+  const kept = next.catch(() => undefined);
+  serials.set(key, kept);
+  void kept.then(() => {
+    if (serials.get(key) === kept) serials.delete(key);
+  });
+  return next;
+}
 
 /** A skill's folder relative to its source: `.kodel/skills` in a repository. */
 export const PROJECT_SKILLS_DIR = ".kodel/skills";
@@ -76,15 +93,22 @@ export async function readSkillDir(
     for (const name of names) {
       if (files.length > SKILL_MAX_FILES || bytes > SKILL_MAX_BYTES) return;
       const path = prefix === "" ? name : `${prefix}/${name}`;
-      const info = await lstat(join(at, name));
-      if (info.isSymbolicLink()) {
+      // A file that goes while the folder is read (a save renames the folder aside) is a folder that cannot be read.
+      const info = await lstat(join(at, name)).catch(() => undefined);
+      if (info === undefined) {
+        problems.push(`cannot read ${path}`);
+      } else if (info.isSymbolicLink()) {
         problems.push(`"${path}" is a link; a skill keeps files only`);
       } else if (info.isDirectory()) {
         await walk(join(at, name), path);
       } else if (info.isFile()) {
         bytes += info.size;
         if (bytes > SKILL_MAX_BYTES) break;
-        const raw = await readFile(join(at, name));
+        const raw = await readFile(join(at, name)).catch(() => undefined);
+        if (raw === undefined) {
+          problems.push(`cannot read ${path}`);
+          continue;
+        }
         try {
           files.push({ path, text: decoder.decode(raw) });
         } catch {
@@ -331,13 +355,15 @@ export async function acceptSkillVersion(
 ): Promise<void> {
   if (!/^[0-9a-f]{64}$/.test(hash))
     throw new KodelError("INVALID_ARGUMENTS", "not a version of a skill");
-  const versions = await readAcceptedVersions(homeDir);
-  const list = [...(versions[name] ?? []).filter((h) => h !== hash), hash].slice(-50);
-  versions[name] = list;
-  const dir = await safeFolder(join(homeDir, ".."), ["skills"]);
-  const tmp = join(dir, `.accepted.${randomUUID()}.tmp`);
-  await writeFile(tmp, `${JSON.stringify({ v: 1, versions }, null, 1)}\n`, { mode: 0o600 });
-  await rename(tmp, acceptedFile(homeDir));
+  await serial(`accepted:${homeDir}`, async () => {
+    const versions = await readAcceptedVersions(homeDir);
+    const list = [...(versions[name] ?? []).filter((h) => h !== hash), hash].slice(-50);
+    versions[name] = list;
+    const dir = await safeFolder(join(homeDir, ".."), ["skills"]);
+    const tmp = join(dir, `.accepted.${randomUUID()}.tmp`);
+    await writeFile(tmp, `${JSON.stringify({ v: 1, versions }, null, 1)}\n`, { mode: 0o600 });
+    await rename(tmp, acceptedFile(homeDir));
+  });
 }
 
 /** The node's folder of skills and the store under the state base. */
@@ -584,10 +610,10 @@ export class LocalSkills {
     shared = false,
     /** The engine whose names a plugin's tools take (`toolName`), kept so a later refill names them the same. */
     engine?: string,
-  ): Promise<{ dir: string; names: string[]; record: string }> {
+  ): Promise<{ dir: string; names: string[]; record?: string }> {
     // The home is the session's: its agent can write there. The folder is made new at every start, every part of
     // its way checked to be a folder and no link, so a link an agent left cannot send a write or a removal elsewhere.
-    const parent = await safeFolder(home, ["kodel-skills"]);
+    const parent = await safeFolder(home, [SESSION_SKILLS_DIR]);
     for (const old of await readdir(parent).catch(() => [] as string[])) {
       if (old !== session && !old.startsWith(`${session}.`)) continue;
       if (shared) {
@@ -611,8 +637,16 @@ export class LocalSkills {
       ...(this.options.root === undefined ? {} : { root: this.options.root }),
       ...(engine === undefined ? {} : { engine }),
     };
-    await writeLiveCatalog(this.base, record).catch(() => undefined);
-    return { dir: join(dir, "..", ".."), names, record: liveFile(this.base, record) };
+    // No record kept, none given: an adapter with no record reads the folder once, as kodel wrote it now.
+    const kept = await writeLiveCatalog(this.base, record).then(
+      () => true,
+      () => false,
+    );
+    return {
+      dir: join(dir, "..", ".."),
+      names,
+      ...(kept ? { record: liveFile(this.base, record) } : {}),
+    };
   }
 
   /**
@@ -652,7 +686,9 @@ export class LocalSkills {
     }
     // A skill that is no longer given leaves; `rm` removes a link itself and never what it names.
     for (const old of await readdir(dir).catch(() => [] as string[])) {
-      if (!wanted.has(old)) await rm(join(dir, old), { recursive: true, force: true });
+      // `.<name>.<id>.tmp` and `.old` are a write of `writeSkillDir` going on, never a skill.
+      if (!wanted.has(old) && !old.startsWith("."))
+        await rm(join(dir, old), { recursive: true, force: true });
     }
     for (const [name, files] of wanted) {
       const hash = skillHash(files);
@@ -813,6 +849,15 @@ export async function refreshLiveCatalogs(
   ) => { skills: LocalSkills; toolName?: (plugin: string, tool: string) => string } | undefined,
   now = Date.now(),
 ): Promise<number> {
+  // One refill at a time: two at once would remove each other's writes and keep a record of the older catalog.
+  return serial(`live:${base}`, () => refreshAll(base, open, now));
+}
+
+async function refreshAll(
+  base: string,
+  open: Parameters<typeof refreshLiveCatalogs>[1],
+  now: number,
+): Promise<number> {
   let refreshed = 0;
   for (const name of await readdir(liveDir(base)).catch(() => [] as string[])) {
     if (!name.endsWith(".json")) continue;
@@ -825,7 +870,7 @@ export async function refreshLiveCatalogs(
       ),
     );
     const session =
-      record === undefined ? undefined : join(record.home, "kodel-skills", record.folder);
+      record === undefined ? undefined : join(record.home, SESSION_SKILLS_DIR, record.folder);
     const there = session === undefined ? undefined : await lstat(session).catch(() => undefined);
     if (
       record === undefined ||
@@ -842,7 +887,7 @@ export async function refreshLiveCatalogs(
       const opened = open(record);
       if (opened === undefined) continue;
       // Every part of the way checked again: the home is the agent's, it may have planted a link since.
-      const parent = await safeFolder(record.home, ["kodel-skills"]);
+      const parent = await safeFolder(record.home, [SESSION_SKILLS_DIR]);
       const dir = await safeFolder(parent, [record.folder, ".claude", "skills"]);
       const { given } = await opened.skills.fillCatalog(dir, record.role, opened.toolName);
       // Written after the folder: an adapter that reads it first finds files the record does not name yet, and waits.
@@ -883,14 +928,16 @@ export async function safeFolder(base: string, parts: readonly string[]): Promis
 
 /** Write a skill's files into a folder, replacing what was there (a person's save, an accepted proposal). */
 export async function writeSkillDir(dir: string, files: readonly SkillFile[]): Promise<void> {
-  const tmp = `${dir}.${randomUUID()}.tmp`;
+  // Beside the folder and hidden (a leading dot): no listing of a source takes a write that goes on for a skill.
+  const aside = (end: string) => join(dirname(dir), `.${basename(dir)}.${randomUUID()}.${end}`);
+  const tmp = aside("tmp");
   await mkdir(tmp, { recursive: true, mode: 0o700 });
   for (const file of files) {
     const path = join(tmp, ...file.path.split("/"));
     await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
     await writeFile(path, file.text, { mode: 0o600 });
   }
-  const old = `${dir}.${randomUUID()}.old`;
+  const old = aside("old");
   let had = false;
   try {
     await rename(dir, old);

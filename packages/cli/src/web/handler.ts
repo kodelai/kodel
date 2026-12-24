@@ -3919,7 +3919,7 @@ export function createHandler(options: HandlerOptions): Handler {
           return json(200, { ok: true, engines: await service.engines() });
         case "GET /v1/managers/skills": {
           const listed = (await service.skills?.()) ?? { skills: [], shadowed: [], problems: [] };
-          return json(200, { ok: true, ...listed });
+          return json(200, { ok: true, ...redactDeep(listed, (t) => redactText(t)) });
         }
         case "GET /v1/node/manager": {
           if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
@@ -5130,7 +5130,11 @@ export function createHandler(options: HandlerOptions): Handler {
     try {
       switch (key) {
         case "GET /v1/skills/proposals":
-          return json(200, { ok: true, proposals: await proposals.list() });
+          // `current` is read from the folders as they are (a repository's working copy): redacted like every read.
+          return json(200, {
+            ok: true,
+            proposals: redactDeep(await proposals.list(), (t) => redactText(t)),
+          });
         case "POST /v1/skills/proposals/{proposal}/accept": {
           const done = await proposals.accept(params.proposal ?? "");
           options.audit(`${who} accepted the skill proposal ${params.proposal ?? ""}: ${done.ref}`);

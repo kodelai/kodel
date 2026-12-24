@@ -53,6 +53,7 @@ import {
   canonicalPath,
   type DiskPolicy,
   PRIVATE_HOMES,
+  SESSION_SKILLS_DIR,
   sandboxEnvOverrides,
 } from "./policy";
 
@@ -366,6 +367,8 @@ class DockerSandbox implements ProcessSandbox {
     const homes = join(this.stateBase, PRIVATE_HOMES);
     makeRealDir(homes, policy.privateHome);
     makeRealDir(homes, policy.privateTmp);
+    // Closed to the agent's writes (`SESSION_SKILLS_DIR`): there before the mount, so it is never the agent's.
+    makeRealDir(homes, join(policy.privateHome, SESSION_SKILLS_DIR));
     for (const m of policy.allowReadWrite) {
       if (!existsSync(m)) mkdirSync(m, { recursive: true, mode: 0o700 });
     }

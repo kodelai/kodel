@@ -339,18 +339,33 @@ export async function acceptSkillProposal(
   return accepted;
 }
 
-/** The folder a source keeps its skills in: the node's, or the project's as its `skills.store` says. */
+/**
+ * The folder a source keeps its skills in: the node's, or the project's as its `skills.store` says, as a folder kodel
+ * trusts (`top`) and the parts under it. A repository's working copy may hold links (an agent's commit, a clone): no
+ * part of the way is followed when it is one, so a read never leaves the source.
+ */
 async function sourceDir(
   base: string,
   scope: "project" | "node",
   skills?: LocalSkills,
-): Promise<string | undefined> {
-  if (scope === "node") return join(base, "skills", "node");
+): Promise<{ top: string; parts: string[] } | undefined> {
+  if (scope === "node") return { top: base, parts: ["skills", "node"] };
   const place = await skills?.place();
   if (place === undefined) return undefined;
   return place.store === "project"
-    ? join(place.root, ...PROJECT_SKILLS_DIR.split("/"))
-    : place.homeDir;
+    ? { top: place.root, parts: PROJECT_SKILLS_DIR.split("/") }
+    : { top: place.homeDir, parts: [] };
+}
+
+/** `<top>/<parts...>` when every part is a folder of its own and no link; undefined otherwise. */
+async function folderNoLinks(top: string, parts: readonly string[]): Promise<string | undefined> {
+  let at = top;
+  for (const part of parts) {
+    at = join(at, part);
+    const info = await lstat(at).catch(() => undefined);
+    if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return undefined;
+  }
+  return at;
 }
 
 /** The files of a project's or the node's skill as it is now, or nothing when there is none. */
@@ -360,9 +375,11 @@ export async function currentSkillFiles(
   name: string,
   skills?: LocalSkills,
 ): Promise<SkillFile[] | undefined> {
-  const dir = await sourceDir(base, scope, skills);
+  const source = await sourceDir(base, scope, skills);
+  if (source === undefined) return undefined;
+  const dir = await folderNoLinks(source.top, [...source.parts, name]);
   if (dir === undefined) return undefined;
-  const read = await readSkillDir(join(dir, name)).catch(() => undefined);
+  const read = await readSkillDir(dir).catch(() => undefined);
   return read !== undefined && "files" in read ? read.files : undefined;
 }
 
@@ -384,7 +401,8 @@ export async function sourceSkills(
   scope: "project" | "node",
   skills?: LocalSkills,
 ): Promise<SourceSkill[]> {
-  const dir = await sourceDir(base, scope, skills);
+  const source = await sourceDir(base, scope, skills);
+  const dir = source === undefined ? undefined : await folderNoLinks(source.top, source.parts);
   if (dir === undefined) return [];
   const names = await readdir(dir, { withFileTypes: true }).then(
     (all) => all.filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name),

@@ -68,6 +68,9 @@ export async function readEditableSkill(
   checkName(name);
   const target = await skillTarget(base, scope, name, skills);
   const dir = await skillTargetDir(target);
+  // The folders above are checked; the skill's own may be a link of a repository's working copy, never followed.
+  const info = await lstat(dir).catch(() => undefined);
+  if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return undefined;
   const read = await readSkillDir(dir).catch(() => undefined);
   if (read === undefined || !("files" in read)) return undefined;
   const head = read.files.find((f) => f.path === SKILL_FILE);

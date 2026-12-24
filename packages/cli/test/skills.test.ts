@@ -165,6 +165,32 @@ describe("skl1b the skills of a session", () => {
     expect(sessionSkillCall("/changelog", live?.skills)).toBeUndefined();
   });
 
+  test("skl1b_two_refills_at_once_leave_the_folder_and_the_record_in_step", async () => {
+    const env = { ...process.env, KODEL_STATE_DIR: state };
+    const made = await projectSkills({ env })?.writeSessionCatalog(
+      dir,
+      "m1",
+      "manager",
+      undefined,
+      true,
+    );
+    const live = await liveSessionSkills({ dir: made?.dir ?? "", record: made?.record ?? "" });
+    for (const name of ["one", "two"]) {
+      const node = join(state, "skills", "node", name);
+      await mkdir(node, { recursive: true });
+      await writeFile(
+        join(node, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Use for ${name}\nroles: [manager]\n---\n`,
+      );
+    }
+    // Two accepts of the person at once (two requests of the window): each refills every session.
+    await Promise.all([refreshSessionSkills(env), refreshSessionSkills(env)]);
+    const root = sessionSkillsRoot(made?.dir ?? "");
+    expect((await readdir(root)).filter((n) => n.startsWith("."))).toEqual([]);
+    const change = await live?.refresh();
+    expect(change?.added.map((a) => a.name).sort()).toEqual(["one", "two"]);
+  });
+
   test("skl1b_a_turn_that_begins_with_a_skill_name_calls_it", async () => {
     const skills = projectSkills({ env: { ...process.env, KODEL_STATE_DIR: state } });
     const made = await skills?.writeSessionCatalog(dir, "w1", "worker");

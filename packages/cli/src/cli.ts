@@ -71,6 +71,7 @@ import {
   sessionPlace,
   setAutostartPause,
   shareForward,
+  skillHash,
   type UnattendedEngines,
   unshareForward,
   worktreesDirOf,
@@ -5945,10 +5946,21 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           `project.${plain(name)} has no committed version that waits; kodel skill ls lists them`,
         );
       }
+      // What is accepted is the committed version, not the working copy: the person reads that one here.
+      const committed = await skills.committedFiles(name);
+      const version = pending.pending;
+      if (version === undefined || committed === undefined || skillHash(committed) !== version) {
+        throw new UserError(
+          `the committed version of project.${plain(name)} changed while it was read; run the command again`,
+        );
+      }
+      for (const file of committed) {
+        env.out(`--- ${plain(file.path)} (committed)\n${plain(redactText(file.text))}\n`);
+      }
       await mustConfirm(
-        `Accept the committed version ${pending.pending?.slice(0, 12) ?? ""} of project.${plain(name)}? Agents will follow it (kodel skill show is not yet given it; read it in the repository's .kodel/skills/${plain(name)}).`,
+        `Accept the committed version ${version.slice(0, 12)} of project.${plain(name)}, shown above? Agents will follow it.`,
       );
-      const done = await skills.acceptCommitted(name, pending.pending).catch((error: unknown) => {
+      const done = await skills.acceptCommitted(name, version).catch((error: unknown) => {
         if (error instanceof KodelError) throw new UserError(plain(error.message));
         throw error;
       });

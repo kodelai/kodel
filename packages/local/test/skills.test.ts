@@ -36,7 +36,9 @@ import {
   readSkillDir,
   saveSkill,
   skillProposalCard,
+  sourceSkills,
   updateProjectSettings,
+  writeSkillDir,
 } from "../src";
 
 let dir: string;
@@ -579,5 +581,35 @@ describe("skl4 a person writes a skill in the window", () => {
     const catalog = await skills().catalog("worker");
     expect(catalog.skills.map((s) => s.ref)).toContain("project.release-notes");
     expect(catalog.problems).toEqual([]);
+  });
+
+  test("skl6_a_source_read_follows_no_link_out_of_its_folder", async () => {
+    const away = await realpath(await mkdtemp(join(tmpdir(), "kodel-skills-away-")));
+    await mkdir(join(away, "secret"), { recursive: true });
+    await writeFile(join(away, "secret", "SKILL.md"), "---\nname: secret\ndescription: x\n---\n");
+    // The node's folder of skills a link: nothing of where it leads is read.
+    await mkdir(join(state, "skills"), { recursive: true });
+    await symlink(away, join(state, "skills", "node"));
+    expect(await sourceSkills(state, "node")).toEqual([]);
+    expect(await currentSkillFiles(state, "node", "secret")).toBeUndefined();
+    // A skill's own folder a link: not read either.
+    await rm(join(state, "skills", "node"));
+    await mkdir(join(state, "skills", "node"));
+    await symlink(join(away, "secret"), join(state, "skills", "node", "secret"));
+    expect(await currentSkillFiles(state, "node", "secret")).toBeUndefined();
+    await rm(away, { recursive: true, force: true });
+  });
+
+  test("skl6_a_write_of_a_skill_going_on_is_hidden_from_every_listing", async () => {
+    const node = join(state, "skills", "node");
+    await writeSkillDir(join(node, "notes"), [
+      { path: "SKILL.md", text: "---\nname: notes\ndescription: Use for notes\n---\n" },
+    ]);
+    await writeSkillDir(join(node, "notes"), [
+      { path: "SKILL.md", text: "---\nname: notes\ndescription: Use for notes, again\n---\n" },
+    ]);
+    // No `<name>.<id>.tmp` or `.old` beside it: a write keeps them hidden and removes them.
+    expect(await readdir(node)).toEqual(["notes"]);
+    expect((await sourceSkills(state, "node")).map((s) => s.name)).toEqual(["notes"]);
   });
 });

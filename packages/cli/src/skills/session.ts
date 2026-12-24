@@ -40,6 +40,8 @@ function fillFromFolder(dir: string, out: Map<string, { path: string; text: stri
     return;
   }
   for (const name of names) {
+    // A hidden folder is a write of kodel's going on (`writeSkillDir`), never a skill.
+    if (name.startsWith(".")) continue;
     const path = join(root, name, "SKILL.md");
     try {
       out.set(name, { path, text: readFileSync(path, "utf8") });
