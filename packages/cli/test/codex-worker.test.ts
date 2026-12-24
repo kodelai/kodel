@@ -38,6 +38,7 @@ import {
   openEngineSocket,
   replayCodexStream,
 } from "../src/codex-worker";
+import { projectSkills, refreshSessionSkills } from "../src/skills";
 
 const made: string[] = [];
 const sessions: EngineSession[] = [];
@@ -431,6 +432,7 @@ async function startFake(
     configReadFails?: boolean;
     readOnly?: true;
     env?: Record<string, string>;
+    skills?: { dir: string; personal: boolean; record?: string };
   } = {},
 ) {
   const dir = temp("kodel-codex-sdk-");
@@ -486,6 +488,7 @@ async function startFake(
       ...(options.model === undefined ? {} : { model: options.model }),
       ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
       ...(options.resume === undefined ? {} : { resume: options.resume }),
+      ...(options.skills === undefined ? {} : { skills: options.skills }),
     },
     listener,
   );
@@ -605,6 +608,41 @@ describe("fhxb the live codex adapter", () => {
     expect(heard.native.some((raw) => raw.method === "item/agentMessage/delta")).toBe(true);
     expect(whole.isWhole({ method: "item/agentMessage/delta" })).toBe(false);
     expect(whole.isWhole({ method: "item/completed" })).toBe(true);
+  });
+
+  nodeTest("skl1b_codex_is_told_of_a_skill_accepted_while_it_runs", async () => {
+    const state = temp("kodel-codex-skills-state-");
+    const env = { ...process.env, KODEL_STATE_DIR: state };
+    const made = await projectSkills({ env })?.writeSessionCatalog(
+      temp("kodel-codex-skills-home-"),
+      "m1",
+      "manager",
+      undefined,
+      true,
+    );
+    const { fake, session, heard } = await startFake(
+      [{ steps: [{ say: "one" }] }, { steps: [{ say: "two" }] }],
+      { skills: { dir: made?.dir ?? "", personal: true, record: made?.record ?? "" } },
+    );
+    await session.ready;
+    session.send("hello");
+    await until(() => turnsDone(heard).length === 1);
+    // A person saves a node skill while the session runs.
+    const node = join(state, "skills", "node", "changelog");
+    mkdirSync(node, { recursive: true });
+    writeFileSync(
+      join(node, "SKILL.md"),
+      "---\nname: changelog\ndescription: Use for a changelog\nroles: [manager]\n---\n\n1. Read.\n",
+    );
+    await refreshSessionSkills(env);
+    session.send("/changelog for v2");
+    await until(() => turnsDone(heard).length === 2);
+    const turns = logged(fake, "turn_start") as { params: { input: Record<string, unknown>[] } }[];
+    expect(turns[0]?.params.input).toEqual([{ type: "text", text: "hello", text_elements: [] }]);
+    const second = turns[1]?.params.input ?? [];
+    expect(second[0]).toMatchObject({ type: "skill", name: "changelog" });
+    expect(String(second[1]?.text)).toContain("- new: /changelog: Use for a changelog");
+    expect(String(second[1]?.text).endsWith("for v2")).toBe(true);
   });
 
   nodeTest("fhxb_unknown_engine_event_is_skipped_not_fatal: a fake codex", async () => {

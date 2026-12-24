@@ -238,8 +238,10 @@ export interface SessionSdk {
   /**
    * The session's skills (`docs/skills.md`): a folder kodel filled for it (`<dir>/.claude/skills/<name>/`), given to
    * the engine its own way, and whether the person's own skills stay (`skills.personal` of the project's settings).
+   * `record` is kodel's record of that folder under the state base (what it wrote there, by hash): an adapter that
+   * reads the folder itself during the session takes only what the record names.
    */
-  skills?: { dir: string; personal: boolean };
+  skills?: { dir: string; personal: boolean; record?: string };
 }
 
 /** The sandbox a session's engine runs in (TASK-M4CA). An input of the holder, never stored. */
@@ -324,11 +326,14 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   if (session !== undefined && resume !== undefined)
     return "give at most one of sdk.session or sdk.resume";
   if (skills !== undefined) {
-    const { dir, personal, ...more } = (
+    const { dir, personal, record, ...more } = (
       typeof skills === "object" && skills !== null ? skills : { dir: undefined }
     ) as Record<string, unknown>;
     if (typeof dir !== "string" || dir === "" || typeof personal !== "boolean") {
       return "sdk.skills is not a folder of skills and whether the person's own stay";
+    }
+    if (record !== undefined && (typeof record !== "string" || record === "")) {
+      return "sdk.skills.record is not a file";
     }
     if (Object.keys(more).length > 0) return `sdk.skills.${Object.keys(more)[0]} is not known`;
   }

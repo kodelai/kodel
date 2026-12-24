@@ -547,11 +547,11 @@ export async function managerConnectorTools(
  */
 async function managerSkills(
   deps: Pick<NodeManagersDeps, "base" | "environment">,
-): Promise<{ skills?: { dir: string; personal: boolean } }> {
+): Promise<{ skills?: { dir: string; personal: boolean; record: string } }> {
   const skills = projectSkills({ env: { ...deps.environment, KODEL_STATE_DIR: deps.base } });
   if (skills === undefined) return {};
   try {
-    const { dir } = await skills.writeSessionCatalog(
+    const { dir, record } = await skills.writeSessionCatalog(
       ensureManagerHome(deps.base),
       "manager",
       "manager",
@@ -559,7 +559,7 @@ async function managerSkills(
       true,
     );
     // The person's own settings of claude stay as they were for the manager (its sign-in may come from them).
-    return { skills: { dir, personal: true } };
+    return { skills: { dir, personal: true, record } };
   } catch {
     return {};
   }

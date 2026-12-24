@@ -59,7 +59,13 @@ import {
   workerWaitCommand,
 } from "./claude-worker";
 import { dataUrlOf, engineFileLine, readEngineFile } from "./engine-files";
-import { loadSessionSkills, sessionSkillCall, skillCallAsText } from "./skills/session";
+import {
+  liveSessionSkills,
+  sessionSkillCall,
+  skillCallAsText,
+  skillsChangeNote,
+  withSkillsNote,
+} from "./skills/session";
 
 export const OPENCODE_ENGINE = "opencode";
 
@@ -1209,8 +1215,10 @@ export class OpencodeSdkAdapter implements EngineAdapter {
   }
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
-    // The session's skills as kodel wrote them now (`docs/skills.md`): a later write of the agent there is not read.
-    const sessionSkills = loadSessionSkills(request.skills);
+    // The session's skills as kodel wrote them (`docs/skills.md`): read again before a turn only where kodel's record
+    // says it wrote them anew, so a write of the agent there is never taken.
+    const live = await liveSessionSkills(request.skills);
+    const sessionSkills = live?.skills;
     const launch = opencodeLaunchOf(request.argv);
     if (!launch.ok) throw new Error(`the argv of opencode cannot be read: ${launch.problem}`);
     const id = request.resume ?? request.session;
@@ -1513,14 +1521,23 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       ready,
       send: (message, files) => {
         if (http === undefined || !readyNow) throw new Error("opencode has no session yet");
-        // opencode takes no folder of skills from kodel: `/<name>` of one of the session's is its text in the turn.
-        const call = sessionSkillCall(message, sessionSkills);
-        const said = call === undefined ? message : skillCallAsText(call);
-        void prompt(said, undefined, files).then((taken) => {
-          if (taken || gone) return;
-          listener.event({ type: "error", message: "opencode did not take the message" });
-          listener.event({ type: "turn.completed", status: "error" });
-        });
+        // A skill a person accepted since the last turn is told to the agent before this one.
+        void (live === undefined ? Promise.resolve(undefined) : live.refresh())
+          .catch(() => undefined)
+          .then((change) => {
+            // opencode takes no folder of skills from kodel: `/<name>` of one of the session's is its text in the turn.
+            const call = sessionSkillCall(message, sessionSkills);
+            const said = withSkillsNote(
+              change === undefined ? undefined : skillsChangeNote(change),
+              call === undefined ? message : skillCallAsText(call),
+            );
+            return prompt(said, undefined, files);
+          })
+          .then((taken) => {
+            if (taken || gone) return;
+            listener.event({ type: "error", message: "opencode did not take the message" });
+            listener.event({ type: "turn.completed", status: "error" });
+          });
       },
       steer: async (message, files) => {
         if (!reader.running) return false;

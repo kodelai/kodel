@@ -160,9 +160,10 @@ export interface EngineStart {
   /**
    * The session's skills (`docs/skills.md`): `<dir>/.claude/skills/<name>/SKILL.md`, filled by kodel. The adapter
    * gives the folder to the engine its way; a turn that begins with `/<name>` of one of them calls it. `personal`
-   * false: the engine leaves out the person's own skills where it can.
+   * false: the engine leaves out the person's own skills where it can. `record`: kodel's record of the folder under
+   * the state base, which says what it wrote there (an adapter that reads the folder during the session takes only that).
    */
-  skills?: { dir: string; personal: boolean };
+  skills?: { dir: string; personal: boolean; record?: string };
 }
 
 /** What the sandbox makes of one start of the engine's program. */

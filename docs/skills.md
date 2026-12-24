@@ -134,13 +134,20 @@ A skill a person changes while a session runs (a proposal accepted, a skill save
 accepted, in the window or the terminal) is written into the folder of every running session as well: kodel keeps
 where each folder is under `<state base>/skills/live/` (a record is dropped when its folder is gone or a week old),
 and writes the role's catalog there again, every folder on the way checked once more. Claude watches the folder and
-offers the skill in the same conversation; the window's `/` menu reads the list again. Codex and opencode keep the
-texts they were started with, so there the skill is given at the session's next start.
+offers the skill in the same conversation; the window's `/` menu reads the list again. The record also names, by the
+agent's name of each skill, the hash and description of what kodel wrote; the state base is closed to the agent, so the
+record is what kodel wrote whatever the agent did to its folder. Before each turn the adapter of codex and opencode
+reads the record: a skill whose files in the folder have the hash it names is taken (a `/<name>` call sends it from
+then on), one whose files do not is not, and the session keeps what it had of it. What was taken, changed or removed
+is told to the agent in a note before the person's words (`[kodel] The person changed the skills of this session while
+it runs: ...`, with the path of each new skill's `SKILL.md`), so it can use a new skill though its engine read its list
+of skills at the start.
 
 A turn that begins with `/<name>` of one of the session's skills calls it. The window's field opens a menu at `/`
 (`GET /v1/projects/{id}/skills?role=worker`, `GET /v1/managers/skills`): the skills come in groups by source (project,
 node, plugins, kodel), a word after `/` finds them by any part of the name or by their description, and with nothing typed
-a group shows its first eight with a row for the rest. A button of the window that starts kodel's
+a group shows its first eight with a row for the rest. The list shows the names; the picked skill (by the arrows or
+the pointer) is shown in full beside it, under it where the field is narrow: its description, source and roles. A button of the window that starts kodel's
 own skill (Design a pipeline) starts a session with `/kodel-design …`.
 
 ## Writing a skill

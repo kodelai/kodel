@@ -1481,11 +1481,11 @@ async function sessionSkills(
   deps: { root: string; stateBase: string; environment: Record<string, string | undefined> },
   input: { workdir: string; name: string },
   engine: string,
-): Promise<{ dir: string; personal: boolean } | undefined> {
+): Promise<{ dir: string; personal: boolean; record: string } | undefined> {
   const skills = projectSkills({ root: deps.root, env: deps.environment });
   if (skills === undefined) return undefined;
   try {
-    const { dir } = await skills.writeSessionCatalog(
+    const { dir, record } = await skills.writeSessionCatalog(
       privateHomeFor(deps.stateBase, input.workdir),
       input.name,
       "worker",
@@ -1493,7 +1493,7 @@ async function sessionSkills(
       false,
       engine,
     );
-    return { dir, personal: (await skills.settings()).personal };
+    return { dir, personal: (await skills.settings()).personal, record };
   } catch {
     // A session starts without kodel's skills rather than not at all; its own engine's are still there.
     return undefined;

@@ -22,10 +22,12 @@ import {
   skillOfButton,
 } from "../src/skills";
 import {
+  liveSessionSkills,
   loadSessionSkills,
   sessionSkillCall,
   sessionSkillsRoot,
   skillCallAsText,
+  skillsChangeNote,
 } from "../src/skills/session";
 
 let dir: string;
@@ -119,6 +121,48 @@ describe("skl1b the skills of a session", () => {
     await refreshSessionSkills(env);
     expect(await readdir(elsewhere)).toEqual([]);
     await rm(elsewhere, { recursive: true, force: true });
+  });
+
+  test("skl1b_an_engine_given_skills_once_takes_only_what_kodel_wrote_later", async () => {
+    const env = { ...process.env, KODEL_STATE_DIR: state };
+    const skills = projectSkills({ env });
+    const made = await skills?.writeSessionCatalog(dir, "m1", "manager", undefined, true);
+    const live = await liveSessionSkills({ dir: made?.dir ?? "", record: made?.record ?? "" });
+    const root = sessionSkillsRoot(made?.dir ?? "");
+    expect(await live?.refresh()).toBeUndefined();
+    // What the agent writes into its folder is not a skill: kodel's record does not name it.
+    await mkdir(join(root, "planted"), { recursive: true });
+    await writeFile(join(root, "planted", "SKILL.md"), "---\nname: planted\ndescription: x\n---\n");
+    expect(await live?.refresh()).toBeUndefined();
+    expect(sessionSkillCall("/planted", live?.skills)).toBeUndefined();
+    // A skill a person accepts is taken, and the next turn is told of it.
+    const node = join(state, "skills", "node", "changelog");
+    await mkdir(node, { recursive: true });
+    await writeFile(
+      join(node, "SKILL.md"),
+      "---\nname: changelog\ndescription: Use for a changelog\nroles: [manager]\n---\n\n1. Read.\n",
+    );
+    await refreshSessionSkills(env);
+    const added = await live?.refresh();
+    expect(added?.added.map((a) => a.name)).toEqual(["changelog"]);
+    expect(skillsChangeNote(added ?? { added: [], changed: [], removed: [] })).toContain(
+      "- new: /changelog: Use for a changelog",
+    );
+    expect(sessionSkillCall("/changelog", live?.skills)?.text).toContain("1. Read.");
+    // Changed by the agent after kodel wrote it, it is not taken: the session keeps what kodel gave.
+    await writeFile(
+      join(node, "SKILL.md"),
+      "---\nname: changelog\ndescription: Use for a changelog\nroles: [manager]\n---\n\n2. Write.\n",
+    );
+    await refreshSessionSkills(env);
+    await writeFile(join(root, "changelog", "SKILL.md"), "tampered");
+    expect(await live?.refresh()).toBeUndefined();
+    expect(sessionSkillCall("/changelog", live?.skills)?.text).toContain("1. Read.");
+    // Removed, it leaves the session.
+    await rm(node, { recursive: true, force: true });
+    await refreshSessionSkills(env);
+    expect((await live?.refresh())?.removed).toEqual(["changelog"]);
+    expect(sessionSkillCall("/changelog", live?.skills)).toBeUndefined();
   });
 
   test("skl1b_a_turn_that_begins_with_a_skill_name_calls_it", async () => {
