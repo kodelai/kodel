@@ -95,8 +95,11 @@ export interface StartedSession {
 
 /** What the automations need of the node's projects, engines and sessions. */
 export interface AutomationPorts {
-  /** Why what this runs cannot start now, or nothing; `skill_hash` of the skill it names. */
-  check(run: AutomationRun): Promise<{ problem?: string; skill_hash?: string }>;
+  /**
+   * Why what this runs cannot start now, or nothing; `skill_hash` of the skill it names. `opening`: the node has just
+   * begun and is still opening the project, so nothing is wrong and a planned start waits.
+   */
+  check(run: AutomationRun): Promise<{ problem?: string; skill_hash?: string; opening?: true }>;
   /** Why nothing planned starts there now though it could (the node or the project is paused). */
   held(run: AutomationRun): string | undefined;
   /** Whether a place is free for it, under the limits it shares with the queue. */
@@ -294,9 +297,10 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
     const at = now();
     if (!fresh && k.problem !== undefined && at - k.problem.at < PROBLEM_TTL_MS)
       return k.problem.text;
-    const { problem } = await ports
+    const { problem, opening } = await ports
       .check(k.automation.run)
-      .catch((error: unknown) => ({ problem: messageOf(error) }));
+      .catch((error: unknown) => ({ problem: messageOf(error), opening: undefined }));
+    if (opening === true) return fresh ? problem : undefined;
     const text = problem === undefined ? undefined : deps.redact(problem);
     k.problem = { at, ...(text === undefined ? {} : { text }) };
     return text;
@@ -394,9 +398,12 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
   /** Start the session of a start whose intention is on the disk. */
   const begin = async (k: Kept, start: AutomationStart): Promise<AutomationStart> => {
     const { waits_for: _w, waits_since: _s, ...ready } = start;
-    const checked = await ports
-      .check(start.run)
-      .catch((error: unknown) => ({ problem: messageOf(error), skill_hash: undefined }));
+    const checked = await ports.check(start.run).catch((error: unknown) => ({
+      problem: messageOf(error),
+      skill_hash: undefined,
+      opening: undefined,
+    }));
+    if (checked.opening === true && start.state === "queued") return start;
     if (checked.problem !== undefined) {
       return close(k, start, { outcome: "skipped", reason: checked.problem, cannot_start: true });
     }

@@ -126,7 +126,13 @@ export function automationPorts(input: AutomationPortsInput): AutomationPorts {
         if (view === undefined)
           return { problem: `The project ${run.project.id} is not on this node.` };
         if (view.state !== "active" && view.state !== "idle") {
-          return { problem: view.reason ?? `The project ${view.id} is not open.` };
+          return {
+            problem: view.reason ?? `The project ${view.id} is not open.`,
+            // Off with no reason: the node began a moment ago and has not come to it.
+            ...(view.state === "off" && view.reason === undefined
+              ? { opening: true as const }
+              : {}),
+          };
         }
       }
       const model = await modelProblem(run.engine, run.model);

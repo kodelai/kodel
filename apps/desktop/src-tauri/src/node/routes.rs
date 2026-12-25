@@ -656,10 +656,12 @@ mod tests {
         let p = constant("P");
         let r = constant("R").replace("${P}", &p);
         let w = constant("W").replace("${P}", &p);
+        let a = constant("A");
         let expand = |s: &str| {
             s.trim_matches(|c| c == '"' || c == '`')
                 .replace("${R}", &r)
                 .replace("${W}", &w)
+                .replace("${A}", &a)
                 .replace("${P}", &p)
         };
         let field = |line: &str, name: &str| -> Option<String> {

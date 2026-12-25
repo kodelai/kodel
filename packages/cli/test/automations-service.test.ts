@@ -33,6 +33,7 @@ class Sessions {
   held: string | undefined;
   room = true;
   unknown = false;
+  opening = false;
   seq = 0;
   constructor(private readonly now: () => number) {}
 
@@ -56,7 +57,11 @@ class Sessions {
   ports(): AutomationPorts {
     return {
       check: async () =>
-        this.problem === undefined ? { skill_hash: "h1" } : { problem: this.problem },
+        this.opening
+          ? { problem: "not open", opening: true }
+          : this.problem === undefined
+            ? { skill_hash: "h1" }
+            : { problem: this.problem },
       held: () => this.held,
       room: async () => this.room,
       start: async ({ ref, text }) => {
@@ -216,6 +221,21 @@ describe("the schedule", () => {
     expect(sessions.made).toHaveLength(1);
     expect(await starts(id)).toHaveLength(1);
     expect((await starts(id))[0]).toMatchObject({ state: "running" });
+  });
+
+  test("auto1_a_start_waits_while_the_node_still_opens_its_project", async () => {
+    const { id } = await service.create(spec(), true, "d");
+    await service.close();
+    at += HOUR;
+    sessions.opening = true;
+    service = await open();
+    await service.tick();
+    expect((await starts(id))[0]?.state).toBe("queued");
+    expect((await service.list()).automations[0]?.problem).toBeUndefined();
+    sessions.opening = false;
+    await service.tick();
+    expect((await starts(id)).map((s) => s.state)).toEqual(["running"]);
+    expect(sessions.made).toHaveLength(1);
   });
 
   test("auto1_an_intention_with_no_session_fails_and_is_not_tried_again", async () => {

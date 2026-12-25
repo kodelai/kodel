@@ -25,6 +25,7 @@ export interface ScopeRoute {
 const P = "/v1/projects/{id}";
 const R = `${P}/runs/{run}`;
 const W = `${P}/workers/{wid}`;
+const A = "/v1/automations/{automation}";
 
 export const SCOPE = [
   { method: "GET", path: "/", auth: "none" },
@@ -370,11 +371,7 @@ export const SCOPE = [
   { method: "GET", path: "/v1/automations/{automation}/starts/{start}", auth: "device" },
   { method: "POST", path: "/v1/automations/{automation}/starts/{start}/stop", auth: "device" },
   { method: "POST", path: "/v1/automations/{automation}/starts/{start}/seen", auth: "device" },
-  {
-    method: "GET",
-    path: "/v1/automations/{automation}/starts/{start}/artifacts/{artifact}/content",
-    auth: "device",
-  },
+  { method: "GET", path: `${A}/starts/{start}/artifacts/{artifact}/content`, auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
   // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
   { method: "GET", path: "/v1/skills/proposals", auth: "device" },
