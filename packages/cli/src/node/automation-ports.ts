@@ -351,5 +351,10 @@ export function automationPorts(input: AutomationPortsInput): AutomationPorts {
     },
 
     noSandbox: () => input.sandboxMode() === "none",
+
+    project: (id) => {
+      const view = input.projects().find((p) => p.id === id);
+      return { id, ...(view?.uuid === undefined ? {} : { uuid: view.uuid }) };
+    },
   };
 }

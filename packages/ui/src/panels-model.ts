@@ -262,6 +262,23 @@ export function closeRef(layout: Layout, ref: WinRef): Layout {
   return l;
 }
 
+/** Another window in the place of the shown one, on the same trail: a form gives way to what it made. */
+export function replaceRef(layout: Layout, from: WinRef, to: WinRef): Layout {
+  const l = copy(layout);
+  for (const p of panelsOf(l)) {
+    const tab = p.tabs[p.on];
+    if (tab === undefined || !sameRef(hereOf(p), from)) continue;
+    tab.trail.pop();
+    const before = tab.trail[tab.trail.length - 1];
+    if (before === undefined || !sameRef(before, to)) tab.trail.push(to);
+  }
+  return l;
+}
+
+/** Whether a tab holds it, shown or on the way back. */
+export const holdsRef = (l: Layout, ref: WinRef): boolean =>
+  panelsOf(l).some((p) => p.tabs.some((t) => t.trail.some((r) => sameRef(r, ref))));
+
 /**
  * When the columns are wider than `room` (a narrower window), they give way down to `PANEL_MIN` each, then the last
  * column goes under the one before it. The layout never grows back by itself: that is the person's to drag.

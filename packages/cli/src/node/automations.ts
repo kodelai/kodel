@@ -117,7 +117,9 @@ export interface AutomationPorts {
   /** The state now of what a session created. */
   states(created: readonly AutomationCreated[]): Promise<(string | undefined)[]>;
   /** The agents run in no sandbox. */
-  noSandbox(run: AutomationRun): boolean;
+  noSandbox(): boolean;
+  /** The project as the node has it now, its lasting id included. */
+  project(id: string): { id: string; uuid?: string };
 }
 
 export interface AutomationsDeps {
@@ -786,7 +788,7 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
         .map((s) => startView(k, s)),
       fresh: k.starts.filter(isNewResult).length,
       ...(going === undefined ? {} : { going: going.id }),
-      ...(ports.noSandbox(automation.run) ? { no_sandbox: true as const } : {}),
+      ...(ports.noSandbox() ? { no_sandbox: true as const } : {}),
     };
   };
 
@@ -806,6 +808,12 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
     if (problem !== undefined) throw new AutomationsError("bad_request", problem);
   };
 
+  /** Its project with the lasting id: another repository registered later under the same name is not it. */
+  const pinned = (spec: AutomationSpec): AutomationSpec =>
+    spec.run.project === undefined || spec.run.project.uuid !== undefined
+      ? spec
+      : { ...spec, run: { ...spec.run, project: ports.project(spec.run.project.id) } };
+
   const service: AutomationsService = {
     async list() {
       const live = [...kept.values()].filter((k) => k.automation.deleted_at === undefined);
@@ -813,6 +821,7 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
         automations: await Promise.all(live.map(view)),
         problems,
         time_zone: deps.timeZone,
+        ...(ports.noSandbox() ? { no_sandbox: true as const } : {}),
       };
     },
     async detail(id, before) {
@@ -833,7 +842,7 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
         const at = now();
         const automation: Automation = {
           v: AUTOMATION_VERSION,
-          ...spec,
+          ...pinned(spec),
           id,
           rev: 1,
           enabled,
@@ -868,7 +877,13 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
           const was = old.on.find((o) => o.id === t.id);
           return was === undefined || JSON.stringify(was) !== JSON.stringify(t);
         });
-        await save(k, { ...old, ...spec, rev: old.rev + 1, changed_at: now(), changed_by: who });
+        await save(k, {
+          ...old,
+          ...pinned(spec),
+          rev: old.rev + 1,
+          changed_at: now(),
+          changed_by: who,
+        });
         await fromNow(k, moved);
         delete k.problem;
         return view(k);

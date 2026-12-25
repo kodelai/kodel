@@ -3,6 +3,7 @@
  * its left column and the windows of its right one. Pure, so a test reads it without a browser.
  */
 import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
+import { artifactHash, automationWindowOf } from "./automations-model";
 
 /** What the centre of the workspace shows. A task or a run's panel is not a place: it opens a window on the right. */
 export type WsRoute =
@@ -31,13 +32,18 @@ export type WsRoute =
    * proposal; one plugin developed on the node, at one of its conversations or at the latest.
    */
   | { kind: "plugins"; tab?: PluginsTab; proposal?: string }
-  | { kind: "plugin"; id: string; session?: string };
+  | { kind: "plugin"; id: string; session?: string }
+  /** The automations of the node (`docs/automations.md`); a file one of their starts left. */
+  | { kind: "automations" }
+  | { kind: "artifact"; automation: string; start: string; artifact: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
 export type WsTarget =
   | { route: WsRoute }
   | { task: string; project?: string }
-  | { run: string; project: string };
+  | { run: string; project: string }
+  /** An automation, one of its starts, its form or its Run now. */
+  | { automation: WinRef };
 
 /** The address of a pipeline of `project`. */
 export const pipelineHash = (project: string, name: string): string =>
@@ -96,6 +102,15 @@ const decode = (part: string): string | undefined => {
  * home, `#/task/<key>` a window), so a link a shared screen makes works in both.
  */
 export function targetOf(hash: string): WsTarget {
+  const automation = automationWindowOf(hash);
+  if (automation !== undefined) return { automation };
+  if (hash === "#/automations") return { route: { kind: "automations" } };
+  const made = /^#\/artifact\/([a-z0-9-]+)\/([a-z0-9-]+)\/([a-z0-9-]+)$/.exec(hash);
+  if (made?.[1] && made[2] && made[3]) {
+    return {
+      route: { kind: "artifact", automation: made[1], start: made[2], artifact: made[3] },
+    };
+  }
   const step = /^#\/run\/([^/]+)\/(?:step\/(\d+)|(journal))$/.exec(hash);
   if (step?.[1]) {
     const id = decode(step[1]);
@@ -188,9 +203,9 @@ export function targetOf(hash: string): WsTarget {
   const node = /^#\/node\/([a-z-]+)$/.exec(hash);
   if (node?.[1]) return { route: { kind: "readiness", section: node[1] } };
   if (hash === "#/node-add") return { route: { kind: "node-add" } };
-  const made = /^#\/task-new(?:\/([^/]+))?$/.exec(hash);
-  if (made) {
-    const project = made[1] === undefined ? undefined : decode(made[1]);
+  const newTask = /^#\/task-new(?:\/([^/]+))?$/.exec(hash);
+  if (newTask) {
+    const project = newTask[1] === undefined ? undefined : decode(newTask[1]);
     return { route: project === undefined ? { kind: "task-new" } : { kind: "task-new", project } };
   }
   if (hash === "#/onboarding") return { route: { kind: "onboarding" } };
@@ -244,6 +259,10 @@ export function hashOf(route: WsRoute): string {
         : pluginProposalHash(route.proposal);
     case "plugin":
       return pluginHash(route.id, route.session);
+    case "automations":
+      return "#/automations";
+    case "artifact":
+      return artifactHash(route.automation, route.start, route.artifact);
   }
 }
 
@@ -464,7 +483,12 @@ export interface WinRef {
     /** A skill an agent proposed (`docs/skills.md`, "Proposals"), by its id: the node's, no project. */
     | "skill-proposal"
     /** The live screen of a plugin's sidecar (the browser beside an agent), by `screenWinId`. */
-    | "screen";
+    | "screen"
+    /** An automation; `new` or an automation's id for its form; its Run now; a start, `<automation>/<start>`. */
+    | "automation"
+    | "automation-form"
+    | "automation-run"
+    | "automation-start";
   id: string;
   project?: string;
 }
@@ -541,6 +565,7 @@ export function olderVersionOf(
 
 /** The window an address opens beside the place, or none for an address of a place. */
 export function windowOf(target: WsTarget): WinRef | undefined {
+  if ("automation" in target) return target.automation;
   if ("task" in target) {
     return {
       kind: "task",

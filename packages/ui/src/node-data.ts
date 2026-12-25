@@ -5,6 +5,7 @@
  */
 import {
   ApiError,
+  type AutomationsView,
   type ManagerView,
   type Me,
   type Session,
@@ -46,6 +47,8 @@ export interface NodeData {
    * none to offer (an older node answers 404).
    */
   managers: ManagerView[] | null | undefined;
+  /** The automations of the node and when they were read; `null` where the node has none to offer. */
+  automations: { view: AutomationsView; at: number } | null | undefined;
   workers: WorkersByProject;
   /** Reads the sessions started by hand in `project` again (after a start, a stop). */
   refreshWorkers(project: string): void;
@@ -86,6 +89,7 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
   const [inbox, setInbox] = useState<InboxView[]>([]);
   const [settingsTick, setSettingsTick] = useState(0);
   const [managers, setManagers] = useState<ManagerView[] | null | undefined>();
+  const [automations, setAutomations] = useState<NodeData["automations"]>();
   const [workers, setWorkers] = useState<WorkersByProject>(new Map());
   const [live, setLive] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -237,6 +241,13 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
       .managers()
       .then(setManagers)
       .catch((e) => setManagers(e instanceof ApiError && e.status === 404 ? null : undefined));
+    // The stream gives them too, from the first event: an answer that comes after it is the older one.
+    api
+      .automations()
+      .then((view) => setAutomations((old) => old ?? { view, at: Date.now() }))
+      .catch((e) => {
+        if (e instanceof ApiError && e.status === 404) setAutomations((old) => old ?? null);
+      });
     const events = api.nodeEvents({
       open: () => setLive(true),
       error: () => {
@@ -273,6 +284,8 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
           const data = JSON.parse(raw) as { managers: ManagerView[] };
           setManagers(data.managers);
         },
+        automations: (raw) =>
+          setAutomations({ view: JSON.parse(raw) as AutomationsView, at: Date.now() }),
       },
     });
     return () => events.close();
@@ -286,6 +299,7 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
     inbox,
     settingsTick,
     managers,
+    automations,
     workers,
     refreshWorkers,
     live,

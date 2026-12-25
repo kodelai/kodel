@@ -17,6 +17,7 @@
     "./chat-model": "./src/chat-model.ts",
     "./groups": "./src/groups.ts",
     "./projects": "./src/projects.ts",
+    "./automations-model": "./src/automations-model.ts",
     "./workspace-model": "./src/workspace-model.ts",
     "./panels-model": "./src/panels-model.ts",
     "./board-model": "./src/board-model.ts",

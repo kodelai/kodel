@@ -3338,6 +3338,8 @@ export interface AutomationsView {
   problems: { id: string; why: string }[];
   /** The node's own time zone. */
   time_zone: string;
+  /** The agents of this node run in no sandbox: said before one is turned on. */
+  no_sandbox?: true;
 }
 
 /** The automation that created a task, beside the task's card. */

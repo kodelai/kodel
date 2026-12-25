@@ -92,6 +92,7 @@ class Sessions {
       changes: async () => ({ files: 2, added: 10, removed: 1 }),
       states: async (created) => created.map(() => undefined),
       noSandbox: () => false,
+      project: (id) => ({ id, uuid: `u-${id}` }),
     };
   }
 }
