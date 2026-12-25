@@ -9294,6 +9294,11 @@ a.uc-item:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Only the name gives way: who opens it, the port and the actions keep their size. */
+.wh-prow > .wh-mono,
+.wh-pseg {
+  flex: none;
+}
 .wh-port[data-status="dead"] .wh-pname {
   color: var(--ws-muted);
 }
@@ -9331,12 +9336,12 @@ a.uc-item:hover {
 }
 /*
  * Where the line does not fit, the name and port keep a line of their own and who opens it and the actions go under
- * them: below 300px with a pointer, below 460px with a finger, whose targets are larger.
+ * them: below 380px with a pointer, below 460px with a finger, whose targets are larger.
  */
 .wh-plist {
   container-type: inline-size;
 }
-@container (max-width: 300px) {
+@container (max-width: 380px) {
   .wh-prow {
     flex-wrap: wrap;
     row-gap: 4px;
