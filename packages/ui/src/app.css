@@ -13489,7 +13489,8 @@ a.tf-pr:hover {
   color: var(--ws-bg, #fff);
 }
 .ck-ic-overridden,
-.ck-ic-outdated {
+.ck-ic-outdated,
+.ck-ic-paused {
   background: color-mix(in srgb, var(--ck-wait) 20%, transparent);
   color: var(--ck-wait);
 }
@@ -13552,7 +13553,8 @@ a.tf-pr:hover {
   background: color-mix(in srgb, var(--ck-run) 14%, transparent);
 }
 .ck-b-overridden,
-.ck-b-outdated {
+.ck-b-outdated,
+.ck-b-paused {
   color: var(--ck-wait);
   background: color-mix(in srgb, var(--ck-wait) 14%, transparent);
 }

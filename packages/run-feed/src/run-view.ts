@@ -58,7 +58,8 @@ export interface StepCheck {
 
 /**
  * Where a check of a step stands. `next`: not reached yet; `not_run`: the attempt ended before it (a check before it
- * failed, the step timed out, the run stopped); `overridden`: a person accepted it as it is. `outdated` (its result
+ * failed, the step timed out, the run stopped); `paused`: a plugin's environment kept it from judging and the run waits
+ * for the person, who resumes it to run it again; `overridden`: a person accepted it as it is. `outdated` (its result
  * was taken on files that changed since) and `gate_rerun` checks are declared for the person's actions to come and
  * not set yet.
  */
@@ -68,6 +69,7 @@ export type CheckStatus =
   | "passed"
   | "failed"
   | "not_run"
+  | "paused"
   | "overridden"
   | "outdated";
 

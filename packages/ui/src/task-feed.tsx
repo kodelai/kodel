@@ -117,6 +117,7 @@ import {
   holderLabel,
   idleAgentStep,
   openByDefault,
+  pausedForEnvironment,
   type RailItem,
   type RunChanges,
   railOf,
@@ -3474,7 +3475,7 @@ export function TaskFeedScreen(props: {
                 runId={runId}
                 pause={pause}
                 canDecide={me.canDecide}
-                canOverride={me.canOverride === true}
+                canOverride={me.canOverride === true && !pausedForEnvironment(run, pause.node)}
                 canSkip={me.canSkip === true}
                 notify={data.notify}
                 onResumed={reload}

@@ -16,6 +16,7 @@ export const CHECK_WORD: Record<CheckStatus, string> = {
   passed: "Passed",
   failed: "Failed",
   not_run: "Skipped",
+  paused: "Paused",
   overridden: "Overridden",
   outdated: "Outdated",
 };
@@ -26,6 +27,7 @@ const ICON: Record<CheckStatus, string> = {
   passed: "✓",
   failed: "✕",
   not_run: "",
+  paused: "‖",
   overridden: "!",
   outdated: "!",
 };
@@ -52,7 +54,7 @@ export function checkTime(ms: number | undefined): string {
 function subline(c: CheckItem): string {
   const parts = [c.what];
   if (c.rounds) parts.push(`round ${c.rounds.current}/${c.rounds.max}`);
-  if (c.status === "not_run" && c.reason) parts.push(c.reason);
+  if ((c.status === "not_run" || c.status === "paused") && c.reason) parts.push(c.reason);
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -61,8 +63,8 @@ const openByItself = (c: CheckItem): boolean => c.status === "failed" || c.statu
 /** Whether a check has more to show than its row. */
 function hasBody(c: CheckItem, source: CheckSource | undefined): boolean {
   return (
-    // A check that did not run says why on its row.
-    (c.reason !== undefined && c.status !== "not_run") ||
+    // A check that did not run, or that waits for the environment, says why on its row.
+    (c.reason !== undefined && c.status !== "not_run" && c.status !== "paused") ||
     c.command !== undefined ||
     c.exitCode !== undefined ||
     c.outputTail !== undefined ||
@@ -158,7 +160,7 @@ function CheckBody(props: { check: CheckItem; source?: CheckSource | undefined }
   if (c.exitCode !== undefined) facts.push(`Exit ${c.exitCode}`);
   if (c.usage?.tokens !== undefined) facts.push(`${c.usage.tokens.toLocaleString("en")} tokens`);
   if (c.usage?.costUsd !== undefined) facts.push(`$${c.usage.costUsd.toFixed(2)}`);
-  const showWhy = c.reason && c.status !== "not_run";
+  const showWhy = c.reason && c.status !== "not_run" && c.status !== "paused";
   // The engine's reason for a command repeats what it printed: with the output shown, its first line says why.
   const why = shown && c.reason ? (c.reason.split("\n")[0] ?? c.reason) : c.reason;
   return (
