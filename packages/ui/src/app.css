@@ -9257,6 +9257,8 @@ a.uc-item:hover {
 .wh-ports {
   display: grid;
   gap: 6px;
+  /* A grid item: without it the line of a port widens the whole window past a phone's screen. */
+  min-width: 0;
 }
 .wh-ports-head {
   display: flex;
@@ -9265,6 +9267,9 @@ a.uc-item:hover {
   font-size: 13px;
 }
 /* One line per port (ports.tsx): its dot, name and port, who opens it, and the actions as icons. */
+.wh-ports > * {
+  min-width: 0;
+}
 .wh-plist {
   border: 1px solid var(--ws-line);
   border-radius: 8px;
@@ -9283,6 +9288,7 @@ a.uc-item:hover {
   padding: 0 6px 0 10px;
 }
 .wh-pname {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
