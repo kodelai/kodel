@@ -2975,6 +2975,114 @@ body:has(.ws) {
   display: grid;
   gap: 6px;
 }
+/* The `/` menu of a field: the skills a session's agent may call (docs/skills.md); names on the left, the picked
+   one in full on the right, under the list where the field is narrow. */
+.ws-skillpick {
+  display: flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  overflow: hidden;
+}
+.ws-skillmenu {
+  display: grid;
+  align-content: start;
+  gap: 1px;
+  flex: 1 1 200px;
+  max-width: 100%;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+}
+/* Beside the list, or under it where both do not fit; the line between is clipped on the outer side. */
+.ws-skilldetail {
+  flex: 999 1 280px;
+  min-width: 0;
+  box-shadow:
+    -1px 0 0 var(--ws-line-2),
+    0 -1px 0 var(--ws-line-2);
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 12px 14px;
+  max-height: 320px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ws-skilldetail-name {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ws-skilldetail-title {
+  font-weight: 600;
+}
+.ws-skilldetail-desc {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ws-skilldetail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-skilldetail-more {
+  color: var(--ws-muted);
+}
+.ws-skillopt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  text-align: left;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ws-ink);
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-skillopt.on,
+.ws-skillopt:hover {
+  background: var(--ws-hover);
+}
+.ws-skillname {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-skillargs {
+  color: var(--ws-muted);
+}
+.ws-skillgroup {
+  display: grid;
+  gap: 1px;
+}
+.ws-skillgroup + .ws-skillgroup {
+  margin-top: 4px;
+}
+.ws-skillhead {
+  color: var(--ws-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 6px 8px 2px;
+}
+.ws-skillmore {
+  display: block;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+}
 .ws-cbox.m-manager {
   border-color: var(--ws-mgr);
   box-shadow: 0 0 0 3px var(--ws-mgr-soft);
@@ -14195,6 +14303,127 @@ span.ct-shot {
 .ws-pair-when {
   margin: 6px 0 0;
   font-size: 12px;
+}
+
+/* The skills of a project (docs/skills.md): the catalog and the proposals that wait. */
+.ws-skill-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.ws-skill-meta {
+  display: flex;
+  gap: 12px;
+  color: var(--ws-muted);
+}
+.ws-skill-proposals {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.ws-skill-h {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ws-skill-file {
+  display: grid;
+  gap: 4px;
+}
+.ws-skill-text {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ws-skill-card > .ws-linkish {
+  justify-self: start;
+}
+.ws-skill-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ws-skill-meta .ws-skill-edit {
+  margin-left: auto;
+}
+.ws-skill-panel {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px 20px;
+}
+.ws-skill-phead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.ws-skill-fhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.ws-skill-counts {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.ws-skill-counts .add {
+  color: var(--ws-done);
+}
+.ws-skill-counts .del {
+  color: var(--ws-fail);
+}
+.ws-skill-file .pl-diffbox {
+  max-height: 420px;
+  overflow: auto;
+}
+.uc-skilldesc {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ws-skill-form {
+  display: grid;
+  gap: 12px;
+}
+/* In a panel the label goes above its field: the column is too narrow for both side by side. */
+.ws-skill-form .ws-src-field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  align-items: stretch;
+  padding: 0;
+  border-bottom: 0;
+}
+.ws-skill-form .ws-src-ctl > .ws-ap-input {
+  flex: 1 1 100%;
+}
+.ws-skill-form .ws-seg {
+  flex-wrap: nowrap;
+}
+.ws-skill-body {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+/* The skills an agent step was given (docs/skills.md). */
+.tf-skills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
 }
 
 /* ── The live screen of a plugin's sidecar (`live-screen.tsx`): a browser in a panel, and its status line ───────── */

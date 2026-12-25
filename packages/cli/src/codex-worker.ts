@@ -58,6 +58,15 @@ import {
   workerWaitCommand,
 } from "./claude-worker";
 import { dataUrlOf, type EngineFileContent, engineFileLine, readEngineFile } from "./engine-files";
+import {
+  liveSessionSkills,
+  sessionSkillCall,
+  sessionSkillsRoot,
+  skillCallAsText,
+  skillFileUnchanged,
+  skillsChangeNote,
+  withSkillsNote,
+} from "./skills/session";
 
 export const CODEX_ENGINE = "codex";
 
@@ -1015,6 +1024,10 @@ export class CodexSdkAdapter implements EngineAdapter {
   }
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
+    // The session's skills as kodel wrote them (`docs/skills.md`): read again before a turn only where kodel's record
+    // says it wrote them anew, so a write of the agent there is never taken.
+    const live = await liveSessionSkills(request.skills);
+    const sessionSkills = live?.skills;
     // The token lives here only: the server gets its hash, no file and no environment holds it.
     const token = randomBytes(32).toString("base64url");
     const hash = createHash("sha256").update(token).digest("hex");
@@ -1132,6 +1145,15 @@ export class CodexSdkAdapter implements EngineAdapter {
           capabilities: { experimentalApi: true, requestAttestation: false },
         });
         client.notify("initialized");
+        // The session's skills (`docs/skills.md`): the folder kodel filled is one more root of skills.
+        if (request.skills !== undefined) {
+          // A codex that does not know the method starts without them: a call of one is then its text (`send`).
+          await client
+            .request("skills/extraRoots/set", {
+              extraRoots: [sessionSkillsRoot(request.skills.dir)],
+            })
+            .catch(() => undefined);
+        }
         // A read-only session (a manager) has no sandbox of kodel's around it: the person's servers are turned off
         // only by this list, so a config codex did not give means no thread.
         const config = await client
@@ -1228,19 +1250,41 @@ export class CodexSdkAdapter implements EngineAdapter {
               }
             });
         };
-        if (files === undefined || files.length === 0) {
-          start(textInput(said));
-          return;
-        }
-        // The holder begins one turn at a time: the files are read, then the turn starts.
-        void codexInput(said, files).then(start, (error: unknown) => {
+        const begin = (note: string | undefined): void => {
+          // `/<name>` of one of the session's skills calls it: codex takes the skill as an input of the turn.
+          const call = sessionSkillCall(said, sessionSkills);
+          if (call !== undefined && (files === undefined || files.length === 0)) {
+            const rest = withSkillsNote(note, call.rest).trim();
+            // codex reads the skill's file itself: changed since kodel wrote it, the text kodel wrote goes instead.
+            start(
+              skillFileUnchanged(call)
+                ? [
+                    { type: "skill", name: call.name, path: call.path },
+                    ...(rest === "" ? [] : textInput(rest)),
+                  ]
+                : textInput(withSkillsNote(note, skillCallAsText(call))),
+            );
+            return;
+          }
+          if (files === undefined || files.length === 0) {
+            start(textInput(withSkillsNote(note, said)));
+            return;
+          }
+          // The holder begins one turn at a time: the files are read, then the turn starts.
+          void codexInput(withSkillsNote(note, said), files).then(start, failed);
+        };
+        const failed = (error: unknown): void => {
           if (gone) return;
           listener.event({
             type: "error",
             message: `codex did not start the turn: ${(error as Error).message}`,
           });
           listener.event({ type: "turn.completed", status: "error" });
-        });
+        };
+        // A skill a person accepted since the last turn is told to the agent before this one.
+        void (live === undefined ? Promise.resolve(undefined) : live.refresh())
+          .catch(() => undefined)
+          .then((change) => begin(change === undefined ? undefined : skillsChangeNote(change)));
       },
       steer: async (said, files) => {
         const client = rpc;

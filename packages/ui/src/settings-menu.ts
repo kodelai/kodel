@@ -23,6 +23,7 @@ export type ProjectSection =
   | "workspaces"
   | "secrets"
   | "connectors"
+  | "skills"
   | "remove";
 
 export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
@@ -39,6 +40,7 @@ export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "workspaces", label: "Workspaces" },
   { id: "secrets", label: "Secrets" },
   { id: "connectors", label: "Connectors" },
+  { id: "skills", label: "Skills" },
   { id: "remove", label: "Remove project" },
 ];
 

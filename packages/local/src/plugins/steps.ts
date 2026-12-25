@@ -8,13 +8,15 @@
  * A call made on a run's step holds the run's binding (part 6) while it goes, so `ctx.run` reaches that run's working
  * copy and nothing else, and passes the run in the call's `ctx`.
  */
-import { readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readFile, stat } from "node:fs/promises";
+import { join, sep } from "node:path";
 import {
   type CatalogEntry,
   connectorConfigText,
   KodelError,
   type ProcessSandbox,
+  type SkillEntry,
+  type SkillFile,
 } from "@kodel-ai/pipeline-core";
 import {
   type CallCtxWire,
@@ -42,7 +44,9 @@ import {
   pluginFolderOf,
 } from "../connectors/plugin";
 import { readProjectSettings } from "../project-settings";
+import { realPath } from "../real-path";
 import { commandSandbox } from "../sandbox";
+import { type PluginSkills, readSkillDir, skillEntryOf } from "../skills";
 import { runtimeAuthFor } from "./auth-service";
 import { defaultPluginHost } from "./host-script";
 import { InstalledPlugins } from "./installed-store";
@@ -96,6 +100,8 @@ export interface PluginSteps {
   readonly kinds?: readonly PluginManifest[];
   /** The manifest of a plugin given to the project; undefined for one that is not (`withheld`). */
   manifest(plugin: string): PluginManifest | undefined;
+  /** The skills of the plugins given to the project (`docs/skills.md`). */
+  skillEntries?(): Promise<PluginSkills>;
   /** Why a plugin the node knows is not given to the project now; undefined for one that is, or that it does not know. */
   withheld?(plugin: string): string | undefined;
   /** Reads again the plugins that were not given: one given since (the person granted it again) is given from now on. */
@@ -183,7 +189,7 @@ async function resolvePlugin(
   if (entry.transport.kind !== "plugin") return undefined;
   try {
     const inspected = await inspectToolsPlugin(id, entry.transport, place.base);
-    if (!hasKinds(inspected.manifest)) return undefined;
+    if (!givesToRuns(inspected.manifest)) return undefined;
     if (inspected.manifest.id !== id) {
       onProblem?.(
         `plugin connector "${id}" serves the plugin "${inspected.manifest.id}": its kinds of steps and checks are used only under the plugin's own id`,
@@ -247,7 +253,7 @@ async function resolveRecord(
   const at = { project: place.project, part: "steps" as const };
   const code = await recordCode(place.base, record, at);
   const manifest = code.inspected?.manifest;
-  if (manifest === undefined || !hasKinds(manifest)) {
+  if (manifest === undefined || !givesToRuns(manifest)) {
     if (!code.ok || manifest === undefined) {
       if (record.projects[place.project]?.parts.steps !== undefined) {
         onProblem?.(`plugin "${record.plugin}": ${code.ok ? "it cannot be read" : code.reason}`);
@@ -411,6 +417,9 @@ export async function loadPluginSteps(input: {
 /** The processes that serve steps and checks, apart from those that serve tools (each pool keeps one per plugin). */
 export const stepsPool = new PluginProcessPool();
 
+/** Whether a plugin gives a run anything of its own: kinds of steps or checks, or skills (`docs/skills.md`). */
+const givesToRuns = (m: PluginManifest): boolean => hasKinds(m) || (m.skills?.length ?? 0) > 0;
+
 class LocalPluginSteps implements PluginSteps {
   manifests: readonly PluginManifest[];
   /** Fixed when the host is made: the registry is built from them once. */
@@ -438,6 +447,39 @@ class LocalPluginSteps implements PluginSteps {
 
   manifest(plugin: string): PluginManifest | undefined {
     return this.plugins.find((p) => p.id === plugin)?.manifest;
+  }
+
+  /**
+   * The skills of the plugins given to the project (`docs/skills.md`): each read from the plugin's folder as the person
+   * trusted it, with its roles and whether it is given only where named. A folder that breaks a rule gives nothing.
+   */
+  async skillEntries(): Promise<PluginSkills> {
+    const entries: SkillEntry[] = [];
+    const files = new Map<string, SkillFile[]>();
+    for (const plugin of this.plugins) {
+      for (const decl of plugin.manifest.skills ?? []) {
+        // The folder must be the plugin's own, not a link out of it.
+        const at = join(plugin.root, ...decl.path.split("/"));
+        const inside = await realPath(at)
+          .then(async (real) => real.startsWith(`${await realPath(plugin.root)}${sep}`))
+          .catch(() => false);
+        if (!inside || (await lstat(at)).isSymbolicLink()) continue;
+        const read = await readSkillDir(at);
+        if (!("files" in read)) continue;
+        const made = skillEntryOf("plugin", decl.name, read.files, {
+          plugin: plugin.id,
+          roles: decl.roles,
+          ...(decl.explicit === true ? { explicit: true } : {}),
+        });
+        if ("problems" in made) continue;
+        entries.push(made.entry);
+        files.set(`${plugin.id}.${decl.name}`, read.files);
+      }
+    }
+    return {
+      entries,
+      files: async (entry) => files.get(`${entry.plugin ?? ""}.${entry.name}`),
+    };
   }
 
   withheld(plugin: string): string | undefined {

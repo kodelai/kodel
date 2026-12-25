@@ -14,6 +14,7 @@ import { z } from "zod/v3";
 import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
 import { type ProjectIdentity, parseProjectIdentity } from "../project";
+import type { SkillSourceKind } from "../skills";
 import {
   checkConditions,
   checkOrder,
@@ -173,6 +174,24 @@ export interface PipelineSettings {
   store?: PipelineStore;
 }
 
+/**
+ * The skills of the project (`docs/skills.md`): where its own are kept, which source wins a name two give, which
+ * skills the person turned off, and whether the agents of worker sessions keep the engine's built-in skills and the
+ * person's own (both on). The person's: under the state base, out of an agent's reach.
+ */
+export interface SkillSettings {
+  /** Where the project's own skills are kept; absent: found, as the pipelines' place is. */
+  store?: PipelineStore;
+  /** The order of the sources when two give one name; absent: project, node, plugin, kodel. */
+  precedence?: SkillSourceKind[];
+  /** References of skills no agent of the project is given. */
+  disabled?: string[];
+  /** Whether worker sessions keep the skills their engine ships (`/review` of claude, the system skills of codex). */
+  engine_builtin: boolean;
+  /** Whether worker sessions keep the person's own skills (`~/.claude/skills`, the repository's `.claude/skills`). */
+  personal: boolean;
+}
+
 /** The bounds of `sync.interval_s`. */
 export const SYNC_INTERVAL_MIN_S = 10;
 export const SYNC_INTERVAL_MAX_S = 86_400;
@@ -194,6 +213,7 @@ export interface ProjectSettings {
   tasks: TaskSettings;
   agents: ProjectAgentLimits;
   pipelines: PipelineSettings;
+  skills: SkillSettings;
   sync: SyncSettings;
   /**
    * The connectors of the node's catalog this project's agents may call, each with its masks (every approved tool
@@ -211,6 +231,7 @@ export const defaultProjectSettings = (): ProjectSettings => ({
   },
   agents: { ...DEFAULT_AGENT_LIMITS },
   pipelines: {},
+  skills: { engine_builtin: true, personal: true },
   sync: { enabled: false, interval_s: DEFAULT_SYNC_INTERVAL_S },
 });
 
@@ -320,6 +341,21 @@ const settingsSchema = z
       .object({ store: z.enum(PIPELINE_STORES).optional() })
       .strict()
       .optional(),
+    skills: z
+      .object({
+        store: z.enum(PIPELINE_STORES).optional(),
+        precedence: z
+          .array(z.enum(["project", "node", "plugin", "kodel"]))
+          .min(1)
+          .max(4)
+          .refine((list) => new Set(list).size === list.length, "a source is listed twice")
+          .optional(),
+        disabled: z.array(z.string().min(3).max(120)).max(500).optional(),
+        engine_builtin: z.boolean().optional(),
+        personal: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     sync: z
       .object({
         enabled: z.boolean().optional(),
@@ -408,6 +444,17 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     },
     pipelines:
       parsed.data.pipelines?.store === undefined ? {} : { store: parsed.data.pipelines.store },
+    skills: {
+      ...(parsed.data.skills?.store === undefined ? {} : { store: parsed.data.skills.store }),
+      ...(parsed.data.skills?.precedence === undefined
+        ? {}
+        : { precedence: parsed.data.skills.precedence }),
+      ...(parsed.data.skills?.disabled === undefined || parsed.data.skills.disabled.length === 0
+        ? {}
+        : { disabled: [...new Set(parsed.data.skills.disabled)] }),
+      engine_builtin: parsed.data.skills?.engine_builtin ?? true,
+      personal: parsed.data.skills?.personal ?? true,
+    },
     sync: {
       enabled: parsed.data.sync?.enabled ?? false,
       interval_s: parsed.data.sync?.interval_s ?? DEFAULT_SYNC_INTERVAL_S,
@@ -568,11 +615,13 @@ export function projectSettingsText(settings: ProjectSettings): string {
     tasks: settings.tasks,
     ...(settings.agents === undefined ? {} : { agents: settings.agents }),
     ...(settings.pipelines?.store === undefined ? {} : { pipelines: settings.pipelines }),
+    ...(settings.skills === undefined ? {} : { skills: settings.skills }),
     ...(settings.sync === undefined ? {} : { sync: settings.sync }),
     ...(settings.connectors === undefined ? {} : { connectors: settings.connectors }),
   });
   const agents = agentsText(checked.agents);
   const sync = syncText(checked.sync);
+  const skills = skillsText(checked.skills);
   return stringify({
     version: checked.version,
     ...(checked.project === undefined ? {} : { project: identityText(checked.project) }),
@@ -596,9 +645,24 @@ export function projectSettingsText(settings: ProjectSettings): string {
     ...(checked.pipelines.store === undefined
       ? {}
       : { pipelines: { store: checked.pipelines.store } }),
+    ...(skills === undefined ? {} : { skills }),
     ...(sync === undefined ? {} : { sync }),
     ...(checked.connectors === undefined ? {} : { connectors: checked.connectors }),
   });
+}
+
+/** The `skills` block as written: only what differs from the defaults. */
+function skillsText(skills: SkillSettings): Partial<SkillSettings> | undefined {
+  const out: Partial<SkillSettings> = {
+    ...(skills.store === undefined ? {} : { store: skills.store }),
+    ...(skills.precedence === undefined ? {} : { precedence: skills.precedence }),
+    ...(skills.disabled === undefined || skills.disabled.length === 0
+      ? {}
+      : { disabled: skills.disabled }),
+    ...(skills.engine_builtin ? {} : { engine_builtin: false }),
+    ...(skills.personal ? {} : { personal: false }),
+  };
+  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 /** The `sync` block as written: only what differs from the defaults. */

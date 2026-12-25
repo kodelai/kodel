@@ -39,6 +39,7 @@ import {
   isSameOrInside,
   PRIVATE_HOMES,
   privateHomeFor,
+  SESSION_SKILLS_DIR,
   sandboxEnvOverrides,
   validatePersonPaths,
 } from "./policy";
@@ -322,7 +323,14 @@ export class DiskSandbox implements ProcessSandbox {
     if (!entry.ensured || !existsSync(entry.policy.privateTmp)) {
       const { policy } = entry;
       this.makeInHomes(policy.privateTmp);
-      for (const sub of [".cache", ".config", join(".local", "share"), join(".local", "state")]) {
+      // The skills' folder is closed to the agent's writes (`SESSION_SKILLS_DIR`): made here, so it is never the agent's.
+      for (const sub of [
+        ".cache",
+        ".config",
+        join(".local", "share"),
+        join(".local", "state"),
+        SESSION_SKILLS_DIR,
+      ]) {
         this.makeInHomes(join(policy.privateHome, sub));
       }
       writeFileExclusive(join(policy.privateHome, AREA_MARKER), `${policy.area}\n`);

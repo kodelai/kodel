@@ -516,6 +516,19 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     expect(validateSpec({ argv: ["claude"], cwd: "/x", mode: "tty" as never })).toBe(
       "mode is not valid",
     );
+    // the session's skills: a folder, whether the person's own stay, and kodel's record of the folder
+    const skills = { dir: "/h/s", personal: true, record: "/base/skills/live/x.json" };
+    expect(validateSpec({ argv: ["x"], cwd: "/x", mode: "sdk", sdk: { ...sdk, skills } })).toBe(
+      undefined,
+    );
+    expect(
+      validateSpec({
+        argv: ["x"],
+        cwd: "/x",
+        mode: "sdk",
+        sdk: { ...sdk, skills: { ...skills, record: "" } },
+      }),
+    ).toBe("sdk.skills.record is not a file");
     // a mode this build does not know is a record it cannot read, never a guess
     const session = loadSdk("session-sdk.json");
     expect(decodeRecord("session", { ...session, mode: "future" })).toMatchObject({

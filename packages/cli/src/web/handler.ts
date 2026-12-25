@@ -41,6 +41,10 @@ import {
   type RunOverrideView,
   type RunSkipView,
   type RunStopView,
+  type SkillEditView,
+  type SkillProposalView,
+  type SkillSaveBody,
+  type SkillsAnswer,
   type TaskDraftView,
   type WebDiff,
   type WebDiffRow,
@@ -180,6 +184,30 @@ import type { WorkspaceScreens } from "./workspace-screens";
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
 export const COOKIE = "kodel_device";
+/** A person accepts the committed version of a project's skill. */
+const skillAcceptBody = z
+  .object({ name: z.string().min(2).max(41), version: z.string().regex(/^[0-9a-f]{64}$/) })
+  .strict();
+
+/** A person saves a skill they wrote or changed in the form. */
+const skillSaveBody = z
+  .object({
+    scope: z.enum(["project", "node"]),
+    name: z.string().min(1).max(64),
+    description: z.string().max(1024),
+    roles: z
+      .array(z.enum(["worker", "manager"]))
+      .min(1)
+      .max(2),
+    explicit: z.boolean().optional(),
+    body: z.string().max(48 * 1024),
+    version: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+  })
+  .strict();
+
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
 /** Failed pairings an address may make in a window, and in all. */
 const PAIR_LIMIT_PER_IP = 10;
@@ -465,6 +493,16 @@ export interface WebApi {
    * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
    */
   pipelines?: WebPipelines;
+  /** The project's skills for a role (`docs/skills.md`). Absent where the server reads none (the demo). */
+  skills?: {
+    list(role?: "worker" | "manager"): Promise<SkillsAnswer>;
+    /** A person accepts the committed version of a project's skill. */
+    accept(name: string, version: string): Promise<{ ref: string; hash: string }>;
+    /** A project's or the node's skill as the form edits it; undefined, none or not readable. */
+    editable?(scope: "project" | "node", name: string): Promise<SkillEditView | undefined>;
+    /** A person writes a skill: a new one, or a change of the version they opened. */
+    save?(body: SkillSaveBody): Promise<{ ref: string; commit?: string }>;
+  };
 }
 
 /** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
@@ -511,6 +549,12 @@ export interface HandlerOptions {
   dictation?: NodeDictation;
   /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
   settings?: SettingsService;
+  /** The skills agents proposed (`docs/skills.md`); without it those routes answer 404. */
+  skillProposals?: {
+    list(): Promise<SkillProposalView[]>;
+    accept(id: string): Promise<{ ref: string; commit?: string }>;
+    discard(id: string): Promise<boolean>;
+  };
   /** What was said with the voice of each conversation. */
   talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
@@ -3141,6 +3185,62 @@ function projectRoutes(
         audit(`device ${device.id} stopped the session ${wid}`);
         return json(200, { ok: true });
       }
+      case "GET /v1/projects/{id}/skills": {
+        if (!api.skills) return json(200, { ok: true, skills: [], shadowed: [], problems: [] });
+        const role = request.query.get("role");
+        if (role !== null && role !== "worker" && role !== "manager") {
+          return fail(400, "bad_request", "role is worker or manager.");
+        }
+        const listed = await api.skills.list(role ?? undefined);
+        return json(200, { ok: true, ...redactDeep(listed, redact) });
+      }
+      case "POST /v1/projects/{id}/skills/accept": {
+        if (!api.skills) return fail(404, "not_found", "This project gives no skills here.");
+        const body = parse(skillAcceptBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        try {
+          const done = await api.skills.accept(body.name, body.version);
+          audit(
+            `device ${device.id} accepted the committed skill ${done.ref} ${done.hash.slice(0, 12)}`,
+          );
+          return json(200, { ok: true, ...done });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(409, "refused", redact(error.message));
+          throw error;
+        }
+      }
+      case "GET /v1/projects/{id}/skills/edit": {
+        if (!api.skills?.editable) return fail(404, "not_found", "Skills are not written here.");
+        const scope = request.query.get("scope");
+        const name = request.query.get("name") ?? "";
+        if (scope !== "project" && scope !== "node") {
+          return fail(400, "bad_request", "scope is project or node.");
+        }
+        try {
+          const skill = await api.skills.editable(scope, name);
+          if (skill === undefined)
+            return fail(404, "not_found", "There is no such skill to change.");
+          return json(200, { ok: true, skill: redactDeep(skill, redact) });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(400, "bad_request", redact(error.message));
+          throw error;
+        }
+      }
+      case "POST /v1/projects/{id}/skills/save": {
+        if (!api.skills?.save) return fail(404, "not_found", "Skills are not written here.");
+        const body = parse(skillSaveBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        try {
+          const done = await api.skills.save(body);
+          audit(
+            `device ${device.id} ${body.version === undefined ? "wrote" : "changed"} the skill ${done.ref}`,
+          );
+          return json(200, { ok: true, ...done });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(409, "refused", redact(error.message));
+          throw error;
+        }
+      }
       case "GET /v1/projects/{id}/pipelines": {
         if (!api.pipelines) return noPipelines();
         const list = await api.pipelines.list();
@@ -3824,6 +3924,10 @@ export function createHandler(options: HandlerOptions): Handler {
       switch (key) {
         case "GET /v1/managers/engines":
           return json(200, { ok: true, engines: await service.engines() });
+        case "GET /v1/managers/skills": {
+          const listed = (await service.skills?.()) ?? { skills: [], shadowed: [], problems: [] };
+          return json(200, { ok: true, ...redactDeep(listed, (t) => redactText(t)) });
+        }
         case "GET /v1/node/manager": {
           if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
           return json(200, { ok: true, settings: await service.settings() });
@@ -5020,6 +5124,45 @@ export function createHandler(options: HandlerOptions): Handler {
    * proposal accepted (with the person's edits) or discarded from its card. A credential's value comes in a body and
    * goes to its store; no audit line, answer or note carries it.
    */
+  /** The skills agents proposed (`docs/skills.md`, "Proposals"): only a person accepts or drops one, here. */
+  const skillProposalRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const proposals = options.skillProposals;
+    if (!proposals) return fail(404, "not_found", "This node keeps no proposals of skills.");
+    const who = callerOf(device, request);
+    try {
+      switch (key) {
+        case "GET /v1/skills/proposals":
+          // `current` is read from the folders as they are (a repository's working copy): redacted like every read.
+          return json(200, {
+            ok: true,
+            proposals: redactDeep(await proposals.list(), (t) => redactText(t)),
+          });
+        case "POST /v1/skills/proposals/{proposal}/accept": {
+          const done = await proposals.accept(params.proposal ?? "");
+          options.audit(`${who} accepted the skill proposal ${params.proposal ?? ""}: ${done.ref}`);
+          return json(200, { ok: true, ...done });
+        }
+        case "POST /v1/skills/proposals/{proposal}/discard": {
+          if (!(await proposals.discard(params.proposal ?? ""))) {
+            return fail(404, "not_found", "There is no such skill proposal.");
+          }
+          options.audit(`${who} dropped the skill proposal ${params.proposal ?? ""}`);
+          return json(200, { ok: true });
+        }
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      if (error instanceof KodelError) return fail(409, "refused", redactText(error.message));
+      throw error;
+    }
+  };
+
   const settingsRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -5652,6 +5795,9 @@ export function createHandler(options: HandlerOptions): Handler {
       if (SANDBOX_ROUTES.has(key)) return await sandboxRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
+      if (key.startsWith("GET /v1/skills/") || key.startsWith("POST /v1/skills/")) {
+        return await skillProposalRoute(key, request, device, params);
+      }
       if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);

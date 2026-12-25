@@ -828,6 +828,82 @@ export interface EngineFactsView {
   login?: string;
 }
 
+/** A skill an agent of a role may call (`docs/skills.md`): the `/` menu of a session lists them. */
+export interface SkillView {
+  /** How a pipeline and the window name it: `project.migrations`, `kodel.design`. */
+  ref: string;
+  /** What the agent calls: `/<agent_name>`. */
+  agent_name: string;
+  source: "project" | "node" | "kodel" | "plugin";
+  plugin?: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit?: boolean;
+  /** The first 12 characters of the version's hash. */
+  version: string;
+  /** What it takes after its name, where kodel's own skill says. */
+  args?: string;
+  /** The label of a skill of kodel's own. */
+  title?: string;
+}
+
+/** A project's or the node's skill as the window's form edits it (`docs/skills.md`, "Writing a skill"). */
+export interface SkillEditView {
+  ref: string;
+  scope: "project" | "node";
+  name: string;
+  /** The version the form changes; a save refuses once another one is there. */
+  version: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit: boolean;
+  /** The text of `SKILL.md` after its frontmatter. */
+  body: string;
+  /** The other files of its folder, kept as they are. */
+  files: { path: string; text: string }[];
+}
+
+/** What a person saves in the form: a new skill (no `version`) or a change of the version it opened. */
+export interface SkillSaveBody {
+  scope: "project" | "node";
+  name: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit?: boolean;
+  body: string;
+  version?: string;
+}
+
+/** A skill an agent proposed (`docs/skills.md`, "Proposals"), waiting for the person. */
+export interface SkillProposalView {
+  id: string;
+  scope: "project" | "node";
+  project?: string;
+  name: string;
+  /** A change of a skill that exists; a new skill otherwise. */
+  change: boolean;
+  why: string;
+  files: { path: string; text: string }[];
+  /** For a change: the files of the skill as it is now, to show the difference; absent when it is gone. */
+  current?: { path: string; text: string }[];
+  /** Who proposed it: the node's manager or the agent of a run. */
+  by: "manager" | "worker";
+  proposed_at: string;
+}
+
+/** The skills of a role, with the ones another source shadows and the folders that break a rule. */
+export interface SkillsAnswer {
+  skills: SkillView[];
+  shadowed: { ref: string; by: string }[];
+  /** `pending`: a version committed in the repository that waits for the person, with its files to read. */
+  problems: {
+    ref: string;
+    problems: string[];
+    pending?: string;
+    files?: { path: string; text: string }[];
+  }[];
+}
+
 /**
  * An engine a session or a run can be driven with in a project (`GET /v1/projects/{id}/engines`): every `worker: sdk`
  * engine of the project, ready or not. A node older than these facts sends only `name`, `default` and `needs_confirm`.

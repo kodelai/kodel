@@ -985,6 +985,14 @@ function CardView(props: {
         ? props.agent?.name
         : undefined;
   const result = label === "agent" ? withoutDecisionHints(step.summary ?? "") : "";
+  // The skills the attempt was given, by version (the run's feed lists them among what the step ran with).
+  const skillsLine = step.params
+    ?.find((p) => p.key === "skills")
+    ?.value.split(", ")
+    .map((item) => {
+      const [ref = "", version = ""] = item.split(" ");
+      return { ref, version, invoked: item.endsWith("(invoked)") };
+    });
   const deep = (
     <div class="tf-deep">
       <span class="tf-tech">
@@ -1134,6 +1142,17 @@ function CardView(props: {
         {arts}
         {checks.length > 0 ? <CheckList checks={checks} source={checkSource} /> : null}
         <FileChips at={at} paths={props.files ?? []} />
+        {skillsLine === undefined ? null : (
+          <div class="tf-skills" data-skills={`${step.slug}:${step.attempt}`}>
+            <span class="tf-rh">Skills</span>
+            {skillsLine.map((s) => (
+              <span class="ws-mono" key={s.ref} title={`version ${s.version}`}>
+                {s.ref}
+                {s.invoked ? " · invoked" : ""}
+              </span>
+            ))}
+          </div>
+        )}
         {log.length > 0 ? <CardLog log={log} view={view} tech={props.tech} /> : null}
         {result ? (
           <div class="tf-result" data-result={`${step.slug}:${step.attempt}`}>

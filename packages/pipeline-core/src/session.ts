@@ -236,6 +236,13 @@ export interface SessionSdk {
    */
   mcp?: { argv: string[]; env: Record<string, string> };
   /**
+   * The session's skills (`docs/skills.md`): a folder kodel filled for it (`<dir>/.claude/skills/<name>/`), given to
+   * the engine its own way, and whether the person's own skills stay (`skills.personal` of the project's settings).
+   * `record` is kodel's record of that folder under the state base (what it wrote there, by hash): an adapter that
+   * reads the folder itself during the session takes only what the record names.
+   */
+  skills?: { dir: string; personal: boolean; record?: string };
+  /**
    * Where the files the agent's tools show the person are kept (`files.shared`): the node's store of chat files
    * (`<state base>/chat-files`) and the session's id there. Absent: a session with no chat (a run's) shows none.
    */
@@ -275,6 +282,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     person_first,
     idle_stop_ms,
     mcp,
+    skills,
     agent_files,
     ...rest
   } = sdk as Record<string, unknown>;
@@ -323,6 +331,18 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (session !== undefined && resume !== undefined)
     return "give at most one of sdk.session or sdk.resume";
+  if (skills !== undefined) {
+    const { dir, personal, record, ...more } = (
+      typeof skills === "object" && skills !== null ? skills : { dir: undefined }
+    ) as Record<string, unknown>;
+    if (typeof dir !== "string" || dir === "" || typeof personal !== "boolean") {
+      return "sdk.skills is not a folder of skills and whether the person's own stay";
+    }
+    if (record !== undefined && (typeof record !== "string" || record === "")) {
+      return "sdk.skills.record is not a file";
+    }
+    if (Object.keys(more).length > 0) return `sdk.skills.${Object.keys(more)[0]} is not known`;
+  }
   if (agent_files !== undefined) {
     const { root, wid, ...more } = (
       typeof agent_files === "object" && agent_files !== null ? agent_files : {}

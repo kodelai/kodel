@@ -26,6 +26,7 @@ import { ManagerOptions } from "./manager-options";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PromptBox } from "./prompt-box";
+import { useSkills } from "./skills";
 import { UsageRing } from "./usage-ring";
 
 const MAX_TEXT = 16_000;
@@ -158,6 +159,14 @@ export function Conversation<V extends ConversationView>(props: {
   const [pickedEffort, setPickedEffort] = useState<Effort | undefined>();
   const body = useRef<HTMLDivElement>(null);
   const pre = `ws-${kind}`;
+  // The `/` menu: the skills the session's agent has (a plugin's session has its own rules, no menu).
+  const skills = useSkills(
+    kind === "manager"
+      ? { kind: "manager" }
+      : kind === "worker" && props.project !== undefined
+        ? { kind: "worker", project: props.project }
+        : undefined,
+  );
 
   const canStream = useClient().canStream;
 
@@ -363,6 +372,7 @@ export function Conversation<V extends ConversationView>(props: {
               scope={`${kind}.${id}`}
               boxClass={`m-${kind}`}
               maxLength={MAX_TEXT}
+              skills={skills}
               value={text}
               onInput={setText}
               onSend={send}

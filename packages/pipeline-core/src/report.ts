@@ -43,6 +43,8 @@ export interface AttemptReport {
    * reports; the journal only knows how many rows there were.
    */
   findings?: Record<string, number>;
+  /** The skills the step was given in this attempt, by version (`docs/skills.md`), from its `step_served`. */
+  skills?: { ref: string; hash: string; invoked: boolean }[];
 }
 
 /** The tokens and the estimated money of one attempt, summed over the models that did the work. */
@@ -886,9 +888,23 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
           message: typeof record.message === "string" ? record.message : "",
         });
         break;
-      case "step_served":
+      case "step_served": {
         served += 1;
+        // What skills the attempt was given, once: every answer of an attempt gives the same pinned versions.
+        const given = Array.isArray(record.skills) ? record.skills : [];
+        const attempt = name
+          ? nodes.get(name)?.attempts.find((a) => a.attempt === record.attempt)
+          : undefined;
+        if (attempt !== undefined && attempt.skills === undefined && given.length > 0) {
+          attempt.skills = given.flatMap((g) => {
+            const { ref, hash, invoked } = (g ?? {}) as Record<string, unknown>;
+            return typeof ref === "string" && typeof hash === "string"
+              ? [{ ref, hash, invoked: invoked === true }]
+              : [];
+          });
+        }
         break;
+      }
       case "node_restarted":
         restarts += 1;
         break;

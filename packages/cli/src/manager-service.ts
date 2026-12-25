@@ -7,12 +7,14 @@
  * Nothing here decides anything for the person: a manager acts only through its own tools and the rights of the
  * project (`manager-node-server.ts`). The text of a person is the only thing that starts or continues a conversation.
  */
+
 import {
   type ChatFileOwner,
   type ChatFileStore,
   DRAFT_ID,
   type StartOptions,
 } from "@kodel-ai/local";
+import type { SkillsAnswer } from "@kodel-ai/node-client";
 import {
   type CardNote,
   cardNamesProposal,
@@ -254,6 +256,8 @@ export interface ManagerSettingsChange {
 
 export interface ManagerService {
   engines(): Promise<ManagerEngineChoice[]>;
+  /** The skills of the node's manager: the `/` menu of a conversation (`docs/skills.md`). */
+  skills?(): Promise<SkillsAnswer>;
   /** The person's settings of the conversations; absent where they have none (a plugin's sessions). */
   settings?(): Promise<ManagerSettingsData>;
   setSettings?(change: ManagerSettingsChange): Promise<ManagerSettingsData>;

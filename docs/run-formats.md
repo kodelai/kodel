@@ -587,3 +587,17 @@ of them are display data: `NOT_A_SIGN_OF_LIFE` lists them, and no decision of th
 Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and
 the change says in its pull request that old runs become unreadable (AGENTS.md, "Direction and compatibility"). At
 the first release the formats are frozen.
+
+## Skills (format 3, amended in place)
+
+A run pins the skills its steps may be given (`docs/skills.md`). Format 3 is not released, so it is amended in place
+(rule 4), with no new version:
+
+- `run_started` and the state gain `skills`: the pinned list, each `{ ref, name, agent_name, source, plugin?,
+  description, explicit?, hash }`. The texts are in the node's store of skills, by `hash`, never in the run.
+- `step_served` gains `skills`: the skills the step was given, `{ ref, hash, invoked }`; the served record of the step
+  (`served/*.json`) names them the same way, without their text.
+- The pipeline snapshot of a run may have `skills` on the pipeline and on agent steps. An engine built before this
+  change reads such a snapshot as "cannot read": it is no released engine.
+- Nothing a step decides depends on these fields: a run without them gives no skill and decides every step the same
+  way. The fixture is `fixtures/formats/v3-skills/`.
