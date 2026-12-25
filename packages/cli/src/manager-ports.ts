@@ -42,6 +42,7 @@ import { type ManualStopHost, stopRunAgent } from "./manual-stop";
 import { type CardSlot, loadTask } from "./tui/tasks-load";
 import { manualTaskOf } from "./tui/worker-start";
 import type { WorkerAct, WorkerSessions } from "./web/workers";
+import { isPersonShell } from "./web/workspace-terminals";
 import { type WorkerLauncher, workerRunOf } from "./worker-launcher";
 
 export interface ManagerPortsInput {
@@ -262,7 +263,8 @@ export function managerPorts(
 
     async agents() {
       if (windows) return { agents: [], reason: WINDOWS };
-      const rows = await adapter().list();
+      // A person's shell in a workspace (`kt-…`) is no agent: what was typed there is never a manager's to read.
+      const rows = (await adapter().list()).filter((row) => !isPersonShell(row.name));
       return {
         agents: rows.map((row) => {
           const worker = row.name === undefined ? undefined : workerRunOf(row.name);
@@ -280,7 +282,9 @@ export function managerPorts(
     async agentLog(id, lines) {
       if (windows) return { id, lines: [] };
       const sessions = adapter();
-      const known = (await sessions.list()).find((row) => row.id === id || row.name === id);
+      const known = (await sessions.list()).find(
+        (row) => (row.id === id || row.name === id) && !isPersonShell(row.name),
+      );
       if (known === undefined) return undefined;
       const tail = await sessions.tail(known.id, lines * LOG_BYTES_PER_LINE, "both");
       const all = tail.text.replace(/\r/g, "").split("\n");

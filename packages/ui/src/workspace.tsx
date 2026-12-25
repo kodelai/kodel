@@ -79,6 +79,7 @@ import {
 import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
+import { TerminalPanel } from "./terminal";
 import { ThemeButton } from "./theme";
 import { Toast } from "./ui";
 import { VoiceMark } from "./voice";
@@ -826,6 +827,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   workspace: "Workspace",
   files: "Files",
   history: "History",
+  terminal: "Terminal",
   wfile: "File",
   plugin: "Plugin",
   "catalog-plugin": "Plugin",
@@ -861,13 +863,16 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
     }
     case "workspace":
     case "files":
-    case "history": {
+    case "history":
+    case "terminal": {
       const what =
         ref.kind === "workspace"
           ? "Where"
           : ref.kind === "files"
             ? "The files of"
-            : "The history of";
+            : ref.kind === "terminal"
+              ? "The shells of"
+              : "The history of";
       return { kind, title: workspaceTitle(ref.id), tip: `${what} ${workspaceTitle(ref.id)}` };
     }
     case "wfile": {
@@ -956,6 +961,8 @@ function PanelBody(props: {
       <FilesPanel project={project} ws={at.id} />
     ) : at.kind === "history" ? (
       <HistoryPanel project={project} ws={at.id} now={data.now} />
+    ) : at.kind === "terminal" ? (
+      <TerminalPanel project={project} ws={at.id} />
     ) : wfile ? (
       <WorkspaceFileView project={project} file={wfile} />
     ) : at.kind === "plugin" ? (

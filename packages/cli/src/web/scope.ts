@@ -301,6 +301,11 @@ export const SCOPE = [
   { method: "GET", path: `${P}/workspaces/{ws}/screens`, auth: "device" },
   { method: "POST", path: `${P}/workspaces/{ws}/screens/{plugin}/start`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/screen/{plugin}`, auth: "device" },
+  // A person's shells in a workspace (TASK-7GGE): listed, opened and closed; reached as a WebSocket (`…/io`).
+  { method: "GET", path: `${P}/workspaces/{ws}/terminals`, auth: "device" },
+  { method: "POST", path: `${P}/workspaces/{ws}/terminals`, auth: "device" },
+  { method: "DELETE", path: `${P}/workspaces/{ws}/terminals/{term}`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/terminals/{term}/io`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
   { method: "POST", path: `${P}/workers`, auth: "device" },
   { method: "GET", path: W, auth: "device" },
@@ -398,8 +403,16 @@ export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
   "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
   "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/terminals/{term}/io",
 ]);
-/** The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES` is the voice's. */
+/** The WebSocket of a person's shell in a workspace (`server.ts`, `terminalUpgrade`, TASK-7GGE). */
+export const TERMINAL_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/projects/{id}/workspaces/{ws}/terminals/{term}/io",
+]);
+/**
+ * The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES`, but for the
+ * terminal's, is the voice's.
+ */
 export const SCREEN_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
   "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",

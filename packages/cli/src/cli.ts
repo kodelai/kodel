@@ -117,7 +117,12 @@ import {
   type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
-import { autostartOf, DEFAULT_MAX_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import {
+  autostartOf,
+  DEFAULT_MAX_AGENTS,
+  type RegistryEntry,
+  terminalOf,
+} from "@kodel-ai/pipeline-core/node";
 import { Command, CommanderError, Option } from "commander";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -2289,6 +2294,44 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             root,
             environment: env.environment ?? process.env,
             folder: async (ws) => (await places.place(ws)).root,
+          }),
+        };
+      }
+      // A person's shells in a workspace (TASK-7GGE): terminal sessions in its sandbox. Not on Windows (no PTY here).
+      if (places !== undefined && (env.platform ?? process.platform) !== "win32") {
+        const environment = env.environment ?? process.env;
+        const base = resolveBase(environment);
+        const [{ workspaceTerminals }, { pipesAdapter }, local] = await Promise.all([
+          import("./web/workspace-terminals"),
+          import("./agent-commands"),
+          import("@kodel-ai/local"),
+        ]);
+        const sessions = pipesAdapter({
+          root,
+          environment,
+          launcher: env.sessionLauncher ?? {
+            exec: process.execPath,
+            args: [process.argv[1] ?? "kodel"],
+          },
+        });
+        api = {
+          ...api,
+          workspaceTerminals: workspaceTerminals({
+            sessions,
+            folder: async (ws) => (await places.place(ws)).root,
+            sandbox: async (area) => {
+              const node = await local.sandboxSettingsOf(base, environment);
+              return {
+                settings: local.workspaceSandboxSettings(base, area, node, environment),
+                stateBase: base,
+                area,
+                ...(environment.HOME ? { homeDir: environment.HOME } : {}),
+              };
+            },
+            enabled: async () => terminalOf(await local.readRegistry(base)),
+            environment: () => local.commandEnvironment(environment),
+            platform: (env.platform ?? process.platform) as NodeJS.Platform,
+            ...(environment.SHELL ? { loginShell: environment.SHELL } : {}),
           }),
         };
       }

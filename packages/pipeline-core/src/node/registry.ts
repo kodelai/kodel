@@ -227,6 +227,8 @@ const registrySchema = z
     version: z.number().int().min(1).max(REGISTRY_VERSION),
     /** Whether the node starts the ready tasks of its projects on its own; default true. */
     autostart: z.boolean().optional(),
+    /** Whether a person may open a shell in a workspace from the window (TASK-7GGE); default true. */
+    terminal: z.boolean().optional(),
     /** A pause of the autostart of every project, written by the node when a person stops the node's queue. */
     paused: pauseSchema.optional(),
     executor: executorSchema.optional(),
@@ -259,6 +261,8 @@ export interface Registry {
   projects: RegistryEntry[];
   /** `autostart:` as the file says it; absent: on (`autostartOf`). */
   autostart?: boolean;
+  /** `terminal:` as the file says it; absent: on (`terminalOf`). */
+  terminal?: boolean;
   /** The pause of the node's queue, every project's. */
   paused?: AutostartPause;
   /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
@@ -292,6 +296,10 @@ export const projectsFolderOf = (registry: Pick<Registry, "projects_folder">): s
 /** Whether the node starts the ready tasks of its projects on its own: the registry's `autostart`, on by default. */
 export const autostartOf = (registry: Pick<Registry, "autostart">): boolean =>
   registry.autostart ?? true;
+
+/** Whether a person may open a shell in a workspace from the window: the registry's `terminal`, on by default. */
+export const terminalOf = (registry: Pick<Registry, "terminal">): boolean =>
+  registry.terminal ?? true;
 
 /** The block of a registry that cannot be used, or `undefined` when it is right. */
 const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: string } => {
@@ -405,6 +413,7 @@ export function parseRegistry(raw: unknown): Registry {
     version,
     projects,
     ...(parsed.data.autostart === undefined ? {} : { autostart: parsed.data.autostart }),
+    ...(parsed.data.terminal === undefined ? {} : { terminal: parsed.data.terminal }),
     ...(parsed.data.paused === undefined ? {} : { paused: { ...parsed.data.paused } }),
     ...(parsed.data.executor === undefined ? {} : { executor: executorOf(parsed.data.executor) }),
     ...(parsed.data.projects_folder === undefined
@@ -501,6 +510,7 @@ export function registryText(registry: Registry): string {
   const head = {
     version: registry.version,
     ...(registry.autostart === undefined ? {} : { autostart: registry.autostart }),
+    ...(registry.terminal === undefined ? {} : { terminal: registry.terminal }),
     ...(registry.paused === undefined ? {} : { paused: { ...registry.paused } }),
     ...(executor === undefined ? {} : { executor }),
     ...(registry.projects_folder === undefined

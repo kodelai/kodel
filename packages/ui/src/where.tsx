@@ -288,6 +288,7 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
               </span>
             </button>
           ) : null}
+          <TerminalTile project={props.project} ws={props.ws} />
           <BrowserTiles project={props.project} ws={props.ws} />
         </div>
       ) : (
@@ -301,6 +302,49 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * A shell in the workspace (TASK-7GGE), beside Files and History: it opens the Terminal window, which opens a shell
+ * where none runs. Only where the window can reach one (a WebSocket of the node).
+ */
+function TerminalTile(props: { project: string; ws: string }) {
+  const platform = usePlatform();
+  const api = useClient();
+  const [busy, setBusy] = useState(false);
+  if (platform.voiceSocket === undefined) return null;
+  // The press is the person's ask for a shell: one is opened where none runs, then the window shows it. A refusal
+  // (the terminal off, an old node) is said in the window, where the person opens a shell by hand.
+  const press = async () => {
+    setBusy(true);
+    try {
+      const shells = await api.workspaceTerminals(props.ws, props.project).catch(() => undefined);
+      if (
+        shells !== undefined &&
+        !shells.some((t) => t.state === "running" || t.state === "starting")
+      ) {
+        await api.openWorkspaceTerminal(props.ws, undefined, props.project).catch(() => undefined);
+      }
+    } finally {
+      setBusy(false);
+      openWorkspaceWindow(props.project, props.ws, "terminal");
+    }
+  };
+  return (
+    <button
+      type="button"
+      class="ws-btn wh-big"
+      id="wh-terminal"
+      disabled={busy}
+      onClick={() => void press()}
+    >
+      <Icon name="terminal" size={15} />
+      <span>
+        <b>Terminal</b>
+        <span class="ws-faint">a shell in its sandbox</span>
+      </span>
+    </button>
   );
 }
 

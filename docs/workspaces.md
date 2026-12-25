@@ -384,6 +384,44 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
 The relay of an engine's own port in a docker sandbox (`reach`, codex's app-server, opencode's server) still listens on
 a port of the loopback; what is behind it asks for the engine's own token or password, which only the node holds.
 
+## Terminal
+
+A person opens a shell in a workspace from the window (TASK-7GGE): **Terminal** beside Files and History in the
+Workspace window opens one where none runs, and the Terminal window shows the workspace's shells as tabs, with
+**New shell** and × on each.
+
+- **What it is.** A shell is a terminal session of the node (`mode: pty`, named `kt-<8 characters>`, `kodel agent ls`
+  lists it), started in the workspace's folder. It is the person's (`origin: cli`, started by `person` through `web` or
+  `local`), so `kodel agent attach kt-…` connects a terminal of the machine to it too.
+- **Where it runs.** In the workspace's sandbox, exactly as its agents: `docker` runs it in the workspace's container
+  (`docker exec -it`), `disk` under the same profile, `none` as the person's own login shell in their home. In a
+  sandbox the shell is bash, else sh, with the sandbox's own home. On Linux the `disk` sandbox starts its process in a
+  session of its own with no terminal to control (bubblewrap's `--new-session`, against `TIOCSTI`), which would leave a
+  shell without Ctrl+C and job control: there the shell is started under `script`, which gives it a terminal of its own
+  inside the sandbox. The environment is the node's cut to what a command needs, as for a manager's command.
+- **How long.** It outlives the window: closing the panel, a reload and a restart of the node leave it running, and
+  the window shows its screen again from the holder's ring (the last megabyte of output) and reconnects by itself. It
+  holds the area of its sandbox while it lives (a container lives as long as its last holder). It ends with `exit`, with
+  × (stopped, and its records removed), when its workspace's folder goes (the run ended, the workspace was removed:
+  removing a workspace closes its shells), and after 7 days at most. A workspace has 8 shells open at most, the node 32.
+  The project's checkout (`main`) has its Terminal too.
+- **What is kept.** Nothing of it reaches a run's history: the output goes to the window as it is (the person's own
+  terminal, not redacted, as with `kodel agent attach`), and the session's tail file is redacted as every terminal
+  session's. Changes made in the shell are the workspace's changes: a gate shows them with the agent's.
+- **Who.** A paired device or the node's socket, never an MCP token or an agent. A manager does not see the shells:
+  `manager_agents` leaves out every `kt-` session and `manager_agent_log` does not read one. The node's audit has a line
+  for each shell opened, closed or refused, with who and the sandbox; what is typed is never written down.
+- **Off.** `terminal: false` in the registry (Settings › Sandbox › Terminal in workspaces) refuses new shells
+  (`409 terminal_off`), and no window reaches the ones that run until it is on again; they go on running until they
+  are closed or end.
+
+The routes are `GET`, `POST /v1/projects/{id}/workspaces/{ws}/terminals`, `DELETE …/terminals/{term}` and the WebSocket
+`GET …/terminals/{term}/io` (`docs/web.md`). On the WebSocket the window sends the keys as binary messages and a resize
+as `{"t":"resize","cols":…,"rows":…}`; the node sends the terminal's bytes as binary messages and, at the end,
+`{"t":"end","reason":…,"exit_code"?:…}`. The window renders it with xterm.js (WebGL, which needs no inline style the
+page's policy refuses). The desktop app opens the same WebSocket through Rust (`voice_open`), which takes only this path
+of a shell, with at most `?cols=<n>&rows=<n>` (`terminal_path_ok`).
+
 ## Not yet
 
 A person naming a workspace by its id at a start, and a step of a pipeline with a workspace of its own

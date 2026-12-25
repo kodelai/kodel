@@ -280,6 +280,13 @@ for the session's first output, takes the switches of the screen (modes 1049, 10
 output (a switch on becomes "save the cursor, clear", a switch off "clear, restore the cursor"), resets the
 other modes on every way out, never leaves the screen and prints no line, because the starter draws over it.
 
+A person's shell in a workspace (`kt-<8 characters>`, TASK-7GGE, `docs/workspaces.md`, "Terminal") is a terminal
+session the node starts for the window, `origin: cli`. It is the one terminal session with a sandbox: its holder gets
+the workspace's `sandbox` block (on its input only, never in a record, as an sdk session's), holds the sandbox's area
+while the shell lives and lets go of it at its end, runs the program wrapped by the sandbox on its terminal (`docker
+exec -it`), and stops the shell when the area's folder is gone. The list of sessions carries `cwd` for a terminal
+session as for an sdk one: the node finds the shells of a workspace by it. Nothing of the stored records changes.
+
 The terminal is made by `@lydell/node-pty`, an optional dependency of the CLI that only the holder loads. Where it
 cannot be used, `exec --pty` answers `UNSUPPORTED` with the reason before anything is written: the package was not
 installed (`--omit=optional`), the platform has no binary package (a Linux without glibc such as Alpine/musl), its
