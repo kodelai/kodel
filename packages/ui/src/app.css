@@ -14855,9 +14855,13 @@ span.ct-shot {
   --term-fg: #e6e6e6;
   --term-select: #3a3d45;
 }
+/* The terminal takes the whole height of its window: the screen grows, the tabs and the lines above it do not. */
 .tm-panel {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+  height: 100%;
+  min-height: 0;
 }
 .tm-tabs {
   display: flex;
@@ -14925,8 +14929,11 @@ span.ct-shot {
   margin: 0;
 }
 .tm-shell {
-  display: grid;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 6px;
+  min-height: 0;
 }
 .tm-bar {
   display: flex;
@@ -14937,7 +14944,7 @@ span.ct-shot {
   color: var(--ws-muted);
 }
 .tm-screen {
-  height: min(70vh, 640px);
+  flex: 1;
   min-height: 240px;
   padding: 6px;
   border-radius: 8px;
