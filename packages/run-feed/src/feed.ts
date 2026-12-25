@@ -219,6 +219,12 @@ export interface SubagentView {
   /** Its log; empty for older events with no `parent_id`. */
   log: FeedEntry[];
   bodies: Record<string, FeedEntryBody>;
+  /** What it was asked to do (the prompt of its start), when the source keeps it. */
+  prompt?: string;
+  /** A worker of a fork: it took a step of its own (`node`), and the step's card is its card. */
+  worker?: boolean;
+  /** Its own subagents, by entry id of its log. */
+  subagents?: Record<string, SubagentView>;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -380,9 +386,19 @@ export function buildFeedView(
         current = { msg, end: -1, tools: [], approvals: [] };
         openTurns.push(current);
         currentPrompt = promptById.get(msg) ?? "";
-        // A step's instruction is not a person's message (the node's author and the platform wrote it): it goes
-        // to `stepPrompts`, and the step's panel shows it.
-        if (e.run_id && e.node_slug && !again) {
+        // A person's message is theirs wherever it was said: in a step it is a line of the step, where it was said
+        // and before the answer to it (TASK-PSJR), never the step's instruction.
+        if (p.origin === "person") {
+          if (currentPrompt) {
+            entries.push({
+              ...baseEntry(id, "prompt", e.ts),
+              text: currentPrompt,
+              ...(repeat ? { repeat: true } : {}),
+            });
+          }
+          // A step's instruction is not a person's message (the node's author and the platform wrote it): it goes
+          // to `stepPrompts`, and the step's panel shows it.
+        } else if (e.run_id && e.node_slug && !again) {
           const key = `${e.run_id}:${e.node_slug}`;
           stepPrompts[key] ??= [];
           stepPrompts[key].push(currentPrompt);
@@ -418,6 +434,23 @@ export function buildFeedView(
         entries.push({ ...baseEntry(id, "response", e.ts), text });
         break;
       }
+      case "person.message": {
+        // A person's message taken into a turn that runs (`steer`): a line where it was said.
+        const files = Array.isArray(p.files) ? (p.files as FeedEntry["files"]) : undefined;
+        entries.push({
+          ...baseEntry(id, "prompt", e.ts),
+          text: str(p.text),
+          ...(files && files.length > 0 ? { files } : {}),
+        });
+        break;
+      }
+      case "note": {
+        const entry = baseEntry(id, "note", e.ts);
+        entry.decision = str(p.note);
+        entry.text = str(p.text);
+        entries.push(entry);
+        break;
+      }
       case "reasoning": {
         const entry = baseEntry(id, "reasoning", e.ts);
         entry.duration_ms = num(p.duration_ms);
@@ -439,7 +472,12 @@ export function buildFeedView(
         entry.has_body = true;
         // No result yet: the action may wait for approval, so "done" would be untrue.
         entry.pending = true;
-        bodies[id] = { title: tool, input: str(p.input), output: "" };
+        bodies[id] = {
+          title: tool,
+          input: str(p.input),
+          output: "",
+          ...(str(p.body) ? { ref: str(p.body) } : {}),
+        };
         toolEntry.set(str(p.call_id), entry);
         current?.tools.push(entry);
         entries.push(entry);
@@ -459,7 +497,11 @@ export function buildFeedView(
         }
         entry.duration_ms = num(p.duration_ms);
         const body = bodies[entry.id] ?? { title: entry.tool_name, input: "", output: "" };
-        bodies[entry.id] = { ...body, output: str(p.output) };
+        bodies[entry.id] = {
+          ...body,
+          output: str(p.output),
+          ...(str(p.body) ? { ref: str(p.body) } : {}),
+        };
         break;
       }
       case "file.change": {
@@ -742,6 +784,9 @@ function subagentView(
     log: inner?.entries ?? [],
     bodies: inner?.bodies ?? {},
   };
+  if (str(sp.prompt)) view.prompt = str(sp.prompt);
+  if (sp.worker === true) view.worker = true;
+  if (inner && Object.keys(inner.subagents).length > 0) view.subagents = inner.subagents;
   if (origin === "step") {
     view.runId = start.run_id;
     view.node = start.node_slug;

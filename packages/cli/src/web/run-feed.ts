@@ -471,7 +471,7 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
   return order.filter((a) => a.enteredAt !== undefined);
 }
 
-/** The agent steps' windows: from entering an attempt to its end (or to now). */
+/** A step's window: from entering an attempt to its end (or to now). */
 interface Window {
   node: string;
   attempt: number;
@@ -479,9 +479,16 @@ interface Window {
   to: number;
 }
 
+/** The kinds kodel works itself (or a person does): no agent session works them, so none is stamped with them. */
+const NOT_WORKED_BY_A_SESSION = new Set(["human", "command", "pr", "ci", "merge"]);
+
+/**
+ * The windows of the steps an agent session works: an `agent` step and a plugin's step (`<plugin>.<step>`, an agent
+ * step with the plugin's tools). Engine work and gates have none: their cards come from the journal alone.
+ */
 function windowsOf(attempts: readonly AttemptFact[], kindOf: (slug: string) => string): Window[] {
   return attempts
-    .filter((a) => kindOf(a.node) === "agent" && a.enteredAt !== undefined)
+    .filter((a) => !NOT_WORKED_BY_A_SESSION.has(kindOf(a.node)) && a.enteredAt !== undefined)
     .map((a) => ({
       node: a.node,
       attempt: a.attempt,
@@ -490,10 +497,9 @@ function windowsOf(attempts: readonly AttemptFact[], kindOf: (slug: string) => s
     }));
 }
 
-/** The one agent step open at a moment; none when no step is, or several are (a fork: which one is not known). */
-function stepAt(windows: readonly Window[], ts: number): Window | undefined {
-  const open = windows.filter((w) => w.from <= ts && ts <= w.to);
-  return open.length === 1 ? open[0] : undefined;
+/** The windows open at a moment: several in a fork, where time alone does not say which step an event is of. */
+function openAt(windows: readonly Window[], ts: number): Window[] {
+  return windows.filter((w) => w.from <= ts && ts <= w.to);
 }
 
 // ── the sessions: the feed ───────────────────────────────────────────────────
@@ -513,10 +519,58 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 const TURN_STATUS = { ok: "completed", error: "failed", interrupted: "canceled" } as const;
 const TURN_END = { ok: "completed", error: "failed", interrupted: "aborted" } as const;
 
+/** A field of an event that this build's schema may not name (a newer holder's optional field). */
+const field = (e: SessionEvent, key: string): unknown =>
+  (e as unknown as Record<string, unknown>)[key];
+const fieldText = (e: SessionEvent, key: string): string | undefined => {
+  const v = field(e, key);
+  return typeof v === "string" && v !== "" ? v : undefined;
+};
+
+/** A call of one of kodel's pipeline tools, under whatever name the agent's MCP config gave kodel's server. */
+const KODEL_TOOL = /^mcp__kodel[a-z0-9-]*__pipeline_[a-z_]+$/;
+
+/** The step a call of kodel's names in its input or its answer: `node_slug`, or the `node` it handed out. */
+export function namedStep(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const slug = /"node_slug"\s*:\s*"([a-z0-9-]+)"/.exec(text)?.[1];
+  if (slug) return slug;
+  return /"node"\s*:\s*\{[^{}]*?"slug"\s*:\s*"([a-z0-9-]+)"/.exec(text)?.[1];
+}
+
 /**
- * One session's events as feed events (the README's mapping). A step's turn is stamped with the step's run and
- * slug; when a turn goes on into another step (an agent that drives its run itself works several steps in one
- * turn), the step's part of it starts with a `turn.start` of its own, so the feed shows each step's block apart.
+ * The step each subagent of a session worked (a worker of a fork): the first step its own calls of kodel named
+ * (`pipeline_take_step`, `pipeline_complete_step`). A subagent that named none is no step's.
+ */
+function subagentSteps(events: readonly SessionEvent[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const calls = new Map<string, string>();
+  for (const e of events) {
+    const parent = fieldText(e, "parent");
+    if (parent === undefined || out.has(parent)) continue;
+    if (e.type === "tool.started" && KODEL_TOOL.test(e.name)) {
+      calls.set(e.tool, parent);
+      const slug = namedStep(fieldText(e, "input")) ?? namedStep(e.summary);
+      if (slug) out.set(parent, slug);
+    } else if (e.type === "tool.completed" && calls.has(e.tool)) {
+      const slug = namedStep(fieldText(e, "output")) ?? namedStep(e.summary);
+      if (slug) out.set(parent, slug);
+    }
+  }
+  return out;
+}
+
+/**
+ * One session's events as feed events (the README's mapping). A turn is stamped with the step its session works
+ * when the turn starts, whoever started it: a person's message in the middle of a step, and the agent's answer to
+ * it, are both lines of that step, in the order they were said (TASK-PSJR). When a turn goes on into another step
+ * (an agent that drives its run itself works several steps in one turn), the step's part of it starts with a
+ * `turn.start` of its own.
+ *
+ * Which step: the one open window, or, where several are open (a fork), the step the session's own last call of
+ * kodel named (`pipeline_next_step`'s answer, `pipeline_take_step`, `pipeline_complete_step`), if it is open. A
+ * subagent's events (`parent`) are its own: they go to the step its calls of kodel named (a worker of a fork), or to
+ * the step the turn that started it was in.
  */
 function translateSession(
   runId: string,
@@ -533,6 +587,12 @@ function translateSession(
   let open:
     | { turn: number; base: string; msg: string; step?: Window; person: boolean; error?: string }
     | undefined;
+  // The step the session named last in a call of kodel: what it works when several steps are open.
+  let named: string | undefined;
+  const subagentStep = subagentSteps(events);
+  // The step each subagent started in, by its id: where its events go when it named no step of its own.
+  const subagentAt = new Map<string, Window | undefined>();
+  const kodelCalls = new Set<string>();
 
   const emit = (
     e: SessionEvent,
@@ -557,11 +617,29 @@ function translateSession(
     });
   };
 
+  /** The step the session works at a moment, by the open windows and the step it named last. */
+  const workedAt = (ts: number, slug: string | undefined = named): Window | undefined => {
+    const now = openAt(windows, ts);
+    if (now.length <= 1) return now[0];
+    return slug === undefined ? undefined : now.find((w) => w.node === slug);
+  };
+
+  /** The step of a subagent's event: the step it named, else the step it started in. */
+  const subagentWindow = (parent: string, ts: number): Window | undefined => {
+    const own = subagentStep.get(parent);
+    if (own !== undefined) {
+      const w = workedAt(ts, own) ?? windows.findLast((x) => x.node === own && x.from <= ts);
+      if (w) return w;
+    }
+    return subagentAt.get(parent);
+  };
+
   /** The step an event of the open turn belongs to; a new step's part of the turn starts here. */
   const stepFor = (e: SessionEvent): Window | undefined => {
-    const now = stepAt(windows, e.ts);
+    const parent = fieldText(e, "parent");
+    if (parent !== undefined) return subagentWindow(parent, e.ts);
+    const now = workedAt(e.ts);
     if (!open) return now;
-    if (open.person) return now;
     if (now && (now.node !== open.step?.node || now.attempt !== open.step?.attempt)) {
       const msg = `${open.base}~${now.node}:${now.attempt}`;
       emit(e, 0, "turn.start", { turn_id: msg, message_id: msg, attempt: now.attempt }, now);
@@ -574,12 +652,58 @@ function translateSession(
     return now ?? open.step;
   };
 
+  const parentOf = (e: SessionEvent): Record<string, unknown> => {
+    const parent = fieldText(e, "parent");
+    return parent === undefined ? {} : { parent_id: `${record.id}:${parent}` };
+  };
+
   for (const e of events) {
+    // `subagent.*` are named by a newer holder; this build's union may not list them yet.
+    const type: string = e.type;
+    if (type === "subagent.started" || type === "subagent.completed") {
+      const id = fieldText(e, "id");
+      if (id === undefined) continue;
+      if (type === "subagent.started") {
+        const at = open?.step ?? workedAt(e.ts);
+        subagentAt.set(id, at);
+        const prompt = fieldText(e, "prompt");
+        emit(
+          e,
+          1,
+          "subagent.start",
+          {
+            subagent_id: `${record.id}:${id}`,
+            description: fieldText(e, "title") ?? "Subagent",
+            ...(prompt ? { prompt } : {}),
+            // A worker of a fork: it took a step of its own, and its card is that step's.
+            ...(subagentStep.has(id) ? { worker: true } : {}),
+            ...parentOf(e),
+          },
+          subagentWindow(id, e.ts) ?? at,
+        );
+      } else {
+        const status = fieldText(e, "status");
+        const result = fieldText(e, "result");
+        emit(
+          e,
+          1,
+          "subagent.end",
+          {
+            subagent_id: `${record.id}:${id}`,
+            status: status === "completed" || status === undefined ? "passed" : status,
+            ...(result ? { summary: result } : {}),
+            ...parentOf(e),
+          },
+          subagentWindow(id, e.ts),
+        );
+      }
+      continue;
+    }
     switch (e.type) {
       case "turn.started": {
         const base = `${record.id}:${e.turn}`;
         const person = e.origin === "person";
-        const step = person ? undefined : stepAt(windows, e.ts);
+        const step = workedAt(e.ts);
         open = { turn: e.turn, base, msg: base, person, ...(step ? { step } : {}) };
         turns.set(e.turn, {
           id: base,
@@ -593,48 +717,133 @@ function translateSession(
           e,
           1,
           "turn.start",
-          { turn_id: base, message_id: base, ...(step ? { attempt: step.attempt } : {}) },
+          {
+            turn_id: base,
+            message_id: base,
+            origin: e.origin,
+            ...(step ? { attempt: step.attempt } : {}),
+          },
           step,
         );
         break;
       }
       case "message.person": {
         const row = turns.get(e.turn);
-        if (row) row.prompt = e.text;
+        // The first message of a turn is its prompt (a person's words, a step's instruction, a wake). A message
+        // taken into a turn that runs (`steer`) is a line of its own where it was said, and must not replace it.
+        if (row && row.prompt === null) {
+          row.prompt = e.text;
+          break;
+        }
+        emit(
+          e,
+          1,
+          "person.message",
+          {
+            text: e.text,
+            ...(e.files ? { files: e.files.map((f) => ({ ...f })) } : {}),
+            turn_id: open?.msg ?? "",
+          },
+          open?.step ?? workedAt(e.ts),
+        );
         break;
       }
       case "message.completed": {
         const step = stepFor(e);
-        emit(e, 1, "message", { text: e.text, turn_id: open?.msg ?? "" }, step);
+        emit(e, 1, "message", { text: e.text, turn_id: open?.msg ?? "", ...parentOf(e) }, step);
         break;
       }
       case "tool.started": {
+        if (KODEL_TOOL.test(e.name)) {
+          kodelCalls.add(e.tool);
+          if (fieldText(e, "parent") === undefined) {
+            const slug = namedStep(fieldText(e, "input")) ?? namedStep(e.summary);
+            if (slug) named = slug;
+          }
+        }
         const step = stepFor(e);
+        const body = fieldText(e, "body");
         emit(
           e,
           1,
           "tool.call",
-          { call_id: `${record.id}:${e.tool}`, tool: e.name, object: e.summary ?? "", input: "" },
+          {
+            call_id: `${record.id}:${e.tool}`,
+            tool: e.name,
+            object: e.summary ?? "",
+            input: fieldText(e, "input") ?? "",
+            ...(body ? { body } : {}),
+            ...parentOf(e),
+          },
           step,
         );
         break;
       }
       case "tool.completed": {
+        const output = fieldText(e, "output") ?? e.summary ?? "";
+        if (kodelCalls.has(e.tool) && fieldText(e, "parent") === undefined) {
+          const slug = namedStep(output);
+          if (slug) named = slug;
+        }
         const step = stepFor(e);
+        const body = fieldText(e, "body");
         emit(
           e,
           1,
           "tool.result",
-          { call_id: `${record.id}:${e.tool}`, ok: e.ok, output: e.summary ?? "" },
+          {
+            call_id: `${record.id}:${e.tool}`,
+            ok: e.ok,
+            output,
+            ...(body ? { body } : {}),
+            ...parentOf(e),
+          },
           step,
         );
         break;
       }
+      case "permission.denied": {
+        const step = stepFor(e);
+        const callId = `${record.id}:denied:${e.seq}`;
+        emit(
+          e,
+          1,
+          "tool.call",
+          { call_id: callId, tool: e.name, object: e.detail ?? "", input: "", ...parentOf(e) },
+          step,
+        );
+        emit(
+          e,
+          2,
+          "approval.resolved",
+          { call_id: callId, decision: "deny", via: "policy", policy: e.by, ...parentOf(e) },
+          step,
+        );
+        break;
+      }
+      case "task.started":
+        emit(
+          e,
+          1,
+          "note",
+          { note: "background_started", text: e.description ?? e.kind, task: e.task },
+          open?.step ?? workedAt(e.ts),
+        );
+        break;
+      case "task.completed":
+        emit(
+          e,
+          1,
+          "note",
+          { note: `background_${e.status}`, text: "", task: e.task },
+          open?.step ?? workedAt(e.ts),
+        );
+        break;
       case "error":
         if (open) open.error = e.message;
         break;
       case "turn.completed": {
-        const step = open && !open.person ? open.step : stepAt(windows, e.ts);
+        const step = open ? open.step : workedAt(e.ts);
         const error = open?.error;
         emit(
           e,
@@ -671,8 +880,8 @@ function translateSession(
         truncated = true;
         break;
       default:
-        // `message.delta`, `tool.output.delta` (live only), `permission.denied`, `usage.limits`, `session.*` and
-        // `native` have no counterpart in the feed yet.
+        // `message.delta`, `tool.output.delta` (live only), `usage.limits`, `session.*` and `native` have no
+        // counterpart in the feed yet.
         break;
     }
   }
