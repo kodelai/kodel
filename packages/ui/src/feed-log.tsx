@@ -46,6 +46,9 @@ const lastLine = (text: string | undefined) =>
     ?.replace(/^#\s*/, "")
     .slice(0, 80) ?? "";
 
+/** A call of kodel's own tools: its answer is JSON for the agent, read by opening the call, not on its row. */
+const KODEL_CALL = /^(?:mcp__kodel[a-z0-9-]*__|kodel[._])/;
+
 /** One call of a tool: a row that opens to what was asked and what came back. */
 export function ToolCall(props: {
   entry: FeedEntry;
@@ -110,7 +113,7 @@ export function ToolCall(props: {
           <span class="x">{lines}</span>
         ) : refused ? (
           <span class="x">refused: {refused}</span>
-        ) : out && !e.file_path ? (
+        ) : out && !e.file_path && !KODEL_CALL.test(e.tool_name) ? (
           <span class="x" title={lastLine(out)}>
             {lastLine(out)}
           </span>

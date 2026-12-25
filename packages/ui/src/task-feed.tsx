@@ -846,6 +846,8 @@ function CardView(props: {
   loadBody?: LoadBody | undefined;
   /** The step's latest attempt in the feed: a plugin's pages of the step stand only there. */
   latest?: boolean;
+  /** What the person sent while the agent works this step: it stands at the end of its log until its turn. */
+  queued?: Array<{ id: string; text: string }> | undefined;
   refOf: (el: HTMLElement | null) => void;
 }) {
   const { card, log, view, now } = props;
@@ -985,6 +987,12 @@ function CardView(props: {
           <div class="tf-tool faint">Starting…</div>
         ) : null}
         <StepLog log={log} view={view} tech={props.tech} live loadBody={props.loadBody} />
+        {(props.queued ?? []).map((q) => (
+          <div key={q.id} class="tf-queued">
+            <div class="tf-msg you queued">{q.text}</div>
+            <div class="tf-small ws-faint">Reaches the agent at the end of its turn</div>
+          </div>
+        ))}
         {asking || props.waiting ? null : log.at(-1)?.streaming ||
           step.agentStopped !== undefined ? null : (
           <div class="tf-tool faint">
@@ -1117,11 +1125,21 @@ function CardView(props: {
       )}
       {seen || props.open ? (
         <div class={`tf-cb${running ? " chat" : ""}`} hidden={!props.open}>
-          {label === "you" && props.waiting !== undefined ? (
-            <div class="tf-inline-wait tf-gate-card">
-              {body}
-              {props.waiting}
-            </div>
+          {label === "you" ? (
+            <>
+              {props.waiting !== undefined ? (
+                <div class="tf-inline-wait tf-gate-card">
+                  {body}
+                  {props.waiting}
+                </div>
+              ) : (
+                body
+              )}
+              {/* The conversation at the gate: under its decision card, in the order it was said. */}
+              {log.length > 0 ? (
+                <StepLog log={log} view={view} tech={props.tech} loadBody={props.loadBody} />
+              ) : null}
+            </>
           ) : (
             <>
               {body}
@@ -3116,6 +3134,28 @@ export function TaskFeedScreen(props: {
   const [dockOpen, setDockOpen] = useState<ReadonlyMap<string, boolean>>(new Map());
   const autoOpen = useRef(new Map<string, boolean>());
   const blocks = useMemo(() => feedBlocks(items), [items]);
+  // The waits whose card in the feed is on screen: the same card above the composer folds while it is.
+  const [inView, setInView] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const box = feedBox.current;
+    if (!box || typeof IntersectionObserver === "undefined") return;
+    const seen = new Map<string, boolean>();
+    const watch = new IntersectionObserver(
+      (rows) => {
+        for (const r of rows) {
+          const key = (r.target as HTMLElement).dataset.waitIn;
+          if (key !== undefined) seen.set(key, r.isIntersecting);
+        }
+        const now = new Set([...seen].filter(([, on]) => on).map(([k]) => k));
+        setInView((old) =>
+          old.size === now.size && [...now].every((k) => old.has(k)) ? old : now,
+        );
+      },
+      { root: box, threshold: 0.3 },
+    );
+    for (const el of box.querySelectorAll<HTMLElement>("[data-wait-in]")) watch.observe(el);
+    return () => watch.disconnect();
+  });
   const hues = useMemo(() => stepHues(run?.steps.map((s) => s.slug) ?? []), [run]);
   const loadBody = useMemo<LoadBody | undefined>(
     () => callBodyLoader(api, runId, project),
@@ -3425,6 +3465,12 @@ export function TaskFeedScreen(props: {
     }
   };
 
+  // The person's words that wait for the end of the agent's turn stand in the span of the step it works.
+  const waitingWords = [...view.queued, ...sent];
+  const queuedAt = cardItems.findLast(
+    (c) => c.card.step.status === "running" && holderLabel(c.card.step) === "agent",
+  )?.card.entry.id;
+
   const cardOf = (item: Extract<FeedItem, { kind: "card" }>, place: CardPlace | undefined) => {
     const { card } = item;
     const id = card.entry.id;
@@ -3455,11 +3501,16 @@ export function TaskFeedScreen(props: {
           question.node === card.step.slug &&
           question.attempt === card.step.attempt
         }
-        waiting={waits?.map((w) => <Fragment key={w.key}>{w.make()}</Fragment>)}
+        waiting={waits?.map((w) => (
+          <div key={w.key} data-wait-in={w.key}>
+            {w.make()}
+          </div>
+        ))}
         cont={place?.cont}
         latest={place?.latest !== false}
         hue={hues.get(card.step.slug)}
         loadBody={loadBody}
+        queued={id === queuedAt ? waitingWords : undefined}
         refOf={(el) => {
           if (el) cards.current.set(id, el);
           else cards.current.delete(id);
@@ -3549,11 +3600,11 @@ export function TaskFeedScreen(props: {
             {pins
               .filter((p) => p.at === undefined || !placed.has(p.key))
               .map((p) => (
-                <div key={p.key} class="tf-runwait" id={`tf-wait-${p.key}`}>
+                <div key={p.key} class="tf-runwait" id={`tf-wait-${p.key}`} data-wait-in={p.key}>
                   {p.make()}
                 </div>
               ))}
-            {[...view.queued, ...sent].map((q) => (
+            {(queuedAt === undefined ? waitingWords : []).map((q) => (
               <div key={q.id} class="tf-queued">
                 <div class="tf-msg you queued">{q.text}</div>
                 <div class="tf-small ws-faint">Reaches the agent at the end of its turn</div>
@@ -3579,7 +3630,10 @@ export function TaskFeedScreen(props: {
                   <DockCard
                     key={p.key}
                     pin={p}
-                    open={dockOpen.get(p.key) ?? autoOpen.current.get(p.key) ?? i === 0}
+                    open={
+                      dockOpen.get(p.key) ??
+                      (!inView.has(p.key) && (autoOpen.current.get(p.key) ?? i === 0))
+                    }
                     onToggle={(open) => setDockOpen((old) => new Map(old).set(p.key, open))}
                     onGo={() => goToWait(p)}
                   />

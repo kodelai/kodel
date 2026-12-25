@@ -2,8 +2,8 @@
 import type { FakeClaudePlaybook, FakeClaudeStep, FakeClaudeTurn } from "../../fake-claude-stream";
 
 /** Kickoff and wake-up messages of kodel start with these words; a person's message does not. */
-export const WAKE = "^Kodel run ";
-export const PERSON = "^(?!Kodel run )";
+export const WAKE = "^(?:Kodel run |The person decided: )";
+export const PERSON = "^(?!Kodel run |The person decided: )";
 
 const numbered = (content: string): string =>
   content

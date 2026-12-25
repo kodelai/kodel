@@ -14858,7 +14858,7 @@ span.ct-shot {
   --st-0: #7a52c7;
   --st-1: #3b63d9;
   --st-2: #0f766e;
-  --st-3: #4f46e5;
+  --st-3: #0e7490;
   --st-4: #be4b8b;
   --st-5: #5b6b7f;
 }
@@ -14866,7 +14866,7 @@ span.ct-shot {
   --st-0: #b79cf0;
   --st-1: #8aa6f2;
   --st-2: #4fc2b4;
-  --st-3: #a5a0ff;
+  --st-3: #5cc8e8;
   --st-4: #f08cc4;
   --st-5: #9fb0c4;
 }
@@ -14880,9 +14880,6 @@ span.ct-shot {
 }
 .tf-card.tf-span.gate {
   --st-c: var(--ws-ink);
-}
-.tf-card.tf-span.failed {
-  --st-c: var(--ws-fail);
 }
 .tf-span > .tf-ch {
   position: sticky;
@@ -15042,6 +15039,9 @@ span.ct-shot {
   background: var(--ws-fail);
 }
 .tf-mark.ref {
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
   background: none;
   border: 1.5px solid var(--ws-fail);
 }
@@ -15212,7 +15212,7 @@ span.ct-shot {
 .tf-waits {
   display: grid;
   gap: 6px;
-  max-height: 46vh;
+  max-height: 36vh;
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -15344,4 +15344,32 @@ span.ct-shot {
     content: "↑";
     font-size: 14px;
   }
+}
+
+/* The lines of a span never widen it: a long path or a call's text wraps or is cut inside its own line. */
+.tf-span > .tf-cb,
+.tf-log,
+.tf-subb,
+.tf-seriesb,
+.tf-callb,
+.tf-inline-wait,
+.tf-fork {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.tf-call,
+.tf-series,
+.tf-sub,
+.tf-given,
+.tf-callh,
+.tf-seriesh,
+.tf-givenh,
+.tf-subh {
+  min-width: 0;
+  max-width: 100%;
+}
+.tf-callh .o,
+.tf-seriesh .o,
+.tf-givenh .o {
+  flex: 1 1 auto;
 }

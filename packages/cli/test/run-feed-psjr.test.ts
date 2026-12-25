@@ -48,6 +48,7 @@ const SPEC: PipelineSpec = {
     node("review-code", "agent", { prompt: "Review the code." }),
     node("review-security", "agent", { prompt: "Review for secrets." }),
     node("pr", "github.pr", { prompt: "Open a pull request." }),
+    node("ship", "human", { prompt: "Ship it?" }),
   ],
   edges: [
     { from: "impl", to: "review-code", when: "passed" },
@@ -191,6 +192,26 @@ describe("psjr: a person's words stay where they were said", () => {
     const call = view.stepLogs[`${RUN}:impl`]?.[0]?.find((e) => e.kind === "tool_call");
     expect(call?.tool_name).toBe("Bash");
     expect(call?.permission?.status).toBe("denied");
+  });
+
+  test("psjr_the_conversation_at_a_gate_is_a_line_of_the_gate_under_its_card", () => {
+    const view = viewOf(
+      [
+        [0, "run_started", { run: RUN, task: "Add --json" }],
+        [1_000, "node_entered", { node: "ship", attempt: 1 }],
+        [1_000, "gate_waiting", { node: "ship", attempt: 1 }],
+      ],
+      [
+        [5_000, { type: "turn.started", turn: 1, origin: "person" }],
+        [5_000, { type: "message.person", turn: 1, text: "Does it work with no runs?" }],
+        [6_000, { type: "message.completed", turn: 1, text: "It prints []." }],
+        [7_000, { type: "turn.completed", turn: 1, status: "ok" }],
+      ],
+    );
+    expect(said(view.stepLogs[`${RUN}:ship`]?.[0])).toEqual([
+      "prompt:Does it work with no runs?",
+      "response:It prints [].",
+    ]);
   });
 
   test("psjr_a_plugin_step_is_a_step_its_session_is_stamped_with", () => {

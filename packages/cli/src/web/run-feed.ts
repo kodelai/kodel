@@ -479,12 +479,13 @@ interface Window {
   to: number;
 }
 
-/** The kinds kodel works itself (or a person does): no agent session works them, so none is stamped with them. */
-const NOT_WORKED_BY_A_SESSION = new Set(["human", "command", "pr", "ci", "merge"]);
+/** The kinds kodel works itself: no agent session works them, so none is stamped with them. */
+const NOT_WORKED_BY_A_SESSION = new Set(["command", "pr", "ci", "merge"]);
 
 /**
- * The windows of the steps an agent session works: an `agent` step and a plugin's step (`<plugin>.<step>`, an agent
- * step with the plugin's tools). Engine work and gates have none: their cards come from the journal alone.
+ * The windows of the steps a session's lines belong to: an `agent` step, a plugin's step (`<plugin>.<step>`, an agent
+ * step with the plugin's tools), and a gate (what the person and the agent say while it waits is its conversation).
+ * Engine work has none: its cards come from the journal alone.
  */
 function windowsOf(attempts: readonly AttemptFact[], kindOf: (slug: string) => string): Window[] {
   return attempts

@@ -167,10 +167,12 @@ function stepEventText(entry: FeedEntry): string {
  * early attempt may have left no lines.
  */
 export function cardLog(run: RunView, view: FeedView, step: RunStep): FeedEntry[] {
-  if (!isAgentStep(step)) return [];
+  // A gate's log is the conversation at it: the person's questions and the agent's answers while it waits.
+  const talks = (s: RunStep) => isAgentStep(s) || s.holder?.kind === "human";
+  if (!talks(step)) return [];
   const chunks = view.stepLogs[`${run.runId}:${step.slug}`] ?? [];
   const attempts = run.steps
-    .filter((s) => s.slug === step.slug && isAgentStep(s))
+    .filter((s) => s.slug === step.slug && talks(s))
     .sort((a, b) => a.attempt - b.attempt);
   const at = attempts.findIndex((s) => s.attempt === step.attempt);
   const idx = chunks.length - attempts.length + at;
@@ -243,6 +245,17 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     }
     return { kind: "entry", entry };
   });
+  // "approved, on to X" stands right under the gate it follows, never between the attempts that came after it (they
+  // may begin in the very moment of the decision).
+  for (const line of lines) {
+    if (!line.id.startsWith("sys:decided:")) continue;
+    const from = rest.findIndex((it) => it.kind === "system" && it.line.id === line.id);
+    const gateId = `run:${line.id.slice("sys:decided:".length)}`;
+    const gate = rest.findIndex((it) => it.kind === "card" && it.card.entry.id === gateId);
+    if (from < 0 || gate < 0 || from === gate + 1) continue;
+    const [moved] = rest.splice(from, 1);
+    if (moved) rest.splice(from < gate ? gate : gate + 1, 0, moved);
+  }
   return [...top, ...rest];
 }
 
@@ -283,7 +296,16 @@ export function feedBlocks(items: readonly FeedItem[]): FeedBlock[] {
   items.forEach((it, i) => {
     if (it.kind === "card") lastOf.set(it.card.step.slug, i);
   });
-  const placeOf = (i: number, prev: FeedItem | undefined): CardPlace => {
+  // The item before a card, a grey line passed over: "approved, on to impl" stands between two attempts at times.
+  const before = (i: number): FeedItem | undefined => {
+    for (let j = i - 1; j >= 0; j--) {
+      const it = items[j];
+      if (it?.kind !== "system") return it;
+    }
+    return undefined;
+  };
+  const placeOf = (i: number): CardPlace => {
+    const prev = before(i);
     const it = items[i] as CardItem;
     const step = it.card.step;
     const latest = lastOf.get(step.slug) === i;
@@ -303,7 +325,7 @@ export function feedBlocks(items: readonly FeedItem[]): FeedBlock[] {
     if (it.kind !== "card" || it.card.step.holder?.kind === "human") {
       out.push(
         it.kind === "card"
-          ? { kind: "item", item: it, place: placeOf(i, items[i - 1]) }
+          ? { kind: "item", item: it, place: placeOf(i) }
           : { kind: "item", item: it },
       );
       i++;
@@ -324,7 +346,7 @@ export function feedBlocks(items: readonly FeedItem[]): FeedBlock[] {
       j++;
     }
     if (group.length === 1) {
-      out.push({ kind: "item", item: it, place: placeOf(i, items[i - 1]) });
+      out.push({ kind: "item", item: it, place: placeOf(i) });
       i++;
       continue;
     }

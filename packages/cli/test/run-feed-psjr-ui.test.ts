@@ -101,6 +101,16 @@ describe("psjr: blocks of the feed", () => {
     ]);
   });
 
+  test("psjr_a_grey_line_between_two_attempts_does_not_break_the_span", () => {
+    const blocks = feedBlocks([
+      card(step("impl", 1, { status: "failed", startedAt: at(0), endedAt: at(1) })),
+      { kind: "system", line: { id: "sys:1", text: "approved, on to impl", at: at(1) } },
+      card(step("impl", 2, { startedAt: at(2), status: "running" })),
+    ]);
+    const last = blocks.at(-1);
+    expect(last?.kind === "item" ? last.place?.cont : undefined).toBe("after a failed attempt");
+  });
+
   test("psjr_steps_that_ran_at_the_same_time_stand_as_one_fork", () => {
     const blocks = feedBlocks([
       card(step("impl", 1, { startedAt: at(0), endedAt: at(5) })),
