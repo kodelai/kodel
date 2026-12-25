@@ -15574,12 +15574,23 @@ span.ct-shot {
   .tf-waits {
     max-height: 50vh;
   }
+  /* Two buttons a row; a long label wraps inside its button, never widening the card past the screen. */
   .tf-pin-acts {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .tf-pin-acts .ws-btn {
     min-height: 40px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
+  /* A confirmation ("Are you sure?") has long labels: one button a row, the whole width. */
+  .tf-pin-acts:has(> .tf-pin-sure) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tf-pin-acts:has(> .tf-pin-sure) > * {
+    grid-column: 1 / -1;
   }
   .tf-pin-acts .ws-btn:only-child,
   .tf-pin-acts .ws-btn.primary:last-child:nth-child(odd) {

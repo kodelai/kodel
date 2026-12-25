@@ -1,9 +1,13 @@
 /** Small builders of the fake agent's steps, so a scenario reads like what a real agent does. */
 import type { FakeClaudePlaybook, FakeClaudeStep, FakeClaudeTurn } from "../../fake-claude-stream";
 
-/** Kickoff and wake-up messages of kodel start with these words; a person's message does not. */
-export const WAKE = "^(?:Kodel run |The person decided: )";
-export const PERSON = "^(?!Kodel run |The person decided: )";
+/**
+ * Kickoff and wake-up messages of kodel start with these words; a person's message does not, except one written at a
+ * gate, which the node wraps (`gate-question.ts`: "Kodel run <run>: this is the person's message at the gate …").
+ */
+const GATE_MESSAGE = "Kodel run \\S+: this is the person's message";
+export const WAKE = `^(?!${GATE_MESSAGE})(?:Kodel run |The person decided: )`;
+export const PERSON = `^(?:${GATE_MESSAGE}|(?!Kodel run |The person decided: ))`;
 
 const numbered = (content: string): string =>
   content
