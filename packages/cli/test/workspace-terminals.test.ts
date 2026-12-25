@@ -17,6 +17,7 @@ import {
   shellArgv,
   TERMINAL_NAME,
   type WorkspaceTerminalsDeps,
+  withUtf8,
   workspaceTerminals,
 } from "../src/web/workspace-terminals";
 
@@ -124,6 +125,20 @@ const service = (
 const by = { by: "person" as const, via: "web" as const };
 
 describe("t7gge a person's shell in a workspace", () => {
+  test("t7gge_a_shell_gets_a_utf8_locale_where_the_node_has_none", async () => {
+    expect(withUtf8({ PATH: "/bin" }, "darwin")).toEqual({ PATH: "/bin", LC_CTYPE: "UTF-8" });
+    expect(withUtf8({ PATH: "/bin" }, "linux")).toEqual({ PATH: "/bin", LANG: "C.UTF-8" });
+    expect(withUtf8({ LANG: "ru_RU.UTF-8" }, "darwin")).toEqual({ LANG: "ru_RU.UTF-8" });
+    expect(withUtf8({ LC_ALL: "C" }, "linux")).toEqual({ LC_ALL: "C" });
+    // A container is Linux whatever the node runs on.
+    const s = fakeSessions();
+    await service(s, { environment: () => ({ PATH: "/bin" }), platform: "darwin" }).open(
+      "run:r_0mx6bhhdd_2nvi",
+      { by },
+    );
+    expect(s.specs[0]?.env?.LANG).toBe("C.UTF-8");
+  });
+
   test("t7gge_no_shell_opens_in_the_project_s_own_checkout_whatever_names_it", async () => {
     const s = fakeSessions();
     const terminals = service(s);

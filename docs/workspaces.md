@@ -398,7 +398,8 @@ Workspace window opens one where none runs, and the Terminal window shows the wo
   sandbox the shell is bash, else sh, with the sandbox's own home. On Linux the `disk` sandbox starts its process in a
   session of its own with no terminal to control (bubblewrap's `--new-session`, against `TIOCSTI`), which would leave a
   shell without Ctrl+C and job control: there the shell is started under `script`, which gives it a terminal of its own
-  inside the sandbox. The environment is the node's cut to what a command needs, as for a manager's command.
+  inside the sandbox. The environment is the node's cut to what a command needs, as for a manager's command,
+  with a UTF-8 locale where the node has none (`C.UTF-8` on Linux and in a container, `LC_CTYPE=UTF-8` on macOS).
 - **How long.** It outlives the window: closing the panel, a reload and a restart of the node leave it running, and
   the window shows its screen again from the holder's ring (the last megabyte of output) and reconnects by itself. It
   holds the area of its sandbox while it lives (a container lives as long as its last holder). It ends with `exit`, with

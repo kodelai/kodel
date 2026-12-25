@@ -113,6 +113,21 @@ const realOr = (path: string): string => {
   }
 };
 
+/**
+ * The environment of a shell, with a UTF-8 locale where the node has none (a node started by launchd or by the
+ * desktop app has no `LANG`): the window sends and shows UTF-8, and a shell in the C locale garbles what is not
+ * ASCII and breaks prompts. `C.UTF-8` where the shell runs on Linux (a container too); on macOS `LC_CTYPE=UTF-8`, as
+ * Terminal.app sets it. A locale the node has is kept as it is.
+ */
+export function withUtf8(
+  env: Record<string, string>,
+  platform: NodeJS.Platform,
+): Record<string, string> {
+  const set = (name: string) => (env[name] ?? "") !== "";
+  if (set("LC_ALL") || set("LC_CTYPE") || set("LANG")) return env;
+  return platform === "darwin" ? { ...env, LC_CTYPE: "UTF-8" } : { ...env, LANG: "C.UTF-8" };
+}
+
 /** Inside a container or a sandbox the shell is whichever the image or the system has, bash first. */
 const ANY_SHELL = "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi";
 
@@ -304,7 +319,7 @@ export function workspaceTerminals(deps: WorkspaceTerminalsDeps): WorkspaceTermi
         }),
         cwd: folder,
         env: {
-          ...deps.environment(),
+          ...withUtf8(deps.environment(), mode === "docker" ? "linux" : deps.platform),
           // The banner of macOS's own bash, which a sandbox starts where it has no other.
           BASH_SILENCE_DEPRECATION_WARNING: "1",
         },
