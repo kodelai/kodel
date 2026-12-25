@@ -4851,7 +4851,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   ports
     .command("share <id>")
     .description(
-      "Share a forwarded port with anyone who has the link, until unshare (a person's command)",
+      "Share a forwarded port with anyone who has the link, until unshare; the same link while the port is open (a person's command)",
     )
     .action(async (id: string) => {
       requireHuman();
@@ -4865,18 +4865,20 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         );
       }
       await mustConfirm(
-        `Share port forward ${plain(id)} with anyone who has the link? It works until kodel port unshare ${plain(id)}.`,
+        `Share port forward ${plain(id)} with anyone who has the link? It works until kodel port unshare ${plain(id)}, and again after a new share, until the port closes.`,
       );
       const token = await shareForward(base, id);
       if (token === undefined) {
         throw new UserError(`there is no open forward ${plain(id)}: kodel port ls`);
       }
-      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?s=${token}\n(shown once)\n`);
+      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?s=${token}\n`);
     });
 
   ports
     .command("unshare <id>")
-    .description("Take back the share of a forwarded port (a person's command)")
+    .description(
+      "Pause the share of a forwarded port; kodel port close takes its link back for good (a person's command)",
+    )
     .action(async (id: string) => {
       requireHuman();
       const base = resolveBase(env.environment ?? process.env);

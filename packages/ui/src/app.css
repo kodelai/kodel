@@ -9257,12 +9257,146 @@ a.uc-item:hover {
 .wh-ports {
   display: grid;
   gap: 6px;
+  /* A grid item: without it the line of a port widens the whole window past a phone's screen. */
+  min-width: 0;
 }
 .wh-ports-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   font-size: 13px;
 }
-.wh-port .ws-src-acts {
-  margin-top: 4px;
+/* One line per port (ports.tsx): its dot, name and port, who opens it, and the actions as icons. */
+.wh-ports > * {
+  min-width: 0;
+}
+.wh-plist {
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+}
+.wh-port + .wh-port {
+  border-top: 1px solid var(--ws-line);
+}
+.wh-port > .wh-note {
+  padding: 0 10px 8px 25px;
+}
+.wh-prow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 6px 0 10px;
+}
+.wh-pname {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Only the name gives way: who opens it, the port and the actions keep their size. */
+.wh-prow > .wh-mono,
+.wh-pseg {
+  flex: none;
+}
+.wh-port[data-status="dead"] .wh-pname {
+  color: var(--ws-muted);
+}
+.wh-pseg button {
+  font-size: 11.5px;
+  padding: 2px 8px;
+}
+.wh-pseg:disabled {
+  opacity: 0.5;
+}
+.ws-seg.wh-pseg button.wh-pub[aria-pressed="true"] {
+  background: var(--ws-run-soft, rgba(106, 161, 255, 0.18));
+  color: var(--ws-run);
+}
+.wh-plink {
+  user-select: all;
+  word-break: break-all;
+}
+.wh-pic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.wh-pic:hover:not(:disabled) {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}
+.wh-pic:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/*
+ * Where the line does not fit, the name and port keep a line of their own and who opens it and the actions go under
+ * them: below 380px with a pointer, below 460px with a finger, whose targets are larger.
+ */
+.wh-plist {
+  container-type: inline-size;
+}
+@container (max-width: 380px) {
+  .wh-prow {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding: 8px 6px 6px 10px;
+  }
+  .wh-prow > .ws-sp {
+    flex-basis: 100%;
+    height: 0;
+  }
+  .wh-pseg {
+    margin-left: 16px;
+  }
+  .wh-pseg + .wh-pic {
+    margin-left: auto;
+  }
+}
+@media (pointer: coarse) {
+  .wh-pic {
+    width: 36px;
+    height: 36px;
+  }
+  .wh-pseg button {
+    padding: 6px 12px;
+    font-size: 12.5px;
+  }
+  @container (max-width: 460px) {
+    .wh-prow {
+      flex-wrap: wrap;
+      row-gap: 4px;
+      padding: 8px 6px 6px 10px;
+    }
+    .wh-prow > .ws-sp {
+      flex-basis: 100%;
+      height: 0;
+    }
+    .wh-pseg {
+      margin-left: 16px;
+    }
+    .wh-pseg + .wh-pic {
+      margin-left: auto;
+    }
+  }
+}
+.wh-pic svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .wh-open {
   display: grid;

@@ -1155,8 +1155,13 @@ export const CODE_TOOLS: ToolDescriptor[] = [
     description:
       "Let the person open in their browser a port a program you started in this run listens on (a dev server, " +
       "a preview). Only a port a program of your session listens on is opened, never the engine's own or kodel's. " +
-      "The answer gives the forward's id; the person opens it with the command it names. It is opened to its owner " +
-      "only; a wider `visibility` is not given to an agent. Close it when it is no longer needed.",
+      "The answer's `open.url` is the link to give the person (they follow it from Kodel's window), and " +
+      "`tell_the_person` says it in full. On the node's machine it opens in full; on another device it opens the way " +
+      "`open.from_other_devices` says: `path` is a sandboxed preview under the node's address (no cookies, " +
+      "localStorage or service worker in the browser, and a URL that starts with `/` leaves the port: serve it with " +
+      "relative URLs, as a build with Vite's `base: './'`), `ports` works in full, `off` only in the desktop app. Heed " +
+      "`open.limits` when it is there. It is opened to its owner only; a wider `visibility` is not given to an agent. " +
+      "Close it when it is no longer needed.",
     shape: {
       run_id: runId,
       port: z.number().int().min(1).max(65_535).describe("The port the program listens on."),

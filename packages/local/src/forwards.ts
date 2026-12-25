@@ -20,8 +20,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, sep } from "node:path";
+import { type ForwardRemoteMode, forwardRemoteOf } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod/v3";
 import { withDirLock } from "./dir-lock";
+import { readRegistrySync } from "./node/registry-file";
 import { sameProcess } from "./process-table";
 import { dockerClientEnv } from "./sandbox/docker";
 import { containerName } from "./sandbox/docker-policy";
@@ -31,7 +33,7 @@ import { readWorkspaceRecord } from "./workspace-records";
 export const FORWARD_ID = /^[0-9a-f]{32}$/;
 /** How long a link to log in to a forward is good for. */
 export const LOGIN_TTL_MS = 60_000;
-/** The cookie of a forward's host. */
+/** What the cookie a browser gets in to a forward with is named after: one per forward (`kodel_fwd_<id>`, TASK-TH8Q). */
 export const FORWARD_COOKIE = "kodel_fwd";
 const MAX_COOKIES = 64;
 const MAX_OPEN_PER_WORKSPACE = 16;
@@ -55,9 +57,22 @@ const forwardSchema = z
     /** Why it is `dead`: what the last check of its listener found. */
     reason: z.string().max(300).optional(),
     logins: z.array(z.object({ hash: hashSchema, expires: z.number().int() }).strict()),
-    cookies: z.array(z.object({ hash: hashSchema, created: z.number().int() }).strict()),
-    /** The link a person shared it with (`visibility: public`), by its hash: good until they take it back. */
+    /** The browsers let in, by their secret's hash; `share`: by the link for anyone, let in only while it is shared. */
+    cookies: z.array(
+      z
+        .object({ hash: hashSchema, created: z.number().int(), share: z.literal(true).optional() })
+        .strict(),
+    ),
+    /**
+     * The link a person shared it with, by its hash: it opens the forward while `visibility` is `public`, and is kept
+     * through a pause of the share until the forward closes.
+     */
     share: hashSchema.optional(),
+    /**
+     * The token of that link itself, so the person can copy it again (TASK-TH8Q): the record is in the node's private
+     * state, which only who runs the node reads. A share made before it was kept has none.
+     */
+    share_token: z.string().min(16).max(128).optional(),
   })
   .strict();
 
@@ -197,6 +212,33 @@ export async function openForward(input: {
 
 export class ForwardRefused extends Error {}
 
+/**
+ * Where the person opens a forward from Kodel (TASK-TH8Q): the node's own link to it, `<address of the node>/fwd/<id>`,
+ * which sends a paired browser on to it the way the node opens ports for that browser; none where the node serves no
+ * window now. And how the node opens ports from another device (`forwards:` of its registry).
+ */
+export function forwardOpening(
+  stateBase: string,
+  id: string,
+): { url?: string; remote: ForwardRemoteMode } {
+  let remote: ForwardRemoteMode;
+  try {
+    remote = forwardRemoteOf(readRegistrySync(stateBase).forwards);
+  } catch {
+    remote = "off";
+  }
+  let address: string | undefined;
+  try {
+    const data = JSON.parse(readFileSync(join(stateBase, "web", "server.json"), "utf8")) as {
+      url?: unknown;
+    };
+    if (typeof data.url === "string") address = new URL(data.url).origin;
+  } catch {
+    address = undefined;
+  }
+  return { ...(address === undefined ? {} : { url: `${address}/fwd/${id}` }), remote };
+}
+
 export async function closeForward(
   stateBase: string,
   id: string,
@@ -212,7 +254,7 @@ export async function closeForward(
 }
 
 const withoutShare = (r: ForwardRecord): ForwardRecord => {
-  const { share: _share, ...rest } = r;
+  const { share: _share, share_token: _token, ...rest } = r;
   return rest;
 };
 
@@ -285,26 +327,41 @@ export async function useLoginToken(
 }
 
 /**
- * Shares an open forward with anyone who has the link (`visibility: public`), a person's act: the token is shown once
- * and kept by its hash; a new share replaces the old one.
+ * Shares an open forward with anyone who has the link (`visibility: public`), a person's act. A forward keeps its link
+ * for as long as it is open: shared again after a pause (`unshareForward`), or copied again, it is the same link, so
+ * the people who have it are not cut. Only closing the forward takes it back for good. One shared before the token was
+ * kept gets a new one.
  */
 export async function shareForward(stateBase: string, id: string): Promise<string | undefined> {
-  const token = randomBytes(24).toString("base64url");
-  const done = await update(stateBase, id, (r) =>
-    r.status !== "open" ? r : { ...r, visibility: "public", share: sha256(token) },
-  );
+  const fresh = randomBytes(24).toString("base64url");
+  let token = fresh;
+  const done = await update(stateBase, id, (r) => {
+    if (r.status !== "open") return r;
+    const kept = r.share_token;
+    if (kept !== undefined && r.share !== undefined && sameHash(r.share, sha256(kept))) {
+      token = kept;
+      return { ...r, visibility: "public" };
+    }
+    return { ...r, visibility: "public", share: sha256(fresh), share_token: fresh };
+  });
   return done?.status === "open" ? token : undefined;
 }
 
-/** Takes the share back: the forward is its owner's again, and the browsers that came by the share are out. */
+/**
+ * Pauses the share: the forward is its owner's again, and neither its link nor a browser that came by it opens it. The
+ * link and those browsers are kept, so sharing again lets both in again; closing the forward drops them.
+ */
 export async function unshareForward(
   stateBase: string,
   id: string,
 ): Promise<ForwardRecord | undefined> {
-  return update(stateBase, id, (r) => {
-    const { share: _share, ...rest } = r;
-    return { ...rest, visibility: "owner", cookies: [], logins: [] };
-  });
+  return update(stateBase, id, (r) =>
+    // A share made before the browsers it let in were marked (`share`) and its token kept: they cannot be told from
+    // the owner's, so they all go, as a share taken back did then.
+    r.share !== undefined && r.share_token === undefined
+      ? { ...withoutShare(r), visibility: "owner", cookies: [], logins: [] }
+      : { ...r, visibility: "owner" },
+  );
 }
 
 /** The secret of a new cookie for a browser that came with the forward's share link; none for another token. */
@@ -324,7 +381,10 @@ export async function useShareToken(
     taken = true;
     return {
       ...r,
-      cookies: [...r.cookies.slice(-(MAX_COOKIES - 1)), { hash: sha256(secret), created: now }],
+      cookies: [
+        ...r.cookies.slice(-(MAX_COOKIES - 1)),
+        { hash: sha256(secret), created: now, share: true },
+      ],
     };
   });
   return taken ? secret : undefined;
@@ -336,7 +396,9 @@ export function cookieAllowed(record: ForwardRecord, secret: string | undefined)
     return false;
   }
   const hash = sha256(secret);
-  return record.cookies.some((c) => sameHash(c.hash, hash));
+  return record.cookies.some(
+    (c) => sameHash(c.hash, hash) && (c.share !== true || record.visibility === "public"),
+  );
 }
 
 // ── who listens ─────────────────────────────────────────────────────────────

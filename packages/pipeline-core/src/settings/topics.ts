@@ -9,6 +9,7 @@ import manager from "../../agent-docs/settings/manager.md" with { type: "text" }
 import mcpAccess from "../../agent-docs/settings/mcp-access.md" with { type: "text" };
 import overview from "../../agent-docs/settings/overview.md" with { type: "text" };
 import pipelines from "../../agent-docs/settings/pipelines.md" with { type: "text" };
+import ports from "../../agent-docs/settings/ports.md" with { type: "text" };
 import projects from "../../agent-docs/settings/projects.md" with { type: "text" };
 import rights from "../../agent-docs/settings/rights.md" with { type: "text" };
 import sandbox from "../../agent-docs/settings/sandbox.md" with { type: "text" };
@@ -33,6 +34,7 @@ const PROSE: Readonly<Record<string, string>> = {
   manager,
   voice,
   "mcp-access": mcpAccess,
+  ports,
 };
 
 export const SETTINGS_TOPICS: readonly string[] = Object.keys(PROSE);

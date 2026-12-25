@@ -22,6 +22,12 @@ export interface SettingControlProps {
   onChange(value: SettingValue): void;
 }
 
+/** What the chosen value of a choice does not do (its option's `caveat`), shown with the control while it is chosen. */
+export function choiceCaveat(control: Control, value: SettingValue): string | undefined {
+  if (control.kind !== "choice") return undefined;
+  return control.options.find((o) => o.value === value)?.caveat;
+}
+
 const asText = (value: SettingValue): string =>
   value === null || value === undefined ? "" : String(value);
 

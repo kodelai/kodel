@@ -46,7 +46,7 @@ describe("TASK-WS the tunnel of a forwarded port", () => {
       expect(seen.otherInside).toContain("HTTP/1.1 404");
       // Positive control: the login link of the forward, then its program, with nothing of kodel's passed on.
       expect(seen.login).toContain("HTTP/1.1 302");
-      expect(seen.login).toMatch(/kodel_fwd=[0-9a-f]{64}/);
+      expect(seen.login).toMatch(/kodel_fwd_[0-9a-f]{12}=[0-9a-f]{64}/);
       expect(seen.page2).toContain("program /hello -");
     },
     120_000,

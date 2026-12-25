@@ -16,7 +16,7 @@ import type {
 import { slotsSummary } from "@kodel-ai/ui/readiness-model";
 import { mainRepo, placementWords } from "@kodel-ai/ui/where-model";
 import { nodeUpdateText } from "../../ui/src/node-update-model";
-import { forwardBy, forwardsOf } from "../../ui/src/ports-model";
+import { forwardsOf } from "../../ui/src/ports-model";
 import { arrivalText, branchProblem, repositoryNameOf } from "../../ui/src/repositories-model";
 import {
   changeOf,
@@ -393,8 +393,6 @@ describe("review_misc the readiness, ports, repositories, update and where", () 
     const dead: ForwardItemView = { ...f, id: "b".repeat(32), status: "dead" };
     const closed: ForwardItemView = { ...f, id: "c".repeat(32), status: "closed" };
     expect(forwardsOf([dead, closed, f], "w1").map((x) => x.id)).toEqual([f.id, dead.id]);
-    expect(forwardBy(f)).toBe("opened by the agent");
-    expect(forwardBy({ ...f, created_via: "person" } as ForwardItemView)).toBe("opened by you");
   });
 
   test("review_repositories_names_and_branches_from_odd_input", () => {

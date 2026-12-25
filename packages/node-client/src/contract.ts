@@ -1299,6 +1299,13 @@ export interface RepositoryView {
 }
 
 /** A port of a workspace the node forwards to a browser (TASK-WS, `docs/workspaces.md`, "Ports"). */
+/**
+ * Where a link to a forwarded port opens (TASK-TH8Q): its own host on the node's machine, the desktop's tunnel, a
+ * sandboxed preview under the node's address, a port of its own of the node's address, or, on the node's machine for
+ * a program outside a docker sandbox, the program's own port (`direct`).
+ */
+export type ForwardVia = "host" | "tunnel" | "path" | "ports";
+
 export interface ForwardItemView {
   id: string;
   workspace: string;
@@ -1312,6 +1319,8 @@ export interface ForwardItemView {
   created_at: number;
   /** Why it is dead. */
   reason?: string;
+  /** The node's own link to it (`<address of the node>/fwd/<id>`) at the address the node serves its window at. */
+  opener?: string;
 }
 
 /** A registered project as the node shows it (`/v1/projects`). */

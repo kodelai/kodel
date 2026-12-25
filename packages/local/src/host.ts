@@ -118,6 +118,7 @@ import {
   type PipelineChange,
   type PipelineSpec,
   type PortForward,
+  type PortOpening,
   type ProcessSandbox,
   type ProjectIdentity,
   type ProposeOutcome,
@@ -232,6 +233,7 @@ import {
   closeForward,
   type ForwardRecord,
   ForwardRefused,
+  forwardOpening,
   forwardTarget,
   listForwards,
   openForward,
@@ -4756,7 +4758,10 @@ export class LocalRun {
   }
 
   /** Opens a port of the run's workspace for its owner (`workspace_open_port`, TASK-WS). */
-  async openPort(input: { port: number; label?: string }): Promise<PortForward> {
+  async openPort(input: {
+    port: number;
+    label?: string;
+  }): Promise<PortForward & { opening: PortOpening }> {
     if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65_535) {
       throw new KodelError("INVALID_ARGUMENTS", "`port` is a TCP port, 1 to 65535");
     }
@@ -4764,7 +4769,7 @@ export class LocalRun {
     const label =
       input.label === undefined ? undefined : redactText(input.label, this.host.rules).slice(0, 80);
     try {
-      return portOf(
+      const opened = portOf(
         await openForward({
           stateBase,
           workspace: id,
@@ -4776,6 +4781,7 @@ export class LocalRun {
           check: async () => forwardTarget(stateBase, id, input.port),
         }),
       );
+      return { ...opened, opening: forwardOpening(stateBase, opened.id) };
     } catch (error) {
       if (error instanceof ForwardRefused) throw new KodelError("INVALID_ARGUMENTS", error.message);
       throw error;
