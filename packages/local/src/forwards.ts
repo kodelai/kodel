@@ -60,6 +60,11 @@ const forwardSchema = z
     cookies: z.array(z.object({ hash: hashSchema, created: z.number().int() }).strict()),
     /** The link a person shared it with (`visibility: public`), by its hash: good until they take it back. */
     share: hashSchema.optional(),
+    /**
+     * The token of that link itself, so the person can copy it again (TASK-TH8Q): the record is in the node's private
+     * state, which only who runs the node reads. A share made before it was kept has none.
+     */
+    share_token: z.string().min(16).max(128).optional(),
   })
   .strict();
 
@@ -241,7 +246,7 @@ export async function closeForward(
 }
 
 const withoutShare = (r: ForwardRecord): ForwardRecord => {
-  const { share: _share, ...rest } = r;
+  const { share: _share, share_token: _token, ...rest } = r;
   return rest;
 };
 
@@ -314,14 +319,23 @@ export async function useLoginToken(
 }
 
 /**
- * Shares an open forward with anyone who has the link (`visibility: public`), a person's act: the token is shown once
- * and kept by its hash; a new share replaces the old one.
+ * Shares an open forward with anyone who has the link (`visibility: public`), a person's act. A forward shared already
+ * keeps its link, so copying it again does not cut the people who have it; one shared before the token was kept gets a
+ * new one.
  */
 export async function shareForward(stateBase: string, id: string): Promise<string | undefined> {
-  const token = randomBytes(24).toString("base64url");
-  const done = await update(stateBase, id, (r) =>
-    r.status !== "open" ? r : { ...r, visibility: "public", share: sha256(token) },
-  );
+  const fresh = randomBytes(24).toString("base64url");
+  let token = fresh;
+  const done = await update(stateBase, id, (r) => {
+    if (r.status !== "open") return r;
+    if (r.visibility === "public" && r.share !== undefined && r.share_token !== undefined) {
+      if (sameHash(r.share, sha256(r.share_token))) {
+        token = r.share_token;
+        return r;
+      }
+    }
+    return { ...r, visibility: "public", share: sha256(fresh), share_token: fresh };
+  });
   return done?.status === "open" ? token : undefined;
 }
 
@@ -331,8 +345,7 @@ export async function unshareForward(
   id: string,
 ): Promise<ForwardRecord | undefined> {
   return update(stateBase, id, (r) => {
-    const { share: _share, ...rest } = r;
-    return { ...rest, visibility: "owner", cookies: [], logins: [] };
+    return { ...withoutShare(r), visibility: "owner", cookies: [], logins: [] };
   });
 }
 

@@ -13,7 +13,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
-import { readRegistry } from "@kodel-ai/local";
+import { forwardTarget, type ProcessProbe, readForward, readRegistry } from "@kodel-ai/local";
 import {
   type ForwardRemoteMode,
   type ForwardSettings,
@@ -25,7 +25,7 @@ import { ForwardRefusal } from "./forwards-api";
 
 /** Who asks for a forward's address: a browser of the node's machine, the desktop's client, or another browser. */
 export type ForwardCaller = "here" | "client" | "browser";
-export type ForwardVia = "host" | "tunnel" | "path" | "ports";
+export type ForwardVia = "host" | "tunnel" | "path" | "ports" | "direct";
 
 export interface ForwardPlace {
   url: string;
@@ -108,6 +108,8 @@ export interface ForwardExposureOptions {
   now?(): number;
   /** How often the listeners follow the settings on their own (they also do at each use). */
   refreshMs?: number;
+  /** How the listener of a forward is found (the system's by default): a seam for the tests. */
+  probe?: ProcessProbe;
 }
 
 export interface ForwardExposure {
@@ -192,14 +194,11 @@ export function createForwardExposure(options: ForwardExposureOptions): ForwardE
   const refresh = async () => {
     const run = async () => {
       const set = await settings();
-      const range =
+      const named =
         forwardRemoteOf(set) === "ports" && set?.ports !== undefined
           ? parseForwardPorts(set.ports)
           : undefined;
-      const wanted = new Set<number>();
-      if (range !== undefined && typeof range !== "string") {
-        for (let p = range.from; p <= range.to; p++) wanted.add(p);
-      }
+      const wanted = new Set<number>(named === undefined || typeof named === "string" ? [] : named);
       for (const [port, server] of [...listeners]) {
         if (!wanted.has(port)) {
           listeners.delete(port);
@@ -241,6 +240,15 @@ export function createForwardExposure(options: ForwardExposureOptions): ForwardE
     (caller: ForwardCaller): ForwardPlacer =>
     async (id) => {
       if (caller === "here") {
+        // On the node's machine a program outside a docker sandbox listens on this machine: the browser opens it as it
+        // is, at its own port, with nothing in between.
+        const record = readForward(options.base, id);
+        if (record !== undefined && record.status === "open") {
+          const target = forwardTarget(options.base, record.workspace, record.port, options.probe);
+          if (target.ok && target.container === undefined) {
+            return () => ({ url: `http://localhost:${record.port}/`, via: "direct", local: true });
+          }
+        }
         return (token) => {
           const at = hostPlace(id, token);
           if (at === undefined) throw new ForwardRefusal("not_here", NOT_HERE);

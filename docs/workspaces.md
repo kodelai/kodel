@@ -360,7 +360,9 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
   relay of `docker exec` on a unix socket in the state base (`run/fwd/`), which no sandbox opens.
 - An agent's forward is its owner's: a wider `visibility` is not given (on a node of one person `members` is the owner,
   and only a person shares one publicly, which comes later).
-- On the node's machine it is reached at `http://ws-<id>.localhost:<port of the node>`. A browser gets in with a link
+- On the node's machine a program outside a docker sandbox listens on that machine, so Open and the agent's link
+  (below) go straight to `http://localhost:<port>` with nothing in between. A program inside a docker sandbox is
+  reached at `http://ws-<id>.localhost:<port of the node>`. A browser gets in with a link
   a person makes, `kodel port link <id>` or Open in the window (good once for a minute), exchanged for a cookie of that
   forward only (`kodel_fwd_<first 12 of the id>`); the node keeps hashes of both. `kodel port ls` lists the forwards,
   `kodel port close <id>` closes one.
@@ -369,14 +371,18 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
   - `off`: it does not; Open says to open it on the node's machine or in the desktop app.
   - `path` (the default): under the node's own address, `/fwd/<id>/…`, with nothing to set up, as a sandboxed preview.
     The login link (`/fwd/<id>/login?t=…`) sends the browser to `/fwd/<id>/k/<secret>/`: the secret stands in for the
-    cookie, since every answer there carries `Content-Security-Policy: sandbox …` without `allow-same-origin`, so the
+    cookie of the page's own requests, since every answer there carries `Content-Security-Policy: sandbox …` without `allow-same-origin`, so the
     page has an opaque origin, sends no cookie of the node and cannot act as the node's page; its own policies are kept
     beside it and only add limits. The program gets the path without the prefix; a `Location` of its own is kept
     inside it. Its `Set-Cookie` goes to a jar the node keeps per browser (in memory), so a server's session works; the
     page has no `document.cookie`, localStorage, IndexedDB or service worker, and a URL that starts with `/` leaves
     the port. `Clear-Site-Data` and `Service-Worker-Allowed` never reach the browser, and `Referrer-Policy` is
-    `no-referrer`. The window says this wherever `path` is chosen, and the agent is told it (`open.limits`).
-  - `ports`: each forward at a port of its own from `node.forwards.ports` (a range, at most 100), `<address of the
+    `no-referrer`. The window says this wherever `path` is chosen, and the agent is told it (`open.limits`). The secret
+    alone is no proof: the login also sets a cookie of that browser (`Path=/fwd/<id>/`, `HttpOnly`, `SameSite=Lax`),
+    and an address opened by hand (`Sec-Fetch-Site: none`: typed, pasted, a bookmark) without it is sent to the
+    opener, which asks for a paired device. So an address copied to another browser does not open the port.
+  - `ports`: each forward at a port of its own from `node.forwards.ports` (ports and ranges split by
+    commas, like `4000-4019,4200`, at most 100 in all; the window shows the field only while `ports` is chosen), `<address of the
     node>` with that port: a full origin of its own. The node listens on them at its own `--host`; behind Tailscale
     Serve or a TLS proxy the person serves each port of the range once (`tailscale serve --bg --https=<p>
     http://127.0.0.1:<p>`). A port is given to a forward when it is first opened from afar, in the node's memory: a
@@ -390,7 +396,8 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
 - `<address of the node>/fwd/<id>` is the link the agent gives the person (`workspace_open_port` answers it as
   `open.url`, with `open.from_other_devices` and, for `path` and `off`, `open.limits`). It sends a paired browser (its
   device cookie, which the browser sends only from a page of the node's own site) on to the forward with a fresh login
-  link: its own host on the node's machine, else the way of `node.forwards.remote`. Any other browser is told to open
+  link: on the node's machine the program's own port (or its host, in a docker sandbox), else the way of
+  `node.forwards.remote`. Any other browser is told to open
   it from Kodel. Each use is in the audit.
 - The proxy of a forward never reaches the node's routes, whatever the path. It does not pass the node's device
   cookie, its own cookie or `Authorization` to the program, drops `Domain=` and kodel's names from the program's
@@ -399,11 +406,15 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
 - A connection upgrade (a WebSocket of the program) goes through the same checks and is then joined byte for byte.
   Bun's `node:http` emits no `upgrade`, so a node run from the sources under Bun does not forward one; the built
   `kodel` runs on Node and does.
-- The Workspace window lists the ports of the workspace (`Ports`, under its repositories): Open makes a one-time link
-  and opens it (a port opened as a preview says so under it), Share… gives a link for anyone, shown once, until Stop
-  sharing, and Close… closes it. The same as `kodel port share <id>` and `kodel port unshare <id>`, the person's
+- The Workspace window lists the ports of the workspace (`Ports`, under its repositories; no section when there is
+  none), one line each: a dot (running, or stopped: its program no longer listens, why in its tooltip), its name and
+  port, who opens it (Me / Anyone), and Open, Copy and Close as icons. Open makes a one-time link and opens it (a port
+  opened as a preview says so under it). Anyone shares it with whoever has its link until Me takes it back. Copy copies
+  `<node>/fwd/<id>` (a paired device of the person opens it) or, when shared, the link for anyone: the node keeps that
+  link's token with the forward, in its private state, so it is the same each time it is copied and stops working
+  only when the share is taken back. The same as `kodel port share <id>` and `kodel port unshare <id>`, the person's
   commands. Where Open and Share lead is the node's to say by who asks: the node's machine, the desktop's client, or
-  another browser (`link` and `share` answer `via`: `host`, `tunnel`, `path` or `ports`).
+  another browser (`link` and `share` answer `via`: `direct`, `host`, `tunnel`, `path` or `ports`).
 - The desktop app opens a port of a node on another machine through a tunnel of its own (`forward_tunnel`): it listens
   on a port of this machine's loopback, and each connection the browser opens there to `ws-<id>.localhost:<port>` is
   carried byte for byte through an upgrade of `GET /v1/projects/{id}/forwards/{forward}/tunnel`, with the device's

@@ -427,17 +427,23 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
           text: "This link was used, is too old or was taken back: open the port again from Kodel (Workspace → Ports → Open).",
         };
       }
-      // Under a path the secret goes in the path (the page has no cookie); elsewhere in a cookie of that forward.
+      // Under a path the secret goes in the path (the sandboxed page sends no cookie of its own requests), and a cookie
+      // of the browser that logged in proves, when the address is opened by hand, that it is that browser.
+      const secure = options.secureCookie === true ? "; Secure" : "";
       return {
         ok: false,
         status: 302,
         text: "",
         headers:
           mount.kind === "path"
-            ? { location: `${forwardPathPrefix(id, secret)}/`, "referrer-policy": "no-referrer" }
+            ? {
+                location: `${forwardPathPrefix(id, secret)}/`,
+                "set-cookie": `${forwardCookieName(id)}=${secret}; Path=${FORWARD_PATH}/${id}/; HttpOnly; SameSite=Lax${secure}`,
+                "referrer-policy": "no-referrer",
+              }
             : {
                 location: "/",
-                "set-cookie": `${forwardCookieName(id)}=${secret}; Path=/; HttpOnly; SameSite=Lax${options.secureCookie === true ? "; Secure" : ""}`,
+                "set-cookie": `${forwardCookieName(id)}=${secret}; Path=/; HttpOnly; SameSite=Lax${secure}`,
                 "referrer-policy": "no-referrer",
               },
       };
@@ -455,6 +461,16 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
         status: 401,
         text: "Open this port from Kodel: Workspace → Ports → Open.",
       };
+    }
+    // The secret in the path is no proof alone: an address copied to another browser carries it. A page opened by hand
+    // (typed, pasted, a bookmark: `Sec-Fetch-Site: none`) must come with the cookie of the browser that logged in;
+    // without it the browser goes to the opener, which asks for a paired device.
+    if (
+      mount.kind === "path" &&
+      req.headers["sec-fetch-site"] === "none" &&
+      cookies.find(([name]) => name === forwardCookieName(id))?.[1] !== secret
+    ) {
+      return { ok: false, status: 302, text: "", headers: { location: `${FORWARD_PATH}/${id}` } };
     }
     if (mount.kind === "path" && mount.part === "content" && mount.bare) {
       return {

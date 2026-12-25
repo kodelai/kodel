@@ -1294,9 +1294,10 @@ export interface RepositoryView {
 /** A port of a workspace the node forwards to a browser (TASK-WS, `docs/workspaces.md`, "Ports"). */
 /**
  * Where a link to a forwarded port opens (TASK-TH8Q): its own host on the node's machine, the desktop's tunnel, a
- * sandboxed preview under the node's address, or a port of its own of the node's address.
+ * sandboxed preview under the node's address, a port of its own of the node's address, or, on the node's machine for
+ * a program outside a docker sandbox, the program's own port (`direct`).
  */
-export type ForwardVia = "host" | "tunnel" | "path" | "ports";
+export type ForwardVia = "host" | "tunnel" | "path" | "ports" | "direct";
 
 export interface ForwardItemView {
   id: string;

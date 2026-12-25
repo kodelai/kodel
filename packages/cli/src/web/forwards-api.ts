@@ -33,7 +33,7 @@ export interface WebForwards {
     place?: ForwardPlacer,
   ): Promise<{ url: string; local: boolean; via: ForwardVia }>;
   close(id: string): Promise<ForwardItemView>;
-  /** A link for anyone, shown once, good until `unshare`. */
+  /** A link for anyone, good until `unshare`; the same link again while it is shared. */
   share(id: string, place?: ForwardPlacer): Promise<{ url: string; via: ForwardVia }>;
   unshare(id: string): Promise<ForwardItemView>;
 }

@@ -14,6 +14,7 @@ import {
   type FormDraft,
   fieldId,
   formProblem,
+  rowShown,
   shownValue,
   sourceWords,
 } from "./settings-form-model";
@@ -126,6 +127,7 @@ export function SettingsForm(props: {
       ) : (
         <section class="ws-set-sec">
           {views.map((view) => {
+            if (!rowShown(view, views, draft)) return null;
             const value = shownValue(view, draft);
             const from = sourceWords(view);
             const caveat = choiceCaveat(view.control, value);

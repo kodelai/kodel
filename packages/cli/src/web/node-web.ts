@@ -376,6 +376,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     listenHost: options.host,
     proxy: forwardProxy,
     isOpen: (id) => readForward(options.base, id)?.status === "open",
+    ...(options.forwardProbe === undefined ? {} : { probe: options.forwardProbe }),
   });
   /** A call from this machine's loopback that no proxy forwarded, to a node not opened from outside. */
   const fromThisMachine = (req: IncomingMessage) =>

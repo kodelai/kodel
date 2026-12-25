@@ -29,6 +29,23 @@ export function changesOf(
   return out;
 }
 
+/**
+ * Whether a row is shown: a setting another one requires `only` when it has a value (the range of ports of the mode
+ * Ports) is left out while that one has another value.
+ */
+export function rowShown(
+  view: SettingValueView,
+  views: readonly SettingValueView[],
+  draft: FormDraft,
+): boolean {
+  for (const other of views) {
+    const req = other.requires;
+    if (req?.only !== true || !req.settings.includes(view.id)) continue;
+    if (JSON.stringify(shownValue(other, draft)) !== JSON.stringify(req.when)) return false;
+  }
+  return true;
+}
+
 /** The id of a setting's field in the page: the setting's id, made safe for a selector. */
 export const fieldId = (setting: string): string =>
   `ws-set-${setting.replace(/[^A-Za-z0-9_-]/g, "-")}`;

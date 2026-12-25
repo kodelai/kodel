@@ -24,12 +24,35 @@ import { settingsTopic, settingsTopicIndex } from "../src/settings/topics";
 const RUN = "r_000000001_abcd";
 
 describe("TASK-TH8Q the node's forwards settings", () => {
-  test("th8q_a_port_range_is_a_port_or_a_range_of_at_most_a_hundred", () => {
-    expect(parseForwardPorts("4400-4419")).toEqual({ from: 4400, to: 4419 });
-    expect(parseForwardPorts(" 5000 ")).toEqual({ from: 5000, to: 5000 });
-    for (const bad of ["", "abc", "80-90", "4419-4400", "4000-4100", "4400-70000", "4400,4401"]) {
+  test("th8q_ports_are_ports_and_ranges_split_by_commas_at_most_a_hundred", () => {
+    expect(parseForwardPorts("4400-4402")).toEqual([4400, 4401, 4402]);
+    expect(parseForwardPorts(" 5000 ")).toEqual([5000]);
+    expect(parseForwardPorts("4000-4001, 4200-4201,4300")).toEqual([4000, 4001, 4200, 4201, 4300]);
+    // Overlaps count each port once, in order.
+    expect(parseForwardPorts("4301,4300-4301")).toEqual([4300, 4301]);
+    expect(parseForwardPorts("4000-4059,4100-4139")).toHaveLength(100);
+    for (const bad of [
+      "",
+      "abc",
+      "80-90",
+      "4419-4400",
+      "4000-4100",
+      "4400-70000",
+      "4400,,4401",
+      "4000-4059,4100-4140",
+      "4400;4401",
+    ]) {
       expect(typeof parseForwardPorts(bad), bad).toBe("string");
     }
+  });
+
+  test("th8q_the_port_range_is_shown_only_in_the_mode_ports", () => {
+    const remote = SETTINGS.find((d) => d.id === "node.forwards.remote");
+    expect(remote?.requires).toEqual({
+      when: "ports",
+      settings: ["node.forwards.ports"],
+      only: true,
+    });
   });
 
   test("th8q_the_registry_keeps_the_block_and_refuses_ports_without_a_range", () => {
@@ -66,7 +89,6 @@ describe("TASK-TH8Q the node's forwards settings", () => {
     const ports = SETTINGS.find((s) => s.id === "node.forwards.ports");
     expect(remote?.section).toBe("ports");
     expect(ports?.section).toBe("ports");
-    expect(remote?.requires).toEqual({ when: "ports", settings: ["node.forwards.ports"] });
     const options = remote?.control.kind === "choice" ? remote.control.options : [];
     expect(options.map((o) => o.value)).toEqual(["off", "path", "ports"]);
     const path = options.find((o) => o.value === "path");

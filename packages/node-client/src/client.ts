@@ -1917,7 +1917,7 @@ export function createNodeClient(options: NodeClientOptions) {
         `${projectApi(project)}/forwards/${encodeURIComponent(id)}/close`,
         {},
       ).then((r) => r.forward),
-    /** Shares a forwarded port with anyone who has the link, shown once (a person's act). */
+    /** Shares a forwarded port with anyone who has the link (a person's act); the same link while it is shared. */
     shareForward: (id: string, project?: string) =>
       call<{ url: string }>(
         "POST",

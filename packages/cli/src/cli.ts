@@ -4837,7 +4837,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       if (token === undefined) {
         throw new UserError(`there is no open forward ${plain(id)}: kodel port ls`);
       }
-      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?s=${token}\n(shown once)\n`);
+      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?s=${token}\n`);
     });
 
   ports

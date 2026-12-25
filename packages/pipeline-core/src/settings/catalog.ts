@@ -122,8 +122,11 @@ export interface SettingDef {
    * whether the node is signed in to GitHub.
    */
   check?: SettingCheck;
-  /** Settings that must have a value when this one has `when`. */
-  requires?: { when: unknown; settings: readonly string[] };
+  /**
+   * Settings that must have a value when this one has `when`; with `only`, the window shows them only then (they mean
+   * nothing otherwise).
+   */
+  requires?: { when: unknown; settings: readonly string[]; only?: true };
   effect: SettingEffect;
   kind: SettingKind;
   control: SettingControl;
@@ -856,7 +859,7 @@ const registry: SettingDef[] = [
     default: DEFAULT_FORWARD_REMOTE,
     label: "Open ports from other devices",
     help: "How a port an agent forwards opens in a browser that is not on this machine. On this machine and in the desktop app it always opens in full.",
-    requires: { when: "ports", settings: ["node.forwards.ports"] },
+    requires: { when: "ports", settings: ["node.forwards.ports"], only: true },
     effect: "now",
     kind: "value",
     control: {
@@ -895,7 +898,7 @@ const registry: SettingDef[] = [
       }),
     optional: true,
     label: "Port range",
-    help: "The ports of this machine the node opens forwards at, like 4400-4419. Behind Tailscale Serve or a TLS proxy, each must be served too.",
+    help: "The ports of this machine the node opens forwards at: ports and ranges split by commas, like 4000-4019,4200. Behind Tailscale Serve or a TLS proxy, each must be served too.",
     effect: "now",
     kind: "value",
     control: { kind: "text", empty: "4400-4419" },

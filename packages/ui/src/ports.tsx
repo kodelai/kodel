@@ -1,20 +1,19 @@
 /** @jsxImportSource preact */
 /**
- * The ports of a workspace (TASK-WS, `docs/workspaces.md`, "Ports"), in its Workspace window: one card per forwarded
- * port, with Open (a one-time link of the node, opened in a browser), Share (a link for anyone, shown once) and Close.
- * The agent opens a port; what is done with it is the person's.
+ * The ports of a workspace (TASK-WS, `docs/workspaces.md`, "Ports"), in its Workspace window: one line per forwarded
+ * port, with who may open it (the person only, or anyone with its link), Open, Copy and Close. The agent opens a port;
+ * what is done with it is the person's. A workspace with no port shows no section.
  */
 import { ApiError, type ForwardItemView, type ForwardVia } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import type { Platform } from "./platform";
 import {
-  forwardBadge,
-  forwardBy,
+  forwardState,
   forwardsOf,
   forwardTitle,
+  openerLink,
   PORT_PREVIEW_NOTE,
-  PORTS_EMPTY,
 } from "./ports-model";
 
 const REFRESH_MS = 10_000;
@@ -49,26 +48,25 @@ export function PortsSection(props: { project: string; workspace: string | undef
   }, [api, props.project]);
   if (hidden || props.workspace === undefined) return null;
   const shown = forwardsOf(list ?? [], props.workspace);
+  if (shown.length === 0) return null;
   const replace = (f: ForwardItemView) =>
     setList((old) => (old ?? []).map((x) => (x.id === f.id ? f : x)));
+  const nodeAddress =
+    platform.remoteNode ?? (location.protocol.startsWith("http") ? location.origin : undefined);
   return (
     <div class="wh-ports" id="wh-ports">
       <div class="wh-ports-head">
         <b>Ports</b>
+        <span class="ws-faint">{shown.length}</span>
       </div>
-      {list === undefined ? (
-        <p class="ws-faint wh-note">Reading the ports…</p>
-      ) : shown.length === 0 ? (
-        <p class="ws-faint wh-note" id="wh-ports-empty">
-          {PORTS_EMPTY}
-        </p>
-      ) : (
-        shown.map((f) => (
-          <PortCard
+      <div class="wh-plist">
+        {shown.map((f) => (
+          <PortRow
             key={f.id}
             forward={f}
             remote={platform.remoteNode}
             project={props.project}
+            opener={openerLink(nodeAddress, f.id)}
             openForward={platform.openForward}
             onLink={() => api.forwardLink(f.id, props.project)}
             onShare={async () => {
@@ -79,16 +77,39 @@ export function PortsSection(props: { project: string; workspace: string | undef
             onUnshare={async () => replace(await api.unshareForward(f.id, props.project))}
             onClose={async () => replace(await api.closeForward(f.id, props.project))}
           />
-        ))
-      )}
+        ))}
+      </div>
     </div>
   );
 }
 
-function PortCard(props: {
+const ICON_OPEN = (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V13H3V5h3.5" />
+  </svg>
+);
+const ICON_COPY = (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
+    <path d="M10.5 3.5V3H3v7.5h.5" />
+  </svg>
+);
+const ICON_COPIED = (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="m3.5 8.5 3 3 6-7" />
+  </svg>
+);
+const ICON_CLOSE = (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="m4 4 8 8M12 4l-8 8" />
+  </svg>
+);
+
+function PortRow(props: {
   forward: ForwardItemView;
   remote: string | undefined;
   project: string;
+  opener: string | undefined;
   openForward: Platform["openForward"];
   onLink(): Promise<{ url: string; local: boolean; via?: ForwardVia }>;
   onShare(): Promise<string>;
@@ -96,13 +117,14 @@ function PortCard(props: {
   onClose(): Promise<void>;
 }) {
   const f = props.forward;
-  const badge = forwardBadge(f);
+  const state = forwardState(f);
+  const running = f.status === "open";
+  const shared = f.visibility === "public";
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const [link, setLink] = useState<string | undefined>(undefined);
   const [preview, setPreview] = useState(false);
-  const [shared, setShared] = useState<string | undefined>(undefined);
-  const [asking, setAsking] = useState<"share" | "close" | undefined>(undefined);
+  const [copied, setCopied] = useState(false);
   const act = async (work: () => Promise<void>) => {
     setBusy(true);
     setProblem(undefined);
@@ -127,28 +149,95 @@ function PortCard(props: {
           "This port opens on the node's machine, or from the desktop app connected to this node.",
         );
       }
-      // The link is good once for a minute: opened at once, and shown in case the browser kept the tab from opening.
-      // `noopener` makes `window.open` answer null even when the tab opened: the opener is cut by hand instead.
+      // A login link is good once for a minute: opened at once, and shown in case the browser kept the tab from
+      // opening. `noopener` makes `window.open` answer null even when the tab opened: the opener is cut by hand.
       const tab = window.open(url, "_blank");
       if (tab === null) setLink(url);
       else tab.opener = null;
     });
+  // The person's own link is the node's opener (a paired device opens it); anyone's is the share, the same each time.
+  const copyable = shared || props.opener !== undefined;
+  const copy = () =>
+    act(async () => {
+      const text = shared ? await props.onShare() : props.opener;
+      if (text === undefined) return;
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  const share = () =>
+    act(async () => {
+      await props.onShare();
+    });
   return (
-    <article class="wh-repo wh-port" data-forward={f.id} data-status={f.status}>
-      <div class="wh-rtop">
-        <b>{forwardTitle(f)}</b>
+    <div class="wh-port" data-forward={f.id} data-status={f.status}>
+      <div class="wh-prow">
+        <span class={`ws-src-dot ${running ? "t-ok" : ""}`} title={state.tip} />
+        <span class="wh-pname" title={state.tip}>
+          {forwardTitle(f)}
+        </span>
         <span class="wh-mono ws-faint">:{f.port}</span>
         <span class="ws-sp" />
-        <span class={`ws-src-badge t-${badge.tone}`} data-badge={badge.word}>
-          <span class={`ws-src-dot t-${badge.tone}`} />
-          {badge.word}
-        </span>
+        <fieldset class="ws-seg wh-pseg" aria-label="Who opens it" disabled={busy || !running}>
+          <button
+            type="button"
+            aria-pressed={!shared}
+            title="Only you, on a paired device"
+            data-who="me"
+            onClick={() => {
+              if (shared) void act(props.onUnshare);
+            }}
+          >
+            Me
+          </button>
+          <button
+            type="button"
+            aria-pressed={shared}
+            class={shared ? "wh-pub" : undefined}
+            title="Anyone who has the link"
+            data-who="anyone"
+            onClick={() => {
+              if (!shared) void share();
+            }}
+          >
+            Anyone
+          </button>
+        </fieldset>
+        <button
+          type="button"
+          class="wh-pic"
+          title="Open"
+          aria-label="Open"
+          data-act="open"
+          disabled={busy || !running}
+          onClick={() => void open()}
+        >
+          {ICON_OPEN}
+        </button>
+        <button
+          type="button"
+          class="wh-pic"
+          title={copied ? "Copied" : shared ? "Copy the link for anyone" : "Copy your link"}
+          aria-label="Copy link"
+          data-act="copy"
+          disabled={busy || !running || !copyable}
+          onClick={() => void copy()}
+        >
+          {copied ? ICON_COPIED : ICON_COPY}
+        </button>
+        <button
+          type="button"
+          class="wh-pic"
+          title={running ? "Close the port" : "Remove"}
+          aria-label="Close the port"
+          data-act="close"
+          disabled={busy}
+          onClick={() => void act(props.onClose)}
+        >
+          {ICON_CLOSE}
+        </button>
       </div>
-      <div class="wh-rmeta">
-        <span>{forwardBy(f)}</span>
-        {f.status === "dead" && f.reason ? <span class="wh-warn">{f.reason}</span> : null}
-      </div>
-      {props.remote !== undefined && props.openForward === undefined && f.status === "open" ? (
+      {props.remote !== undefined && props.openForward === undefined && running ? (
         <p class="ws-faint wh-note">
           It opens in a browser of the node's machine ({props.remote}).
         </p>
@@ -168,105 +257,6 @@ function PortCard(props: {
           (the link works once, for a minute).
         </p>
       ) : null}
-      {shared !== undefined ? (
-        <div class="ws-src-notice" data-shared="1">
-          <span>
-            Anyone with this link opens the port until you stop sharing it. It is shown once:{" "}
-            <span class="wh-mono">{shared}</span>
-          </span>
-          <button
-            type="button"
-            class="ws-chip"
-            onClick={() => void navigator.clipboard?.writeText(shared)}
-          >
-            Copy
-          </button>
-        </div>
-      ) : null}
-      {f.status !== "open" ? null : asking === "share" ? (
-        <div class="ws-src-review" data-confirm="share">
-          <p class="ws-wsp-say">
-            Anyone who gets the link opens this port, without a paired device, until you stop
-            sharing it.
-          </p>
-          <div class="ws-src-acts">
-            <button
-              type="button"
-              class="ws-btn"
-              disabled={busy}
-              onClick={() =>
-                act(async () => {
-                  setShared(await props.onShare());
-                  setAsking(undefined);
-                })
-              }
-            >
-              Share
-            </button>
-            <button type="button" class="ws-btn quiet" onClick={() => setAsking(undefined)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : asking === "close" ? (
-        <div class="ws-src-review" data-confirm="close">
-          <p class="ws-wsp-say">
-            The port closes for every browser. The program keeps running; the agent can open it
-            again.
-          </p>
-          <div class="ws-src-acts">
-            <button
-              type="button"
-              class="ws-btn danger"
-              disabled={busy}
-              onClick={() => act(props.onClose)}
-            >
-              Close it
-            </button>
-            <button type="button" class="ws-btn quiet" onClick={() => setAsking(undefined)}>
-              Keep it
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div class="ws-src-acts">
-          <button type="button" class="ws-btn" disabled={busy} onClick={() => void open()}>
-            Open
-          </button>
-          {f.visibility === "public" ? (
-            <button
-              type="button"
-              class="ws-btn quiet"
-              disabled={busy}
-              onClick={() =>
-                act(async () => {
-                  await props.onUnshare();
-                  setShared(undefined);
-                })
-              }
-            >
-              Stop sharing
-            </button>
-          ) : (
-            <button
-              type="button"
-              class="ws-btn quiet"
-              disabled={busy}
-              onClick={() => setAsking("share")}
-            >
-              Share…
-            </button>
-          )}
-          <button
-            type="button"
-            class="ws-btn quiet"
-            disabled={busy}
-            onClick={() => setAsking("close")}
-          >
-            Close…
-          </button>
-        </div>
-      )}
-    </article>
+    </div>
   );
 }

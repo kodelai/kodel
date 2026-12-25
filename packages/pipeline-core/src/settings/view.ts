@@ -22,7 +22,7 @@ export interface SettingValueView {
   widens?: true;
   /** The values that widen; absent: every change does (`settingWidens`). */
   widens_with?: readonly unknown[];
-  requires?: { when: unknown; settings: readonly string[] };
+  requires?: { when: unknown; settings: readonly string[]; only?: true };
   effect: SettingEffect;
   kind: SettingKind;
   control: SettingControl;
@@ -83,7 +83,7 @@ export interface ProposalRowView {
   kind: SettingKind;
   control: SettingControl;
   optional?: true;
-  requires?: { when: unknown; settings: readonly string[] };
+  requires?: { when: unknown; settings: readonly string[]; only?: true };
   /** `device`: the window applies it on its own device and knows what it was. */
   device?: true;
   /** Not a line of the proposal: a setting another line requires; the window shows it when that line needs it. */
