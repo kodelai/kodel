@@ -214,6 +214,49 @@ describe("psjr: a person's words stay where they were said", () => {
     ]);
   });
 
+  test("psjr_a_session_started_again_for_the_same_attempt_is_marked_in_the_step", () => {
+    const journal = journalOf(IMPL_OPEN);
+    const input: RunFeedInput = {
+      runId: RUN,
+      project: "demo",
+      state: state(IMPL_OPEN.length),
+      journal,
+      spec: SPEC,
+      attachments: [],
+      records: [
+        {
+          record: { id: S, name: `kw-${RUN}`, started: T0 + 100, live: false },
+          events: sessionOf([
+            [500, { type: "turn.started", turn: 1, origin: "start" }],
+            [2_000, { type: "message.completed", turn: 1, text: "Starting." }],
+            [3_000, { type: "turn.completed", turn: 1, status: "error" }],
+          ]),
+        },
+        {
+          record: { id: `${S}-2`, name: `kw-${RUN}-d2`, started: T0 + 4_000, live: true },
+          events: sessionOf([
+            [5_000, { type: "turn.started", turn: 1, origin: "wake" }],
+            [6_000, { type: "message.completed", turn: 1, text: "Back again." }],
+            [7_000, { type: "turn.completed", turn: 1, status: "ok" }],
+          ]),
+        },
+      ],
+    };
+    const { answer } = buildRunFeed(input);
+    const view = buildFeedView(
+      feedActionsOfAnswer(answer).reduce(feedReducer, EMPTY_FEED),
+      answer.turns,
+    );
+    const lines = (view.stepLogs[`${RUN}:impl`] ?? []).flat();
+    expect(lines.map((e) => `${e.kind}:${e.text ?? e.decision}`)).toEqual([
+      "response:Starting.",
+      "turn_failed:",
+      `note:kw-${RUN}-d2`,
+      "response:Back again.",
+    ]);
+    expect(lines.find((e) => e.kind === "note")?.decision).toBe("agent_restarted");
+  });
+
   test("psjr_a_plugin_step_is_a_step_its_session_is_stamped_with", () => {
     const view = viewOf(
       [

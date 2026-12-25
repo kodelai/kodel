@@ -202,6 +202,7 @@ const NOTE_WORDS: Record<string, string> = {
   background_completed: "Background work done",
   background_failed: "Background work failed",
   background_stopped: "Background work stopped",
+  agent_restarted: "Agent restarted",
 };
 
 /** One line of a log: the person's words, the agent's, a call, a subagent, a mark. */
@@ -261,7 +262,11 @@ export function Line(props: {
       );
     }
     case "note":
-      return (
+      return e.decision === "agent_restarted" ? (
+        <div class="tf-sys tf-restart" data-entry={e.id}>
+          <span>{NOTE_WORDS[e.decision]}</span>
+        </div>
+      ) : (
         <div class="tf-tool faint tf-note" data-entry={e.id}>
           {NOTE_WORDS[e.decision] ?? e.decision}
           {e.text ? `: ${e.text}` : ""}

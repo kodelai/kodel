@@ -589,6 +589,8 @@ function translateSession(
   index: number,
   events: readonly SessionEvent[],
   windows: readonly Window[],
+  /** The attempts earlier sessions of the run worked: a session that goes on with one was started again for it. */
+  before: ReadonlySet<string> = new Set(),
 ): Translated {
   const out: SourcedEvent[] = [];
   const turns = new Map<number, FeedTurn & { parts: FeedTurn[] }>();
@@ -730,6 +732,14 @@ function translateSession(
         const step = workedAt(e.ts);
         open = { turn: e.turn, base, msg: base, person, ...(step ? { step } : {}) };
         failedCalls = new Map();
+        if (
+          step &&
+          !worked.has(`${step.node}:${step.attempt}`) &&
+          before.has(`${step.node}:${step.attempt}`)
+        ) {
+          // Another session worked this attempt before: the agent was started again (it was gone, it hit a limit).
+          emit(e, 0, "note", { note: "agent_restarted", text: record.name }, step);
+        }
         turns.set(e.turn, {
           id: base,
           turn_index: 0,
@@ -1393,7 +1403,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
   const liveMessage = new Map<string, string>();
   let truncated = false;
   records.forEach(({ record, events: own }, i) => {
-    const t = translateSession(runId, taskId, record, i + 1, own, windows);
+    const t = translateSession(runId, taskId, record, i + 1, own, windows, new Set(worked.keys()));
     events.push(...t.events);
     turns.push(...t.turns);
     for (const key of t.worked) worked.set(key, record);
