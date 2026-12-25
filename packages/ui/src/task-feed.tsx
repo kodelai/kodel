@@ -846,6 +846,8 @@ function CardView(props: {
   loadBody?: LoadBody | undefined;
   /** The step's latest attempt in the feed: a plugin's pages of the step stand only there. */
   latest?: boolean;
+  /** The last attempt on this span (the head of a span of several): the plaque says how it stands. */
+  last?: RunStep | undefined;
   /** What the person sent while the agent works this step: it stands at the end of its log until its turn. */
   queued?: Array<{ id: string; text: string }> | undefined;
   refOf: (el: HTMLElement | null) => void;
@@ -1078,11 +1080,20 @@ function CardView(props: {
   }
 
   const st = statusClass(step, stopped, asking || props.waiting !== undefined);
+  // The plaque of a span of several attempts says how the last one stands; the body is this attempt's.
+  const lastAttempt = props.last;
+  const plaqueSt = lastAttempt ? statusClass(lastAttempt, props.stopped === lastAttempt) : st;
   const head = (
     <button type="button" class="tf-ch" aria-expanded={props.open} onClick={props.onToggle}>
       <span class="tf-chev">▶</span>
-      <span class={`tf-st ${st}`}>
-        {stopped ? "✕" : step.agentStopped !== undefined ? "!" : statusMark(step)}
+      <span class={`tf-st ${plaqueSt}`}>
+        {lastAttempt
+          ? statusMark(lastAttempt)
+          : stopped
+            ? "✕"
+            : step.agentStopped !== undefined
+              ? "!"
+              : statusMark(step)}
       </span>
       <span class="tf-name">{stepLabel(step)}</span>
       <PluginHeader view={step.plugin} />
@@ -3508,6 +3519,7 @@ export function TaskFeedScreen(props: {
         ))}
         cont={place?.cont}
         latest={place?.latest !== false}
+        last={place?.last}
         hue={hues.get(card.step.slug)}
         loadBody={loadBody}
         queued={id === queuedAt ? waitingWords : undefined}

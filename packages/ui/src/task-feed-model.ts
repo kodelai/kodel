@@ -265,6 +265,11 @@ export interface CardPlace {
   cont?: string;
   /** The step's latest attempt in the feed: a plugin's pages of the step stand only there. */
   latest: boolean;
+  /**
+   * The span's first attempt, of attempts that go on it: the last of them. The plaque says how the step stands now,
+   * not how its first attempt ended.
+   */
+  last?: RunStep;
 }
 
 type CardItem = Extract<FeedItem, { kind: "card" }>;
@@ -359,6 +364,16 @@ export function feedBlocks(items: readonly FeedItem[]): FeedBlock[] {
       })),
     });
     i = j;
+  }
+  // The plaque of a span says how its last attempt stands.
+  let head: CardPlace | undefined;
+  for (const b of out) {
+    if (b.kind !== "item" || b.item.kind !== "card" || b.place === undefined) {
+      if (b.kind === "fork" || (b.kind === "item" && b.item.kind === "card")) head = undefined;
+      continue;
+    }
+    if (b.place.cont === undefined) head = b.place;
+    else if (head) head.last = b.item.card.step;
   }
   return out;
 }

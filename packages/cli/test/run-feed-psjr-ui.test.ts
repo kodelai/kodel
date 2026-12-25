@@ -95,10 +95,10 @@ describe("psjr: blocks of the feed", () => {
       ),
       card(step("impl", 2, { startedAt: at(6), endedAt: at(9) })),
     ]);
-    expect(blocks.map((b) => (b.kind === "item" ? b.place : undefined))).toEqual([
-      { latest: false },
-      { cont: "after failed check: Tests", latest: true },
-    ]);
+    const places = blocks.map((b) => (b.kind === "item" ? b.place : undefined));
+    // The plaque of the span says how its last attempt stands.
+    expect(places[0]).toEqual({ latest: false, last: expect.objectContaining({ attempt: 2 }) });
+    expect(places[1]).toEqual({ cont: "after failed check: Tests", latest: true });
   });
 
   test("psjr_a_grey_line_between_two_attempts_does_not_break_the_span", () => {
