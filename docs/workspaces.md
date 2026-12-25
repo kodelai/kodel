@@ -379,8 +379,12 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
     the port. `Clear-Site-Data` and `Service-Worker-Allowed` never reach the browser, and `Referrer-Policy` is
     `no-referrer`. The window says this wherever `path` is chosen, and the agent is told it (`open.limits`). The secret
     alone is no proof: the login also sets a cookie of that browser (`Path=/fwd/<id>/`, `HttpOnly`, `SameSite=Lax`),
-    and an address opened by hand (`Sec-Fetch-Site: none`: typed, pasted, a bookmark) without it is sent to the
-    opener, which asks for a paired device. So an address copied to another browser does not open the port.
+    and a page loaded as a whole without a cookie of any login of the forward (a navigation: typed, pasted, a bookmark,
+    a click on another site, a frame of another page; or a request no browser marks) is sent to the opener, which asks
+    for a paired device. So an address copied to another browser does not open the port, and an older tab of the
+    browser still reloads. The page's own requests, and a form it posts (its origin is `null`), need no cookie. A click
+    on the opener's link from another site brings no device cookie (`SameSite=Strict`): the opener follows it once
+    more from a page of the node's own, which does.
   - `ports`: each forward at a port of its own from `node.forwards.ports` (ports and ranges split by
     commas, like `4000-4019,4200`, at most 100 in all; the window shows the field only while `ports` is chosen), `<address of the
     node>` with that port: a full origin of its own. The node listens on them at its own `--host`; behind Tailscale
