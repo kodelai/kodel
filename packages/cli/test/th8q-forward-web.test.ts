@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   closeForward,
+  cookieAllowed,
   createWorkspaceRecord,
   type ForwardRecord,
   forwardOpening,
@@ -416,12 +417,17 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
     expect(first).toBeDefined();
     expect(await shareForward(state, other.id)).toBe(first);
     expect(readForward(state, other.id)?.share_token).toBe(first);
-    // Paused: the link opens nothing, and is kept.
+    const visitor = (await useShareToken(state, other.id, first)) as string;
+    expect(cookieAllowed(readForward(state, other.id) as ForwardRecord, visitor)).toBe(true);
+    // Paused: neither the link nor a browser that came by it opens the port; both are kept.
     await unshareForward(state, other.id);
-    expect(readForward(state, other.id)?.visibility).toBe("owner");
+    const paused = readForward(state, other.id) as ForwardRecord;
+    expect(paused.visibility).toBe("owner");
+    expect(cookieAllowed(paused, visitor)).toBe(false);
     expect(await useShareToken(state, other.id, first)).toBeUndefined();
-    // Shared again: the same link opens again.
+    // Shared again: the same link, and the browser that came by it is let in again.
     expect(await shareForward(state, other.id)).toBe(first);
+    expect(cookieAllowed(readForward(state, other.id) as ForwardRecord, visitor)).toBe(true);
     expect(await useShareToken(state, other.id, first)).toMatch(/^[0-9a-f]{64}$/);
     await unshareForward(state, other.id);
   });

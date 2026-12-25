@@ -57,7 +57,12 @@ const forwardSchema = z
     /** Why it is `dead`: what the last check of its listener found. */
     reason: z.string().max(300).optional(),
     logins: z.array(z.object({ hash: hashSchema, expires: z.number().int() }).strict()),
-    cookies: z.array(z.object({ hash: hashSchema, created: z.number().int() }).strict()),
+    /** The browsers let in, by their secret's hash; `share`: by the link for anyone, let in only while it is shared. */
+    cookies: z.array(
+      z
+        .object({ hash: hashSchema, created: z.number().int(), share: z.literal(true).optional() })
+        .strict(),
+    ),
     /**
      * The link a person shared it with, by its hash: it opens the forward while `visibility` is `public`, and is kept
      * through a pause of the share until the forward closes.
@@ -343,14 +348,14 @@ export async function shareForward(stateBase: string, id: string): Promise<strin
 }
 
 /**
- * Pauses the share: the forward is its owner's again, its link opens nothing and the browsers that came by it are out.
- * The link is kept, so sharing again brings the same one back; closing the forward drops it.
+ * Pauses the share: the forward is its owner's again, and neither its link nor a browser that came by it opens it. The
+ * link and those browsers are kept, so sharing again lets both in again; closing the forward drops them.
  */
 export async function unshareForward(
   stateBase: string,
   id: string,
 ): Promise<ForwardRecord | undefined> {
-  return update(stateBase, id, (r) => ({ ...r, visibility: "owner", cookies: [], logins: [] }));
+  return update(stateBase, id, (r) => ({ ...r, visibility: "owner" }));
 }
 
 /** The secret of a new cookie for a browser that came with the forward's share link; none for another token. */
@@ -370,7 +375,10 @@ export async function useShareToken(
     taken = true;
     return {
       ...r,
-      cookies: [...r.cookies.slice(-(MAX_COOKIES - 1)), { hash: sha256(secret), created: now }],
+      cookies: [
+        ...r.cookies.slice(-(MAX_COOKIES - 1)),
+        { hash: sha256(secret), created: now, share: true },
+      ],
     };
   });
   return taken ? secret : undefined;
@@ -382,7 +390,9 @@ export function cookieAllowed(record: ForwardRecord, secret: string | undefined)
     return false;
   }
   const hash = sha256(secret);
-  return record.cookies.some((c) => sameHash(c.hash, hash));
+  return record.cookies.some(
+    (c) => sameHash(c.hash, hash) && (c.share !== true || record.visibility === "public"),
+  );
 }
 
 // ── who listens ─────────────────────────────────────────────────────────────

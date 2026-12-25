@@ -409,8 +409,8 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
 - The Workspace window lists the ports of the workspace (`Ports`, under its repositories; no section when there is
   none), one line each: a dot (running, or stopped: its program no longer listens, why in its tooltip), its name and
   port, who opens it (Me / Anyone), and Open, Copy and Close as icons. Open makes a one-time link and opens it (a port
-  opened as a preview says so under it). Anyone shares it with whoever has its link; Me pauses that (the link opens
-  nothing and the browsers that came by it are out), and Anyone again brings the same link back. Closing the port is
+  opened as a preview says so under it). Anyone shares it with whoever has its link; Me pauses that (neither the link nor
+  a browser that came by it opens the port), and Anyone again lets both in again. Closing the port is
   what takes the link back for good. Copy copies `<node>/fwd/<id>` (a paired device of the person opens it) or, when
   shared, the link for anyone: the node keeps that link's token with the forward, in its private state, so it is the
   same each time it is copied. The same as `kodel port share <id>` and `kodel port unshare <id>`, the person's
