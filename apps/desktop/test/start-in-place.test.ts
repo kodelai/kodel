@@ -127,7 +127,7 @@ afterEach(() => {
   localStorage.removeItem("kodel.draft.composer");
 });
 
-test("a send to a manager starts its session in place: the board goes, the words stay, the screen is kept", async () => {
+test("a send to a manager starts its session in place: the Inbox goes, the words stay, the screen is kept", async () => {
   const node = fakeClient();
   shell(node.client);
   await settle();
@@ -138,8 +138,8 @@ test("a send to a manager starts its session in place: the board goes, the words
   body.find("#ws-new-send")?.fire("click");
   await settle();
 
-  // At once: the board is gone, the words and "Starting" show in the conversation.
-  expect(body.find("#ws-home")).toBeUndefined();
+  // At once: the Inbox is gone, the words and "Starting" show in the conversation.
+  expect(body.find("#ws-inbox-view")).toBeUndefined();
   const screen = body.find("#ws-manager");
   expect(screen).toBeDefined();
   expect(body.find("#ws-manager-seed")?.textContent).toBe("Why is CI red?");
@@ -181,7 +181,7 @@ test("a send to a manager starts its session in place: the board goes, the words
   expect(body.find("#ws-manager")).toBe(screen);
 });
 
-test("a start that fails gives the board back with the words in its field", async () => {
+test("a start that fails gives the Inbox back with the words in its field", async () => {
   const node = fakeClient();
   shell(node.client);
   await settle();
@@ -189,11 +189,11 @@ test("a start that fails gives the board back with the words in its field", asyn
   await settle();
   body.find("#ws-new-send")?.fire("click");
   await settle();
-  expect(body.find("#ws-home")).toBeUndefined();
+  expect(body.find("#ws-inbox-view")).toBeUndefined();
 
   node.answer().reject(new Error("no engine"));
   await settle();
-  expect(body.find("#ws-home")).toBeDefined();
+  expect(body.find("#ws-inbox-view")).toBeDefined();
   const field = body.find("#ws-new-text") as unknown as { value?: string } & MiniElement;
   expect(field.value ?? field.getAttribute("value")).toBe("Plan the release");
   expect(location.hash).toBe("#/");

@@ -10,7 +10,7 @@ describe("the home", () => {
   before(async () => {
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await browser.execute(() => {
-      location.hash = "#/";
+      location.hash = "#/board";
     });
     await expect($("#ws-board")).toBeDisplayed();
   });
@@ -52,14 +52,14 @@ describe("the home", () => {
     await expect(win.$(".ws-tp-title")).toHaveText("Write the release notes");
     await expect(win.$(".ws-tp-body")).toHaveText(expect.stringContaining("since 0.1"));
     // The board stays in the centre.
-    await expect($(".ws")).toHaveAttribute("data-route", "home");
+    await expect($(".ws")).toHaveAttribute("data-route", "board");
     await expect($("#ws-board")).toBeDisplayed();
     await win.$(".ws-wx").click();
     // A run that works on a task opens that task, whose Open leads to the run.
     await column("waiting").$('[data-card="r-gate"] .ws-cmain').click();
     const t1 = $('[data-window="task:T-1"]');
     await expect(t1.$('#ws-tp-open[data-open-run="r-gate"]')).toBeDisplayed();
-    await expect($(".ws")).toHaveAttribute("data-route", "home");
+    await expect($(".ws")).toHaveAttribute("data-route", "board");
     await t1.$(".ws-wx").click();
   });
 
@@ -67,16 +67,15 @@ describe("the home", () => {
     await column("running").$('[data-card="r-work"] .ws-cmain').click();
     await expect($(".ws")).toHaveAttribute("data-route", "run");
     await browser.execute(() => {
-      location.hash = "#/";
+      location.hash = "#/board";
     });
     await expect($("#ws-board")).toBeDisplayed();
   });
 
-  it("opens a session for a worker in the chosen project, with no task", async () => {
+  it("opens a session for a worker in the project of the board, with no task", async () => {
     await $("#ws-mode-worker").click();
     await expect($("#ws-new-send")).toBeDisabled();
-    await $("#ws-new-project").click();
-    await $('#ws-new-project-list button[data-value="etude"]').click();
+    // The worker opens in the project of the board: the one picked on the left.
     await $("#ws-new-text").setValue("Why are the tests slow?");
     await $("#ws-new-send").click();
     // The session is the centre, with what was written as its first message, and no task was made.
@@ -86,7 +85,7 @@ describe("the home", () => {
     );
     await expect($("#ws-worker-where")).not.toHaveText(expect.stringContaining("T-5"));
     await browser.execute(() => {
-      location.hash = "#/";
+      location.hash = "#/board";
     });
     await expect($("#ws-new-text")).toHaveValue("");
     await expect(column("backlog").$('[data-card="T-5"]')).not.toBeExisting();

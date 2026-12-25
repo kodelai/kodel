@@ -35,6 +35,7 @@ import {
   type StopVia,
   sdkCapabilities,
   sessionTaskDraft,
+  sessionTurnState,
   type TaskDraft,
 } from "@kodel-ai/pipeline-core";
 import { stateLabel } from "../agent-commands";
@@ -489,9 +490,39 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     return [...live, ...ended];
   };
 
+  /**
+   * How each live session's turn stood when its feed was last read, by the time of its last output: a window asks for
+   * the list every few seconds while a session lives, and the feed is read again only once the session wrote more.
+   */
+  const turns = new Map<string, { at: number; phase: "working" | "idle" }>();
+
+  /**
+   * A live session's view with how its turn stands, read from its feed: a session that waits for the person's next
+   * message is told from one that works. A feed that cannot be read leaves the view as it is.
+   */
+  const withTurn = async (
+    entry: SessionListEntry & { worker: SessionWorker },
+  ): Promise<WorkerView> => {
+    const view = viewOf(entry);
+    if (!isLive(entry) || deps.adapter.feed === undefined) {
+      turns.delete(entry.id);
+      return view;
+    }
+    const at = entry.status.lastOutputAt ?? entry.status.since ?? 0;
+    const known = turns.get(entry.id);
+    if (known !== undefined && known.at === at && at !== 0) return { ...view, turn: known.phase };
+    try {
+      const { phase } = sessionTurnState(await deps.adapter.feed(entry.id, 0));
+      turns.set(entry.id, { at, phase });
+      return { ...view, turn: phase };
+    } catch {
+      return view;
+    }
+  };
+
   return {
     async list() {
-      return (await listed()).map(viewOf);
+      return await Promise.all((await listed()).map(withTurn));
     },
 
     async records() {

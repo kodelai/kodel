@@ -121,7 +121,7 @@ test("the frame stays the same elements through a switch of node, with the notic
   await settle();
   expect(managers()).toEqual(["m-a"]);
   expect(body.find("#test-notice")).toBeUndefined();
-  expect(body.find("#ws-project")?.textContent).toContain("1 project");
+  expect(body.find("#ws-project")?.textContent).toContain("p-a");
   const ready = frame();
   for (const key of Object.keys(first) as (keyof typeof first)[]) {
     expect(ready[key]).toBe(first[key]);

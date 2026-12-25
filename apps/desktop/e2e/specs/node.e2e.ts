@@ -33,7 +33,7 @@ describe("the node over its socket", () => {
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
     // The board is the home: a spec before this one may have left another place open.
     await browser.execute(() => {
-      location.hash = "#/";
+      location.hash = "#/board";
     });
     await expect($("#ws-board")).toBeDisplayed();
     // The node's stream reached the screens through the shell.

@@ -2,7 +2,7 @@
 // column with its address and a code of `kodel web pair`, opened, and the main scenario walked there (the board, a
 // task's pipeline, a task's session, a manager session, the live streams); then this machine's node again, a device revoked there, and
 // the node forgotten.
-import { $, browser, expect } from "@wdio/globals";
+import { $, $$, browser, expect } from "@wdio/globals";
 import { setFakeNode } from "../../test/fake-node.ts";
 import { reloadPage } from "../page.ts";
 
@@ -75,13 +75,13 @@ describe("a remote node", () => {
   });
 
   it("shows the remote node's projects and board", async () => {
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
-    await expect($("#ws-project")).toHaveText(expect.stringContaining("4 projects"));
     await $("#ws-project").click();
-    await expect($(`#ws-project-menu button[data-project="${REMOTE_PROJECT}"]`)).toBeDisplayed();
-    await $("#ws-project-menu").$("button*=All projects").click();
-    await expect($('[data-card="T-2"]')).toBeDisplayed();
+    await expect($$("#ws-project-menu button[data-project]")).toBeElementsArrayOfSize(4);
+    await $(`#ws-project-menu button[data-project="${REMOTE_PROJECT}"]`).click();
+    await expect($("#ws-project")).toHaveText(expect.stringContaining(REMOTE_PROJECT));
+    await expect($("#ws-board")).toBeDisplayed();
   });
 
   it("psbc adds a project there from here: a folder or a clone on that machine", async () => {
@@ -96,7 +96,7 @@ describe("a remote node", () => {
   });
 
   it("runs a task's pipeline there", async () => {
-    await go("#/");
+    await go("#/board");
     await expect($('[data-card="T-3"]')).toBeDisplayed();
     // A card's actions are in its menu (⋯), which shows on hover or focus (TASK-NBWQ).
     await $('[data-card="T-3"]').moveTo();
@@ -110,7 +110,7 @@ describe("a remote node", () => {
 
   it("opens a session on a task there, and its stream answers", async () => {
     // From the task's card on the board: the task's window starts no session.
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
     await $('[data-card="T-2"]').moveTo();
     await $('[data-card="T-2"] [data-card-menu="T-2"]').click();
@@ -127,7 +127,7 @@ describe("a remote node", () => {
   });
 
   it("starts a manager session there", async () => {
-    await go("#/");
+    await go("#/board");
     await expect($("#ws-board")).toBeDisplayed();
     await $("#ws-mode-manager").click();
     await $("#ws-new-text").setValue("What waits on the build box?");

@@ -1064,6 +1064,21 @@ const device: SettingDef[] = [
     control: on,
     topics: ["voice"],
   },
+  {
+    id: "app.work.keep_days",
+    scope: "app",
+    section: "work",
+    store: "device",
+    path: ["kodel.work.keep_days"],
+    schema: int(1, 30),
+    default: 2,
+    label: "Keep ended work for, days",
+    help: "How long a run or a session that ended stays in Work in the left column. On this device only.",
+    effect: "now",
+    kind: "value",
+    control: { kind: "number", min: 1, max: 30 },
+    topics: ["work"],
+  },
 ];
 
 export const SETTINGS: readonly SettingDef[] = [
@@ -1157,6 +1172,7 @@ export const SECTION_LABELS: Readonly<Record<string, string>> = {
   folder: "Projects folder",
   manager: "Manager",
   voice: "Voice",
+  work: "Work",
   mcp: "MCP access",
   sources: "Task sources",
   connectors: "Connectors",

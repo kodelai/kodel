@@ -250,7 +250,7 @@ goes only when every chip is ready.
   there. When the message is sent the node puts a copy in the agent's working folder, `.kodel/chat-files/<owner>/<id>/<name>`,
   which has a `.gitignore` of its own (`*`): `git status`, the gate and the snapshot do not see it. For a manager the
   folder is its own folder (`manager-home`), under the conversation's name.
-- **The first message.** The field that starts a session (New session, a manager or a worker) takes files too. A
+- **The first message.** The field that starts a session (under the Inbox or a board: a manager or a worker) takes files too. A
   session that is not started has no files of its own yet, so the window makes a draft id (32 hex digits) and uploads
   to `POST /v1/drafts/{draft}/attachments`; the node keeps them in `<state base>/chat-files/.drafts/<draft>/` under
   the same limits. `POST /v1/managers` and `POST /v1/projects/<project>/workers` take `draft` and `attachments`: the

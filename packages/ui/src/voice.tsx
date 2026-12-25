@@ -349,7 +349,7 @@ export function VoiceTalkProvider(props: { children: ComponentChildren }) {
             setManager(to);
             // A conversation the talk just started has no earlier talks; this one is already on the screen.
             setPast([]);
-            if (location.hash === "" || location.hash === "#/" || location.hash === "#") {
+            if (["", "#", "#/", "#/board"].includes(location.hash)) {
               location.hash = `#/manager/${encodeURIComponent(to)}`;
             }
           }

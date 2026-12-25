@@ -70,6 +70,9 @@ export interface NodeDataOptions {
   project?: string;
 }
 
+/** How often the sessions of a project with a live one are read again. */
+const LIVE_WORKERS_MS = 10_000;
+
 export function useNodeData(options: NodeDataOptions = {}): NodeData {
   const api = useClient();
   const pinned = options.project;
@@ -197,6 +200,20 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
     if (me === null || me === undefined) return;
     for (const p of projects) refreshWorkers(p.id);
   }, [projectIds, me === null || me === undefined]);
+
+  // A live session's turn ends, and a session is stopped, without a word on the node's stream: the projects that have
+  // a live one are read again every few seconds, so Work moves a session that waits for the person out of Working.
+  const liveIn = [...workers]
+    .filter(([, list]) => list.some((w) => w.state === "running" || w.state === "starting"))
+    .map(([id]) => id)
+    .join("\n");
+  useEffect(() => {
+    if (liveIn === "") return;
+    const t = setInterval(() => {
+      for (const id of liveIn.split("\n")) refreshWorkers(id);
+    }, LIVE_WORKERS_MS);
+    return () => clearInterval(t);
+  }, [liveIn, refreshWorkers]);
 
   const refreshInbox = useCallback(() => {
     api

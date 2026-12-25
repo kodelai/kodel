@@ -25,7 +25,6 @@ import {
 } from "@kodel-ai/ui/panels-model";
 import {
   attachmentVersion,
-  ENDED_WORK_LISTED,
   fileName,
   fileRefOf,
   fileWinId,
@@ -58,30 +57,26 @@ const run = (n: number, status: Session["status"], taskKey?: string): Session =>
 const ids = (work: { run: Session }[]) => work.map((w) => w.run.id);
 
 describe("review_workOf the work of the left column", () => {
-  test("review_workof_keeps_only_the_newest_ended_runs_and_every_live_one", () => {
+  test("36sq_workof_lists_every_live_run_above_the_ended_ones_newest_first", () => {
     const sessions = [
       ...Array.from({ length: 12 }, (_, i) => run(i + 1, "done")),
       ...Array.from({ length: 12 }, (_, i) => run(100 + i, "running")),
     ];
-    const work = workOf(new Map([["app", { sessions }]]), { all: true });
-    const live = work.filter((w) => w.run.status === "running");
-    const ended = work.filter((w) => w.run.status === "done");
-    // A run that works is never cut, however many there are.
-    expect(live).toHaveLength(12);
-    expect(ended).toHaveLength(ENDED_WORK_LISTED);
-    // The newest ended ones, newest first, below every live one.
-    expect(ids(ended)).toEqual(Array.from({ length: 8 }, (_, i) => rid(12 - i)));
+    const work = workOf(new Map([["app", { sessions }]]));
+    // How long an ended run stays is the left column's (`workGroupsOf`), by its time, not a count.
+    expect(work.filter((w) => w.run.status === "running")).toHaveLength(12);
+    expect(ids(work.filter((w) => w.run.status === "done"))).toEqual(
+      Array.from({ length: 12 }, (_, i) => rid(12 - i)),
+    );
     expect(work.findIndex((w) => w.run.status === "done")).toBe(12);
   });
 
-  test("review_workof_a_canceled_run_counts_as_ended_and_a_project_filter_leaves_the_others_out", () => {
+  test("36sq_workof_a_canceled_run_counts_as_ended_and_every_project_is_listed", () => {
     const runs = new Map([
       ["app", { sessions: [run(1, "canceled"), run(2, "waiting")] }],
       ["notes", { sessions: [run(3, "running")] }],
     ]);
-    expect(ids(workOf(runs, { all: true }))).toEqual([rid(3), rid(2), rid(1)]);
-    expect(ids(workOf(runs, { all: false, project: "app" }))).toEqual([rid(2), rid(1)]);
-    expect(workOf(runs, { all: false, project: "gone" })).toEqual([]);
+    expect(ids(workOf(runs))).toEqual([rid(3), rid(2), rid(1)]);
   });
 
   test("review_workof_two_projects_with_a_task_of_the_same_key_keep_one_entry_each", () => {
@@ -89,7 +84,7 @@ describe("review_workOf the work of the left column", () => {
       ["app", { sessions: [run(1, "done", "T-1"), run(2, "done", "T-1")] }],
       ["notes", { sessions: [run(3, "done", "T-1")] }],
     ]);
-    expect(workOf(runs, { all: true }).map((w) => `${w.project}:${w.run.id}`)).toEqual([
+    expect(workOf(runs).map((w) => `${w.project}:${w.run.id}`)).toEqual([
       `notes:${rid(3)}`,
       `app:${rid(2)}`,
     ]);
@@ -97,13 +92,7 @@ describe("review_workOf the work of the left column", () => {
 
   test("review_workof_a_newer_done_run_is_the_task_s_entry_over_an_older_failed_one", () => {
     const runs = new Map([["app", { sessions: [run(1, "failed", "T-1"), run(2, "done", "T-1")] }]]);
-    expect(ids(workOf(runs, { all: true }))).toEqual([rid(2)]);
-  });
-
-  test("review_workof_failed_runs_of_no_task_are_limited_like_the_ended_ones", () => {
-    const sessions = Array.from({ length: 30 }, (_, i) => run(i + 1, "failed"));
-    const work = workOf(new Map([["app", { sessions }]]), { all: true });
-    expect(work.length).toBeLessThanOrEqual(ENDED_WORK_LISTED);
+    expect(ids(workOf(runs))).toEqual([rid(2)]);
   });
 });
 

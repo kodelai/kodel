@@ -7,7 +7,7 @@ describe("a manager session", () => {
   before(async () => {
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await browser.execute(() => {
-      location.hash = "#/";
+      location.hash = "#/board";
     });
     await expect($("#ws-board")).toBeDisplayed();
   });
@@ -33,7 +33,7 @@ describe("a manager session", () => {
     // What an earlier run of the specs picked is not this test's start.
     await browser.execute(() => {
       localStorage.removeItem("kodel.manager.choice");
-      location.hash = "#/";
+      location.hash = "#/board";
     });
     await reloadPage();
     await expect($("#ws-board")).toBeDisplayed();
@@ -49,7 +49,7 @@ describe("a manager session", () => {
     // A new page of the same device opens with the engine picked last. As at the start, the page is
     // reloaded at the board: a hash set after the reload may land while the page is still loading.
     await browser.execute(() => {
-      location.hash = "#/";
+      location.hash = "#/board";
     });
     await reloadPage();
     await expect($("#ws-board")).toBeDisplayed();

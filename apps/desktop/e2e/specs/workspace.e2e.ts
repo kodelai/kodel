@@ -1,6 +1,7 @@
 // The workspace of the window (packages/ui/src/workspace.tsx) against the fake node: the work on the left leads to
-// a task's feed in the centre, the places of the left column open, the project switch narrows the sessions, and a
-// task opens as a window on the right beside the place.
+// a task's feed in the centre, the places of the left column open, the project switch picks the project of the places
+// under it and leaves the managers and Work as they are (TASK-36SQ), and a task opens as a window on the right beside
+// the place.
 import { $, $$, browser, expect } from "@wdio/globals";
 import { fakeSessions, setFakeNode } from "../../test/fake-node.ts";
 
@@ -18,12 +19,12 @@ describe("the workspace", () => {
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     // The specs before this one started runs on the shared fake node: the work starts from its own three again.
     await setFakeNode(socket(), { sessions: { etude: fakeSessions().get("etude") ?? [] } });
-    await go("#/");
+    await go("#/board");
   });
 
-  it("opens on the new session and lists the work on the left, one entry a task", async () => {
-    await expect(workspace()).toHaveAttribute("data-route", "home");
-    await expect($("#ws-new")).toHaveAttribute("aria-current", "true");
+  it("opens the board of the project picked and lists the work on the left, one entry a task", async () => {
+    await expect(workspace()).toHaveAttribute("data-route", "board");
+    await expect($("#ws-nav-board")).toHaveAttribute("aria-current", "true");
     await expect($("#ws-board")).toBeDisplayed();
     // The fake node's three runs: the one of T-1 and two of no task.
     await expect($$("#ws-sessions a[data-run]")).toBeElementsArrayOfSize(3);
@@ -39,7 +40,7 @@ describe("the workspace", () => {
     // The task screen opens its run's window beside it where there is room, and the window stays: close it.
     const run = $('[data-window="run:r-feed"]');
     if (await run.isExisting()) await run.$(".ws-wx").click();
-    await go("#/");
+    await go("#/board");
   });
 
   it("opens a run in the centre by its address", async () => {
@@ -52,19 +53,22 @@ describe("the workspace", () => {
     await $("#ws-tasks").click();
     await expect(workspace()).toHaveAttribute("data-route", "tasks");
     await expect($("#ws-tasks-view")).toBeDisplayed();
-    await $("#ws-new").click();
+    await $("#ws-inbox").click();
     await expect(workspace()).toHaveAttribute("data-route", "home");
+    await expect($("#ws-inbox-view")).toBeDisplayed();
   });
 
-  it("narrows the sessions to one project and back", async () => {
+  it("36sq picks another project for the places under the switch, and keeps the managers and Work", async () => {
+    const managers = (await $$("#ws-sessions [data-manager]")).length;
+    const work = (await $$("#ws-sessions a[data-run]")).length;
     await $("#ws-project").click();
     await $('#ws-project-menu button[data-project="notes"]').click();
     await expect($("#ws-project")).toHaveText(expect.stringContaining("notes"));
-    // a manager belongs to no project: one project shows none
-    await expect($$("#ws-sessions [data-manager]")).toBeElementsArrayOfSize(0);
+    await expect($$("#ws-sessions [data-manager]")).toBeElementsArrayOfSize(managers);
+    await expect($$("#ws-sessions a[data-run]")).toBeElementsArrayOfSize(work);
     await $("#ws-project").click();
-    await $("#ws-project-menu").$("button*=All projects").click();
-    await expect($("#ws-project")).toHaveText(expect.stringContaining("All projects"));
+    await $('#ws-project-menu button[data-project="etude"]').click();
+    await expect($("#ws-project")).toHaveText(expect.stringContaining("etude"));
   });
 
   it("opens a task as a panel beside the place, and closes it", async () => {

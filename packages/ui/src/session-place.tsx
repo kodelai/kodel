@@ -1,7 +1,7 @@
 /** @jsxImportSource preact */
 /**
- * The middle for the start of a session and for a session of a manager or a worker: one place, so a session started
- * here goes on here. A send to a manager hides the board at once and shows the person's words in the conversation
+ * The middle for the start of a session (the Inbox, the board of a project) and for a session of a manager or a
+ * worker: one place, so a session started here goes on here. A send to a manager hides the board at once and shows the person's words in the conversation
  * while the manager starts; once it has an id, the address names it and the same screen reads it. A worker's session
  * opens from its answer the same way, with the person's words shown before its feed has them.
  */
@@ -11,11 +11,12 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { writeDraft } from "./draft-store";
 import { COMPOSER_DRAFT, Home, type ManagerStart, type StartFiles } from "./home";
+import { InboxScreen } from "./inbox";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { useVoiceTalk } from "./voice";
 import { WorkerScreen } from "./worker";
-import { type ProjectFilter, type WsRoute, workerHash } from "./workspace-model";
+import { type WsRoute, workerHash } from "./workspace-model";
 
 /** The session started from this place, and the words it was started with. */
 type Started =
@@ -27,9 +28,10 @@ const keyOf = (s: Started | undefined): string | undefined =>
   s === undefined ? undefined : s.kind === "manager" ? s.id : `${s.project}/${s.wid}`;
 
 export function SessionPlace(props: {
-  route: Extract<WsRoute, { kind: "home" | "manager" | "worker" }>;
+  route: Extract<WsRoute, { kind: "home" | "board" | "manager" | "worker" }>;
   data: NodeData;
-  filter: ProjectFilter;
+  /** The project picked on the left: the board's. */
+  project: string | undefined;
 }) {
   const api = useClient();
   const voice = useVoiceTalk();
@@ -38,7 +40,7 @@ export function SessionPlace(props: {
   // Back at the start of a session (the person went there): what was started here is a session like any other now.
   const left = useRef(false);
   useEffect(() => {
-    if (route.kind !== "home") left.current = true;
+    if (route.kind !== "home" && route.kind !== "board") left.current = true;
     else if (left.current) {
       left.current = false;
       setStarted(undefined);
@@ -120,12 +122,16 @@ export function SessionPlace(props: {
       />
     );
   }
-  return (
-    <Home
-      data={data}
-      filter={props.filter}
-      onStartManager={startManager}
-      onWorkerOpened={workerOpened}
-    />
-  );
+  if (route.kind === "board" && props.project !== undefined) {
+    return (
+      <Home
+        key={props.project}
+        data={data}
+        project={props.project}
+        onStartManager={startManager}
+        onWorkerOpened={workerOpened}
+      />
+    );
+  }
+  return <InboxScreen data={data} onStartManager={startManager} />;
 }
