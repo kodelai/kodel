@@ -11,7 +11,6 @@ import {
   automationProblem,
   createdCodec,
   cursorCodec,
-  DEFAULT_AUTOMATION_LIMITS,
   decodeAutomation,
   encodeAutomation,
   failuresInARow,

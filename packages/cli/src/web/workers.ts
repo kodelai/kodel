@@ -13,6 +13,7 @@
  * with the commit and the caller had confirmed (a manager never confirms: it is refused where there is anything to),
  * handed on as they were compared.
  */
+
 import { randomInt } from "node:crypto";
 import {
   type ChatFileStore,
@@ -24,6 +25,7 @@ import {
 } from "@kodel-ai/local";
 import type { EngineDiff, EngineFactsView, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 import {
+  type Effort,
   MODEL_NAME,
   modelOfFeed,
   type SessionAdapter,
@@ -37,6 +39,7 @@ import {
   sessionTaskDraft,
   type TaskDraft,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
 import { stateLabel } from "../agent-commands";
 import { AGENT_PROFILES, settingsFor, workerMechanismOf } from "../agent-profiles";
 import { ATTACHMENT_ENGINES, type ChatAttach, chatAttach, prepareFiles } from "../chat-files-send";
@@ -83,6 +86,10 @@ export interface StartWorkerInput {
    * go to the engine with the first turn and are the session's own after it.
    */
   files?: { project: string; draft: string; ids: string[] };
+  /** What an automation names besides: the model, the effort, and the start the session works. */
+  model?: string;
+  effort?: Effort;
+  automation?: AutomationRef;
 }
 
 /**
@@ -287,6 +294,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       shared: entry.worker.shared,
       started_at: started,
       last_at: entry.status.lastOutputAt ?? entry.status.since ?? started,
+      ...(entry.agent?.automation === undefined ? {} : { automation: entry.agent.automation }),
     };
   };
 
@@ -444,6 +452,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         ...(model === undefined ? {} : { model }),
         // the effort it started with, as its record keeps it (PSCR-C1)
         ...(entry.agent?.effort === undefined ? {} : { effort: entry.agent.effort }),
+        ...(entry.agent?.automation === undefined ? {} : { automation: entry.agent.automation }),
       });
       chosenModels.delete(wid);
     } catch (error) {
@@ -670,6 +679,9 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           ...(prepared === undefined ? {} : { files: prepared.attachments }),
           ...(input.parent === undefined ? {} : { parent: input.parent }),
           ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+          ...(input.model === undefined ? {} : { model: input.model }),
+          ...(input.effort === undefined ? {} : { effort: input.effort }),
+          ...(input.automation === undefined ? {} : { automation: input.automation }),
         });
       } catch (error) {
         await prepared?.undo();

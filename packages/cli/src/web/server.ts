@@ -79,6 +79,8 @@ export interface WebServerOptions {
    * reads them at each tick and says `event: settings` when they changed; the pages read their inbox and cards again.
    */
   settings?: { waiting(): Promise<readonly string[]> };
+  /** The automations of the node: read at each tick for `event: automations`. */
+  automations?: { service: { list(): Promise<unknown> } };
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
   /**
@@ -265,6 +267,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
   let lastSettings: string | undefined;
+  let lastAutomations: string | undefined;
   let lastManagers: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */

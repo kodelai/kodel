@@ -4,7 +4,9 @@
  * node's manager server (`kodel mcp --role manager --node --session-required`), and every tool it can call is
  * named in the allow list (`mcp__kodel__<tool>`). The program that runs it is the same `claude` of the worker.
  */
+
 import { type Effort, MANAGER_NODE_RULES } from "@kodel-ai/pipeline-core";
+import { type AutomationRef, automationRefText } from "@kodel-ai/pipeline-core/automations";
 import type { ProfileWorkerArgv } from "./agent-profiles";
 import {
   KODEL_SERVER_RULE,
@@ -36,6 +38,8 @@ export interface ManagerMcpInput {
   args: readonly string[];
   /** `KODEL_STATE_DIR` of the node, and the non-secret variables the agents it starts need (PATH, proxies). */
   env: Record<string, string>;
+  /** The start of an automation the session works. */
+  automation?: AutomationRef;
 }
 
 /** The `--mcp-config` JSON: one server, this binary, the node's manager role, no root and no token. */
@@ -44,7 +48,17 @@ export function claudeManagerMcpConfig(input: ManagerMcpInput): string {
     mcpServers: {
       kodel: {
         command: input.exec,
-        args: [...input.args, "mcp", "--role", "manager", "--node", "--session-required"],
+        args: [
+          ...input.args,
+          "mcp",
+          "--role",
+          "manager",
+          "--node",
+          "--session-required",
+          ...(input.automation === undefined
+            ? []
+            : ["--automation", automationRefText(input.automation)]),
+        ],
         ...(Object.keys(input.env).length === 0 ? {} : { env: input.env }),
       },
     },

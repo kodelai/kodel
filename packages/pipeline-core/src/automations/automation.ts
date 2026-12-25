@@ -10,10 +10,10 @@ import { z } from "zod/v3";
 import { decodeLenient } from "../analysis/settings";
 import { effortProblem } from "../engine-efforts";
 import { EFFORTS } from "../sessions/events";
+import { AUTOMATION_ID } from "./ids";
 import { readTrigger } from "./triggers";
 
 export const AUTOMATION_VERSION = 1;
-export const AUTOMATION_ID = /^a-[0-9a-z]{8}$/;
 export const TRIGGER_ID = /^t-[0-9a-z]{4}$/;
 export const AUTOMATION_NAME_MAX = 120;
 export const AUTOMATION_PROMPT_MAX = 16_000;

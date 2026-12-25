@@ -10,11 +10,10 @@
  */
 import { z } from "zod/v3";
 import { decodeLenient } from "../analysis/settings";
-import { AUTOMATION_ID, automationRunSchema, TRIGGER_ID } from "./automation";
+import { automationRunSchema, TRIGGER_ID } from "./automation";
+import { AUTOMATION_ID, START_ID } from "./ids";
 
 export const START_VERSION = 1;
-/** `s-` a planned start (its time and trigger), `m-` one a person asked for. */
-export const START_ID = /^(?:s-[0-9a-z]{8,10}-[0-9a-z]{4}|m-[0-9a-z]{8,10}-[0-9a-z]{4})$/;
 
 export const plannedStartId = (trigger: string, planned: number): string =>
   `s-${planned.toString(36).padStart(9, "0")}-${trigger.slice(2)}`;

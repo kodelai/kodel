@@ -14,6 +14,14 @@ import type {
   WorkspaceSetup,
   WorkspaceSetupStage,
 } from "@kodel-ai/pipeline-core";
+import type {
+  ArtifactKind,
+  AutomationRef,
+  AutomationRun,
+  AutomationSpec,
+  StartCost,
+  StartOutcome,
+} from "@kodel-ai/pipeline-core/automations";
 import type { CatalogCan, CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
 import type { CheckItem } from "@kodel-ai/run-feed";
@@ -671,6 +679,8 @@ export interface TaskComment {
 
 /** Everything the card of a task shows. */
 export interface TaskCardData extends TaskLinkData {
+  /** The start of an automation whose session created it, as this node's records say. */
+  automation?: TaskAutomation;
   key: string;
   title: string;
   state: TaskState;
@@ -801,6 +811,8 @@ export interface WorkerView extends AgentView {
    * WebSocket (`/workers/<wid>/screen/<plugin>`). Only on the view of one session.
    */
   screens?: { plugin: string; title: string }[];
+  /** The start of an automation it works. */
+  automation?: AutomationRef;
 }
 
 /**
@@ -970,6 +982,8 @@ export interface ManagerView extends AgentView {
   started_at: number;
   /** When it last said or was told something. */
   last_at: number;
+  /** The start of an automation it works. */
+  automation?: AutomationRef;
 }
 
 /**
@@ -3196,3 +3210,146 @@ export type {
   ViewCallAnswer,
   ViewData,
 } from "@kodel-ai/pipeline-core/plugins";
+
+// Automations (`docs/automations.md`): work the node starts by a schedule or by a person's Run now. The definition and
+// the outcomes are the engine's own shapes.
+
+export type {
+  ArtifactKind,
+  AutomationLimits,
+  AutomationRun,
+  AutomationSpec,
+  AutomationTrigger,
+  StartCost,
+  StartOutcome,
+} from "@kodel-ai/pipeline-core/automations";
+
+/** A file kept with a start; `versions` has more than one only for a text. */
+export interface ArtifactView {
+  id: string;
+  name: string;
+  kind: ArtifactKind;
+  mime: string;
+  bytes: number;
+  at: number;
+  version: number;
+  versions: { version: number; bytes: number; at: number }[];
+}
+
+/** One thing kodel saw the session create, as it stands now when the node can tell. */
+export interface AutomationCreatedView {
+  kind: "task" | "run" | "pipeline" | "skill" | "plugin" | "settings";
+  id: string;
+  project?: string;
+  title?: string;
+  /** Its state now: a task's status, a run's state, `waits` or `decided` for a proposal. */
+  state?: string;
+}
+
+/** Where the session of a start is: a worker's `wid` in its project, or a manager's conversation. */
+export type AutomationSessionRef =
+  | { as: "worker"; project: string; wid: string }
+  | { as: "manager"; id: string };
+
+/** One start of an automation, as its history lists it. */
+export interface AutomationStartView {
+  id: string;
+  automation: string;
+  /** `by.trigger` is the id of the trigger that fired; it may be gone since. */
+  by: { kind: "trigger"; trigger: string; planned: number; late?: true } | { kind: "person" };
+  asked_at: number;
+  state: "queued" | "starting" | "running" | "closed";
+  waits_for?: "last" | "place";
+  joined?: number;
+  started_at?: number;
+  closed_at?: number;
+  outcome?: StartOutcome;
+  /** The agent's line: its words, not checked by kodel. */
+  summary?: string;
+  /** kodel's words: why it failed, was skipped or stopped. */
+  reason?: string;
+  question?: true;
+  cannot_start?: true;
+  cost?: StartCost;
+  /** How long the agent's turns took. */
+  work_ms?: number;
+  counts: { artifacts: number; proposals: number; tasks: number; runs: number };
+  /** A result nobody opened yet. */
+  fresh?: true;
+  session?: AutomationSessionRef;
+}
+
+export interface AutomationStartDetail extends AutomationStartView {
+  name: string;
+  run: AutomationRun;
+  /** The first message, exactly. */
+  message: string;
+  skill_hash?: string;
+  time_minutes: number;
+  budget?: number;
+  /** What it ran on. */
+  engine?: string;
+  model?: string;
+  branch?: string;
+  changes?: { files: number; added: number; removed: number };
+  artifacts: ArtifactView[];
+  created: AutomationCreatedView[];
+  links: { title: string; url: string }[];
+  /** The name of the artifact to read first. */
+  main?: string;
+  /** The conversation can still be read, and whether it can go on. */
+  session_state?: "live" | "over" | "gone";
+}
+
+export interface AutomationView extends AutomationSpec {
+  id: string;
+  /** What a change is made from: another one now is a conflict. */
+  rev: number;
+  enabled: boolean;
+  /** kodel turned it off after failures in a row. */
+  paused?: { at: number; failures: number; start: string };
+  /** Why it cannot start now, in kodel's words. */
+  problem?: string;
+  /** Each trigger in words, in the order of `on`. */
+  when: string[];
+  time_zone: string;
+  /** The next planned start; absent when it is off or has none. */
+  next_at?: number;
+  /** Today's budget is spent: nothing starts until `next_at`. */
+  budget_reached?: true;
+  created_at: number;
+  changed_at: number;
+  changed_by: string;
+  /** This month, in its time zone. */
+  month: { usd: number; unpriced?: true; work_ms: number; starts: number };
+  /** The newest starts, newest first. */
+  recent: AutomationStartView[];
+  /** Results nobody opened yet. */
+  fresh: number;
+  /** The start that runs or waits now. */
+  going?: string;
+  /** The agents of this node run in no sandbox: what turning it on means. */
+  no_sandbox?: true;
+}
+
+export interface AutomationsView {
+  automations: AutomationView[];
+  /** Definitions this node cannot read. */
+  problems: { id: string; why: string }[];
+  /** The node's own time zone. */
+  time_zone: string;
+}
+
+/** The automation that created a task, beside the task's card. */
+export interface TaskAutomation {
+  automation: string;
+  name: string;
+  start: string;
+}
+
+/** `GET /v1/automations/{automation}`: with its history, newest first; `more` when older starts are left. */
+export interface AutomationDetail {
+  automation: AutomationView;
+  starts: AutomationStartView[];
+  more?: true;
+}
