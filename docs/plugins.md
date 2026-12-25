@@ -110,10 +110,18 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   step, not to every step).
   They work on the run's branch of its first working copy only: no merge, no close, no change of base, labels or
   reviewers. `pr_open` and `pr_push` push a clean working copy only; `ci_rerun` runs the failed checks of one commit
-  twice at most. The step is closed by the engine's own checks, `pr_current` (the pull request is open into the base
-  and points at the run's `HEAD`) and, with `wait_ci`, `ci_green` (CI is green on that commit, with `max_fix_rounds`
-  rounds to fix it), never by the agent's word. Settings: `base`, `draft`, `wait_ci`, `max_fix_rounds`, `ci_require`
-  (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's text).
+  twice at most. The step is closed by its checks, never by the agent's word: the engine's own `pr_current` (the pull
+  request is open into the base and points at the run's `HEAD`) and, with `wait_ci`, the plugin's `github.ci` (CI is
+  green on that commit, with `max_fix_rounds` rounds to fix it). Settings: `base`, `draft`, `wait_ci`,
+  `max_fix_rounds`, `ci_require` (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's
+  text).
+
+  `github.ci` (TASK-RDET) judges CI as the engine's `ci_green` does (the checks the branch requires, or all of them;
+  a head with no check after 3 minutes is `no_ci`; green counts only when the same checks were there at the ask
+  before), but it waits as "a check that waits" (below): while the checks run it answers `pending`, so the wait is in
+  the run's journal (`check_progress`), the step's card says what it waits for ("1 of 2 checks done on `a1b2c3d`;
+  running: test"), a restart of the run's host goes on from where it was, and the agent's round is not spent. It
+  waits 45 minutes in all and sends only `GET` requests.
 
   A pull request that conflicts with its base gets no `pull_request` CI on GitHub, and GitHub says whether it merges
   only some time after a push. Both checks wait for that answer (60 s at most) and, when it does not merge, fail with
@@ -125,12 +133,31 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   copy changes. The tool answers the base's tip, how far behind the branch is and the files a merge will conflict in
   (`git merge-tree`); the agent merges that commit (`git merge --signoff --no-edit <tip>`), resolves the conflicts,
   commits and pushes with `pr_push`.
+- **In the step's card** (TASK-RDET): the step `github.pr` says where its pull request stands in its header ("PR #12"
+  and a badge: draft, CI 3/7, CI failed with the checks, CI green, conflicts with its base, merged), from its facts
+  `pr` (number, link, state, draft, base, head, whether it merges) and `ci` (the commit, pending, passed, failed or
+  none, how many of the checks that count are done, the names of those that failed). Its tools and `github.ci` set
+  them; a tool called on another step sets nothing there. Each tool has its row in the step's feed ("Opened PR #12
+  into main", "Pushed a1b2c3d to PR #12", "CI on a1b2c3d: 3 passed, 1 failed, 0 running"); its texts link to
+  `github.com`, or to the `web_host` of a GitHub Enterprise source (`permissions.links`).
+- **Errors the person must fix** are errors of the step's environment: a tool or `github.ci` that finds the node's
+  GitHub sign-in missing or refused says `ENV_AUTH_EXPIRED`, a used-up rate limit `ENV_RATE_LIMITED` (with when it
+  lifts), and a refusal that is no rate limit (403) `ENV_NO_ACCESS` (with the repository's link). The tool pauses the run
+  for the person and the agent ends its turn; the check waits for the person, or for the rate limit to lift within
+  the hour, and the agent's attempt is not spent. The tracker and the code host keep their own codes (`TASK_*`,
+  `CODE_*`).
 - **In the run's card**: the plugin's section `pr` (`run_sections`, `builtin: pull_request`) shows the
   pull requests its tools opened in the run, each with its state (draft, open, merged, closed), its review and its CI
   (passing, running, failing with the failing checks), and links to GitHub. The node reads them from the run's journal
   (each tool's answer is kept with its call, `plugin_call.result`) and asks the code host for their state now, kept
   half a minute (`GET /v1/projects/{id}/runs/{run}/views`). A pull request the host cannot be asked about is shown as the
   run last saw it, and says so.
+- **The `pr` step's card** has the plugin's page (`step_cards`, `ui/pr.html`): the pull request and its CI, check by
+  check, with a check's log on a click. A page is drawn each time the step opens, so the `views` process keeps what it
+  read for the pages that come (`max_age_s` of `pr_get`, `ci_status` and `ci_logs`, which an agent's call ignores): a
+  finished run's page takes CI read within the hour and its pull request within 5 minutes, a running one's within a
+  minute, and a page that saw its step change reads again. The same read is never made twice in 10 s, and CI that
+  still runs is kept no longer than that.
 
 ## The code host surface
 
@@ -800,7 +827,9 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   through the API and the host writes it with the kit's styles and the bridge, under a policy of its own (no network,
   no forms, no `<base>`, framed only by the window). A page is one self-contained HTML file: `const app = await
   kodel.connect({ kit: 1 })`, then `app.onData`, `app.callTool` (the views lane), `app.openLink` (https by
-  `permissions.links`, after the person confirms the whole address; `kodel://` inside the window), `app.setTitle`
+  `permissions.links`, which the person granted with the plugin, so it asks nothing; only on the person's click in the
+  page, and where the browser cannot tell a click, after the person read the whole address; `kodel://` inside the
+  window), `app.setTitle`
   (60 signs, beside the plugin's name), `app.hide`/`show`, `app.resize`, `app.args` (a panel's arguments) and
   `app.theme`. A step's card shows the pages of the plugin that owns the step; a run's side panel its sections; a panel
   opens from a `kodel://plugins/<id>/panels/<name>?…` link. Frames load when they come into sight (12 at most), on
@@ -843,8 +872,8 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   (`pipeline-core/src/rich-text.ts`): no control, bidi or invisible signs, 300 graphemes, 8 links, 4 KB of tree,
   https links only to `permissions.links`, `kodel://` only to `changes`, `files/<path>`, `checks/<id>`, `steps/<slug>`
   and the plugin's own `plugins/<id>/panels/<name>`. Secrets are redacted on the plain text; if that changes it, only
-  the text is kept. The window draws the tree with its own elements and asks the person before it opens a page
-  outside; terminals and agents get the text.
+  the text is kept. The window draws the tree with its own elements and opens its links with no question (they lead
+  only where the person granted); terminals and agents get the text.
 - **The manifest's places**: `step_cards`, `run_sections` and `panels` are lists of `{ name, title?, when?, html, kit }`
   (a page of the plugin, in a frame) or `{ name, title?, when?, builtin }` (a component of Kodel fed with the plugin's
   data: `pull_request`, `live_screen`). `name` is unique within its list, 16 entries in all; `when` filters by

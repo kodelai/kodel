@@ -60,7 +60,15 @@ import type { NodeData } from "./node-data";
 import { defaultRerun, OutdatedChecksPin, outdatedKeyOf, type RerunPick } from "./outdated-pin";
 import { OverrideFlow, OverridesBlock } from "./override-flow";
 import { RunSections, StepPlaces } from "./plugin-places";
-import { PluginHeader, PluginStepFeed } from "./plugin-step-feed";
+import {
+  PluginAttempt,
+  PluginEnvBox,
+  PluginHeader,
+  PluginOthers,
+  PluginStepFeed,
+  PluginWaitLine,
+} from "./plugin-step-feed";
+import { attemptLines, engineChecks, fixLabel, ownerOf, visitFix } from "./plugin-step-feed-model";
 
 /** How often a gate's detail is read again while checks run again there. */
 const RERUN_POLL_MS = 1500;
@@ -126,6 +134,9 @@ import {
   tokensText,
   toolLabel,
   toolSummary,
+  type VisitAttempt,
+  visitIdOf,
+  visitStep,
   withoutDecisionHints,
 } from "./task-feed-model";
 import { WhereLine } from "./where";
@@ -1182,10 +1193,10 @@ function CardView(props: {
           {stopped ? "✕" : step.agentStopped !== undefined ? "!" : statusMark(step)}
         </span>
         <span class="tf-name">{stepLabel(step)}</span>
-        <PluginHeader view={step.plugin} />
         <span class="tf-holder">{label}</span>
         {showAttempt(step) ? <span class="tf-att">attempt {step.attempt}</span> : null}
         <span class="tf-meta">
+          <PluginHeader view={step.plugin} />
           {meta.map((p) => (
             <span key={p.text} class={p.art ? "art" : undefined}>
               {p.text}
@@ -1201,6 +1212,193 @@ function CardView(props: {
         </div>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * The card of one visit of a plugin's step (TASK-RDET): its attempts in one card. The header says how the visit stands
+ * now (the plugin's status, the fix it is at, the time); the body goes through the attempts in order, each with the
+ * agent's lines, the plugin's rows and the verdicts that ended it, then what the latest waits for.
+ */
+export function PluginCardView(props: {
+  attempts: VisitAttempt[];
+  /** The card's id: its first attempt's. */
+  id: string;
+  view: FeedView;
+  open: boolean;
+  onToggle: () => void;
+  now: number;
+  tech: boolean;
+  stopped: RunStep | null;
+  agent: AgentView | undefined;
+  project: string;
+  filesOf: (id: string) => string[] | undefined;
+  known?: { name: string; fileId?: string }[] | undefined;
+  asking?: boolean | undefined;
+  refOf: (el: HTMLElement | null) => void;
+}) {
+  const { attempts, view, now } = props;
+  const latest = attempts.at(-1);
+  if (latest === undefined) return null;
+  const { step, runId } = latest.card;
+  const log = latest.log;
+  const steps = attempts.map((a) => a.card.step);
+  const at: FileWhere = { project: props.project, runId };
+  const stopped = props.stopped === step;
+  const asking = props.asking === true && !stopped;
+  const counted = visitStep(steps) ?? step;
+  const meta = stopped
+    ? [{ text: "agent stopped" }, ...cardMeta(counted, now).slice(1)]
+    : asking
+      ? [{ text: "waits for your answer" }, ...cardMeta(counted, now).slice(1)]
+      : cardMeta(counted, now);
+  const running = step.status === "running" && !stopped;
+  const fix = fixLabel(visitFix(steps), step.status);
+  const first = steps[0] ?? step;
+  const waiting = step.plugin?.waiting;
+  const agentBusy = log.some((e) => e.pending === true || e.streaming === true);
+  const session =
+    step.holder?.kind === "other_session" || step.holder?.kind === "delegate"
+      ? step.holder.sessionId
+      : step.holder?.kind === "this_session"
+        ? props.agent?.name
+        : undefined;
+
+  return (
+    <section
+      ref={props.refOf}
+      class={`tf-card prc ${statusClass(step, stopped, asking)}${props.open ? " open" : ""}`}
+      id={`tf-${props.id}`}
+      data-card={`${first.slug}:${first.attempt}`}
+      data-attempts={steps.map((s) => s.attempt).join(",")}
+      data-status={stopped ? "stopped" : step.status}
+    >
+      <button type="button" class="tf-ch" aria-expanded={props.open} onClick={props.onToggle}>
+        <span class="tf-chev">▶</span>
+        <span class={`tf-st ${statusClass(step, stopped, asking)}`}>
+          {stopped ? "✕" : step.agentStopped !== undefined ? "!" : statusMark(step)}
+        </span>
+        <span class="tf-name">{stepLabel(step)}</span>
+        <span class="tf-holder">{holderLabel(step)}</span>
+        <span class="tf-meta">
+          <PluginHeader view={step.plugin ?? steps.findLast((s) => s.plugin?.status)?.plugin} />
+          {fix ? (
+            <span class={`prc-fix${step.status === "passed" ? " prc-fix--done" : ""}`}>{fix}</span>
+          ) : null}
+          {meta.map((p) => (
+            <span key={p.text} class={p.art ? "art" : undefined}>
+              {p.text}
+            </span>
+          ))}
+        </span>
+      </button>
+      {props.open ? (
+        <div class={`tf-cb${running ? " chat" : ""}`}>
+          {attempts.map((a, i) => (
+            <PluginAttemptView
+              key={a.card.entry.id}
+              attempt={a}
+              last={i === attempts.length - 1}
+              view={view}
+              tech={props.tech}
+              at={at}
+              files={props.filesOf(a.card.entry.id)}
+            />
+          ))}
+          {stopped ? (
+            <div class="tf-sum tf-bad">
+              The agent stopped: <span class="tf-mono">{props.agent?.state ?? "gone"}</span>
+            </div>
+          ) : null}
+          {step.plugin && waiting ? (
+            <PluginWaitLine view={step.plugin} now={now} agentIdle={!agentBusy} />
+          ) : null}
+          {running && waiting === undefined && step.plugin?.env === undefined ? (
+            asking ? (
+              <div class="tf-tool faint">Waits for your answer below.</div>
+            ) : log.at(-1)?.streaming || step.agentStopped !== undefined ? null : (
+              <div class="tf-tool faint">{log.length === 0 ? "Starting…" : <Typing />}</div>
+            )
+          ) : null}
+          {step.plugin ? <PluginEnvBox view={step.plugin} now={now} /> : null}
+          <PluginOthers view={step.plugin} />
+          <ArtifactChips
+            at={at}
+            artifacts={(step.artifacts ?? []).map((a) =>
+              a.fileId !== undefined ? a : (props.known?.find((k) => k.name === a.name) ?? a),
+            )}
+          />
+          {props.tech ? (
+            <div class="tf-deep">
+              <span class="tf-tech">
+                {[
+                  steps.map((s) => `${s.slug}:${s.attempt}`).join(", "),
+                  session ? `conversation ${session}` : "",
+                  ...(step.params ?? []).map((p) => `${p.key} ${p.value}`),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </div>
+          ) : null}
+          <StepPlaces project={props.project} runId={runId} step={step.slug} />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** One attempt in a visit's card: its lines, the agent's note, the verdicts, the engine's own checks and the files. */
+function PluginAttemptView(props: {
+  attempt: VisitAttempt;
+  last: boolean;
+  view: FeedView;
+  tech: boolean;
+  at: FileWhere;
+  files: string[] | undefined;
+}) {
+  const { step, runId } = props.attempt.card;
+  const [all, setAll] = useState(false);
+  const lines = attemptLines(step.plugin, props.attempt.log);
+  const active = step.status === "running" || step.status === "waiting";
+  // A finished attempt keeps the last part of the agent's log, as a card does.
+  const entries = lines.filter((l) => l.kind === "entry").length;
+  const hide = active || all ? 0 : Math.max(0, entries - LOG_TAIL);
+  let skipped = 0;
+  const shown = lines.filter((l) => l.kind !== "entry" || ++skipped > hide);
+  const note = withoutDecisionHints(step.summary ?? "");
+  const checks = engineChecks(step);
+  const verdicts = step.plugin?.verdicts?.length ?? 0;
+  const source = { project: props.at.project, runId, node: step.slug, attempt: step.attempt };
+  const error =
+    step.error?.message && verdicts === 0 && !checks.some((c) => c.status === "failed")
+      ? step.error.message
+      : undefined;
+  return (
+    <>
+      {hide > 0 ? (
+        <button type="button" class="tf-more" onClick={() => setAll(true)}>
+          Show {hide} earlier
+        </button>
+      ) : null}
+      <PluginAttempt
+        step={step}
+        lines={shown}
+        say={
+          !active && note ? (
+            <div class="prc-say" data-result={`${step.slug}:${step.attempt}`}>
+              <Markdown text={note} />
+            </div>
+          ) : undefined
+        }
+        entry={(e) => <EntryLine entry={e} view={props.view} tech={props.tech} />}
+      />
+      {error ? <div class="tf-sum tf-bad">{error}</div> : null}
+      {checks.length > 0 && (!active || checks.some((c) => c.status !== "next")) ? (
+        <CheckList checks={checks} source={source} />
+      ) : null}
+      <FileChips at={props.at} paths={props.files ?? []} />
+    </>
   );
 }
 
@@ -2912,9 +3110,19 @@ export function TaskFeedScreen(props: {
     void el.offsetWidth;
     el.classList.add("tf-flash");
   };
+  // A later attempt of a plugin's step is in the card of its visit, which keeps the id of the first.
+  const visitOf = useRef(new Map<string, string>());
+  visitOf.current = new Map(
+    items.flatMap((it) =>
+      it.kind === "card" && it.visit
+        ? it.visit.map((a) => [a.card.entry.id, visitIdOf(it)] as const)
+        : [],
+    ),
+  );
   const show = (key: string) => {
-    setToggled((old) => new Map(old).set(key, true));
-    requestAnimationFrame(() => requestAnimationFrame(() => scrollTo(key)));
+    const card = visitOf.current.get(key) ?? key;
+    setToggled((old) => new Map(old).set(card, true));
+    requestAnimationFrame(() => requestAnimationFrame(() => scrollTo(card)));
   };
   // The rail of the run's window shows an attempt here.
   useEffect(() => {
@@ -3116,6 +3324,45 @@ export function TaskFeedScreen(props: {
                 return <EntryLine key={item.entry.id} entry={item.entry} view={view} tech={tech} />;
               }
               const { card } = item;
+              if (ownerOf(card.step) !== undefined && holderLabel(card.step) === "agent") {
+                const vid = visitIdOf(item);
+                const attempts = item.visit ?? [{ card, log: item.log }];
+                return (
+                  <PluginCardView
+                    key={vid}
+                    id={vid}
+                    attempts={attempts}
+                    view={view}
+                    open={isOpen(card.step, vid)}
+                    onToggle={() =>
+                      setToggled((old) =>
+                        new Map(old).set(
+                          vid,
+                          !(old.get(vid) ?? openByDefault(card.step, stopped, gate)),
+                        ),
+                      )
+                    }
+                    now={now}
+                    tech={tech}
+                    stopped={stopped}
+                    agent={agent}
+                    project={project}
+                    filesOf={(id) => attemptFiles.get(id)}
+                    known={known}
+                    asking={
+                      question !== undefined &&
+                      question.node === card.step.slug &&
+                      question.attempt === card.step.attempt
+                    }
+                    refOf={(el) => {
+                      for (const a of attempts) {
+                        if (el) cards.current.set(a.card.entry.id, el);
+                        else cards.current.delete(a.card.entry.id);
+                      }
+                    }}
+                  />
+                );
+              }
               const id = card.entry.id;
               return (
                 <CardView

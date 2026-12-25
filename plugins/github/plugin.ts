@@ -8,7 +8,10 @@
  * - `tools` and the step `github.pr`: the agent of a run opens and updates the pull request of its branch and reads
  *   its CI (`pr_get`, `pr_open`, `pr_update`, `pr_push`, `ci_status`, `ci_logs`, `ci_rerun`); the step's checks are
  *   the engine's own (`pr_current`, `ci_green`), so the engine, not the agent, says the pull request is done.
- * - `ui`: the pull requests of a run in its card (the window's `pull_request` block).
+ * - `checks`: `github.ci`, the wait for CI on the run's `HEAD` as a check that answers "too early" (`pending`) while
+ *   the checks run, so the engine keeps the wait in the run's journal and the step's card says what it waits for.
+ * - `ui`: the pull requests of a run in its card (the window's `pull_request` block); the step `github.pr` says where its
+ *   pull request and CI stand (its status and the facts `pr` and `ci`), and each tool's row in the step's feed.
  *
  * Every request is the global `fetch` with `auth: "github"`: the node sets its sign-in, to GitHub's hosts only, and
  * the plugin never holds a token. Plain erasable TypeScript; the one import at run time, `@kodel-ai/plugin-api`, is
@@ -42,11 +45,16 @@ import type {
 } from "../../packages/pipeline-core/src/tasks";
 import type {
   CallContext,
+  CheckContext,
+  CheckResult,
   CheckSpec,
   KodelPlugin,
   PluginHost,
+  Rich,
+  RichNode,
   StepContext,
   StepFailContext,
+  ToolIcon,
   TrackerContext,
 } from "../../packages/plugin-api/src/types";
 
@@ -290,6 +298,8 @@ class GitHub {
       return new PluginError(`${surface}_RATE_LIMITED`, what, { retry_after_s: retry });
     }
     if (r.status === 404 && surface === "CODE") return new PluginError("CODE_NOT_FOUND", what);
+    // A refusal that is no rate limit: the sign-in cannot do this here (a tool says so as `ENV_NO_ACCESS`).
+    if (r.status === 403) return new PluginError(undefined, what, { http_status: 403 });
     return new PluginError(undefined, what);
   }
 
@@ -1311,6 +1321,26 @@ const CONCLUSIONS = new Set([
   "stale",
 ]);
 
+/** How big a pull request is, as GitHub says it on the pull request itself (never on a list of them). */
+interface PrSize {
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  commits: number;
+}
+
+/** A pull request of GitHub: the contract's fields, and its size when GitHub said it. */
+type GhPullRequest = PullRequest & { size?: PrSize };
+
+/** A check of GitHub: the contract's fields, and when it ran and its one line, for the step's page. */
+type GhCheck = CheckRun & { started_at?: string; completed_at?: string; detail?: string };
+
+/** The one line of a check a page shows under its name: the title of its output, or the status's description. */
+const detailOf = (text: string | undefined): string | undefined => {
+  const line = text?.split("\n")[0]?.trim();
+  return line ? line.slice(0, 200) : undefined;
+};
+
 class CodeHost {
   private readonly gh: GitHub;
 
@@ -1325,11 +1355,11 @@ class CodeHost {
     return `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
   }
 
-  private pr(p: Json): PullRequest {
+  private pr(p: Json): GhPullRequest {
     const head = isRecord(p.head) ? p.head : {};
     const base = isRecord(p.base) ? p.base : {};
     const merged = p.merged === true || typeof p.merged_at === "string";
-    const pr: PullRequest = {
+    const pr: GhPullRequest = {
       number: p.number as number,
       url: str(p.html_url) ?? "",
       head_sha: str(head.sha) ?? "",
@@ -1343,6 +1373,15 @@ class CodeHost {
     if (title !== undefined) pr.title = title;
     const sha = str(p.merge_commit_sha);
     if (merged && sha) pr.merged_sha = sha;
+    const { additions, deletions, changed_files, commits } = p;
+    if (
+      typeof additions === "number" &&
+      typeof deletions === "number" &&
+      typeof changed_files === "number" &&
+      typeof commits === "number"
+    ) {
+      pr.size = { additions, deletions, changed_files, commits };
+    }
     return pr;
   }
 
@@ -1363,6 +1402,22 @@ class CodeHost {
       "CODE",
       "GET",
       `${this.base(repo)}/pulls?state=open&head=${head}`,
+      o,
+    );
+    const first = Array.isArray(r.body) ? r.body.find(isRecord) : undefined;
+    return first ? this.pr(first) : undefined;
+  }
+
+  /**
+   * The newest pull request of a branch, open or not: what a page of a run shows after the run, when its pull request
+   * was merged or closed. Not of the code host contract, which knows only the open one.
+   */
+  async latestPr(repo: RepoRef, headRef: string, o: CallOptions): Promise<PullRequest | undefined> {
+    const head = encodeURIComponent(`${repo.owner}:${headRef}`);
+    const r = await this.gh.call(
+      "CODE",
+      "GET",
+      `${this.base(repo)}/pulls?state=all&head=${head}&sort=created&direction=desc&per_page=1`,
       o,
     );
     const first = Array.isArray(r.body) ? r.body.find(isRecord) : undefined;
@@ -1397,7 +1452,7 @@ class CodeHost {
     return this.pr(r.body as Json);
   }
 
-  async getPr(repo: RepoRef, number: number, o: CallOptions): Promise<PullRequest | undefined> {
+  async getPr(repo: RepoRef, number: number, o: CallOptions): Promise<GhPullRequest | undefined> {
     const r = await this.gh.call(
       "CODE",
       "GET",
@@ -1600,7 +1655,7 @@ class CodeHost {
   async checks(repo: RepoRef, sha: string, o: CallOptions) {
     checkSha(sha);
     const required = await this.required(repo, await this.branchOf(repo, sha, o), o);
-    const checks: CheckRun[] = [];
+    const checks: GhCheck[] = [];
     for (const run of await this.runs(repo, sha, o)) {
       const name = str(run.name) ?? "";
       const status =
@@ -1609,12 +1664,18 @@ class CodeHost {
           : run.status === "in_progress"
             ? "in_progress"
             : "queued";
-      const c: CheckRun = {
+      const c: GhCheck = {
         id: `run:${String(run.id)}`,
         name,
         status,
         required: required?.has(name) ?? false,
       };
+      const started = str(run.started_at);
+      if (started) c.started_at = started;
+      const completed = str(run.completed_at);
+      if (completed && status === "completed") c.completed_at = completed;
+      const detail = detailOf(isRecord(run.output) ? str(run.output.title) : undefined);
+      if (detail) c.detail = detail;
       const conclusion = str(run.conclusion);
       if (status === "completed" && conclusion && CONCLUSIONS.has(conclusion)) {
         c.conclusion = conclusion as CheckRun["conclusion"];
@@ -1626,12 +1687,18 @@ class CodeHost {
     for (const s of await this.statuses(repo, sha, o)) {
       const name = str(s.context) ?? "";
       const state = str(s.state);
-      const c: CheckRun = {
+      const c: GhCheck = {
         id: `status:${String(s.id)}`,
         name,
         status: state === "pending" ? "in_progress" : "completed",
         required: required?.has(name) ?? false,
       };
+      const started = str(s.created_at);
+      if (started) c.started_at = started;
+      const updated = str(s.updated_at);
+      if (updated && state !== "pending") c.completed_at = updated;
+      const detail = detailOf(str(s.description));
+      if (detail) c.detail = detail;
       if (state === "success") c.conclusion = "success";
       else if (state === "failure" || state === "error") c.conclusion = "failure";
       const url = str(s.target_url);
@@ -1647,6 +1714,26 @@ class CodeHost {
     return { checks, required_known: required !== undefined };
   }
 
+  /** The tail of a check run's log: its job's log when it is one of Actions, else the check's own output. */
+  private async runLog(repo: RepoRef, run: Json, o: CallOptions): Promise<string> {
+    let log = "";
+    const app = isRecord(run.app) ? str(run.app.slug) : undefined;
+    if (app === "github-actions") {
+      // A check run of Actions is its job: the job's log is plain text behind a redirect to GitHub's log storage
+      // (`permissions.network`), where the node goes on without the sign-in. A log that cannot be read (a job that
+      // still runs has none yet) leaves the check's own output.
+      const r = await this.gh
+        .request("CODE", "GET", `${this.base(repo)}/actions/jobs/${String(run.id)}/logs`, o)
+        .catch(() => undefined);
+      if (r?.status === 200 && typeof r.body === "string") log = r.body;
+    }
+    if (log === "") {
+      const output = isRecord(run.output) ? run.output : {};
+      log = [str(output.title), str(output.summary), str(output.text)].filter(Boolean).join("\n\n");
+    }
+    return log.length > LOG_TAIL ? log.slice(-LOG_TAIL) : log;
+  }
+
   async failedLogs(repo: RepoRef, sha: string, o: CallOptions) {
     checkSha(sha);
     const out: { name: string; url?: string; log: string }[] = [];
@@ -1655,24 +1742,7 @@ class CodeHost {
       if (run.conclusion !== "failure" && run.conclusion !== "timed_out") continue;
       const name = str(run.name) ?? "";
       const url = str(run.html_url);
-      let log = "";
-      const app = isRecord(run.app) ? str(run.app.slug) : undefined;
-      if (app === "github-actions") {
-        // A check run of Actions is its job: the job's log is plain text behind a redirect to GitHub's log storage
-        // (`permissions.network`), where the node goes on without the sign-in. A log that cannot be read leaves the
-        // check's own output.
-        const r = await this.gh
-          .request("CODE", "GET", `${this.base(repo)}/actions/jobs/${String(run.id)}/logs`, o)
-          .catch(() => undefined);
-        if (r?.status === 200 && typeof r.body === "string") log = r.body;
-      }
-      if (log === "") {
-        const output = isRecord(run.output) ? run.output : {};
-        log = [str(output.title), str(output.summary), str(output.text)]
-          .filter(Boolean)
-          .join("\n\n");
-      }
-      if (log.length > LOG_TAIL) log = log.slice(-LOG_TAIL);
+      const log = await this.runLog(repo, run, o);
       out.push(url ? { name, url, log } : { name, log });
     }
     for (const s of await this.statuses(repo, sha, o)) {
@@ -1685,6 +1755,35 @@ class CodeHost {
       );
     }
     return out;
+  }
+
+  /**
+   * The log of one check of a commit by its name, whatever its state: what a page shows when the person opens the check
+   * (a check that still runs may have only its output so far). Not of the code host contract.
+   */
+  async checkLog(
+    repo: RepoRef,
+    sha: string,
+    name: string,
+    o: CallOptions,
+  ): Promise<{ name: string; url?: string; status: string; log: string } | undefined> {
+    checkSha(sha);
+    // A rerun or a matrix leaves several runs of one name: the newest is the one CI stands on.
+    const run = (await this.runs(repo, sha, o))
+      .filter((r) => r.name === name)
+      .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")))[0];
+    if (run !== undefined) {
+      const url = str(run.html_url);
+      const status = run.status === "completed" ? "completed" : (str(run.status) ?? "queued");
+      const log = run.status === "queued" ? "" : await this.runLog(repo, run, o);
+      return url ? { name, url, status, log } : { name, status, log };
+    }
+    const s = (await this.statuses(repo, sha, o)).find((x) => x.context === name);
+    if (s === undefined) return undefined;
+    const url = str(s.target_url);
+    const status = s.state === "pending" ? "in_progress" : "completed";
+    const log = str(s.description) ?? "";
+    return url ? { name, url, status, log } : { name, status, log };
   }
 
   async rerunFailed(repo: RepoRef, sha: string, o: CallOptions) {
@@ -1812,10 +1911,21 @@ function framed(check: string, log: string): string {
   return `<ci-output check="${name}">\n${body}\n</ci-output>`;
 }
 
+/** The params of the check `github.ci`. */
+interface CiParams {
+  require?: "required" | "all";
+  no_ci?: "pass" | "fail";
+}
+
+/** How long `github.ci` waits for GitHub to say whether a pull request merges (seconds). */
+const MERGEABLE_WAIT_S = 60;
+/** How long `github.ci` waits for a first check of `HEAD` before it says there is none (seconds). */
+const CI_NO_CHECKS_S = 180;
+
 /** How many times `ci_rerun` runs the failed checks of one commit of a run. */
 const CI_RERUN_LIMIT = 2;
 /** A pull request as a tool answers it, and as the run's card shows it. */
-function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
+function prView(pr: GhPullRequest, repo: RepoRef, head?: string): Json {
   return {
     repo: `${repo.owner}/${repo.name}`,
     host: repo.host,
@@ -1828,26 +1938,415 @@ function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
     branch: pr.head_ref,
     head_sha: pr.head_sha,
     mergeable: pr.mergeable,
+    ...(pr.size === undefined ? {} : { ...pr.size }),
     ...(pr.review === undefined ? {} : { review: pr.review }),
     ...(pr.reviews === undefined ? {} : { reviews: { ...pr.reviews } }),
     ...(head === undefined ? {} : { head_is_yours: pr.head_sha === head }),
   };
 }
 
-/** The run's working copy a tool acts on: the one the call names, else the run's first. */
-interface RunPlace {
+// ── the step's status and facts, and errors of its environment ───────────────
+
+/** The fact `pr` of the step `github.pr`: where its pull request stands. */
+interface PrFact {
+  number: number;
+  url: string;
+  state: PullRequest["state"];
+  draft: boolean;
+  base: string;
+  head_sha: string;
+  mergeable: boolean | null;
+}
+
+/** The fact `ci` of the step `github.pr`: where CI on a commit stands, by the checks that count. */
+interface CiFact {
+  head: string;
+  /** `none`: no check on the commit (yet). */
+  state: "pending" | "passed" | "failed" | "none";
+  /** The checks that count, how many of them finished, and the names of those that failed. */
+  total: number;
+  done: number;
+  /** How many of them passed: `failed` keeps at most 60 names. */
+  passed: number;
+  failed: string[];
+  /** The names of every check on the commit, sorted, and how many there are: the same twice in a row settle a green
+   * verdict (`names` keeps the first 60, `all` counts them all). */
+  names: string[];
+  all: number;
+}
+
+/** At most this many names in a fact (a fact is at most 16 KB). */
+const FACT_NAMES = 60;
+const factName = (name: string) => name.slice(0, 100);
+
+const prFact = (pr: PullRequest): PrFact => ({
+  number: pr.number,
+  url: pr.url,
+  state: pr.state,
+  draft: pr.draft,
+  base: pr.base_ref,
+  head_sha: pr.head_sha,
+  mergeable: pr.mergeable,
+});
+
+/** The fact of a pull request as a tool answered it (`prView`). */
+function prFactOfView(v: unknown): PrFact | undefined {
+  if (!isRecord(v) || typeof v.number !== "number" || typeof v.url !== "string") return undefined;
+  return {
+    number: v.number,
+    url: v.url,
+    state: v.state === "merged" || v.state === "closed" ? v.state : "open",
+    draft: v.draft === true,
+    base: str(v.base) ?? "",
+    head_sha: str(v.head_sha) ?? "",
+    mergeable: typeof v.mergeable === "boolean" ? v.mergeable : null,
+  };
+}
+
+/**
+ * Where the checks of `head` stand, as `ci_green` of the engine judges them: with `require: required` (the default)
+ * and a branch that requires some, only those count; else every check does.
+ */
+function ciFact(
+  head: string,
+  answer: { checks: CheckRun[]; required_known: boolean },
+  require: unknown,
+): { fact: CiFact; counted: CheckRun[] } {
+  const { checks, required_known } = answer;
+  // A branch that requires nothing does not make a red check green: with no check required, every check is.
+  const narrowed = require !== "all" && required_known && checks.some((c) => c.required);
+  const counted = checks.filter((c) => (narrowed ? c.required : true));
+  const done = counted.filter((c) => c.status === "completed");
+  const failed = done.filter((c) => !GREEN.has(c.conclusion ?? ""));
+  const names = [...new Set(checks.map((c) => factName(c.name)))].sort();
+  const state: CiFact["state"] =
+    checks.length === 0
+      ? "none"
+      : done.length < counted.length
+        ? "pending"
+        : failed.length > 0
+          ? "failed"
+          : "passed";
+  return {
+    fact: {
+      head,
+      state,
+      total: counted.length,
+      done: done.length,
+      passed: done.length - failed.length,
+      failed: failed.slice(0, FACT_NAMES).map((c) => factName(c.name)),
+      names: names.slice(0, FACT_NAMES),
+      all: names.length,
+    },
+    counted,
+  };
+}
+
+/** The conclusions that are green, as the engine's `ci_green` takes them. */
+const GREEN = new Set(["success", "neutral", "skipped"]);
+
+const shortSha = (sha: string) => sha.slice(0, 7);
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Narrow rich text, written as the tree Kodel keeps (`{ v: 1, nodes }`): the `@kodel-ai/plugin-api` a plugin's process
+ * imports has no `html` template, so the plugin builds the few marks it uses itself. A string is always text.
+ */
+const rich = (...nodes: (RichNode | Rich)[]): Rich => ({
+  v: 1,
+  nodes: nodes.flatMap((n) => (typeof n === "object" && "v" in n ? n.nodes : [n])),
+});
+const code = (text: string): RichNode => ({ k: "code", c: [text] });
+const link = (href: string, text: string): RichNode => ({ k: "link", href, c: [text] });
+/** A badge: `ok`, `bad`, `wait`, `run` or `off`. */
+const badge = (tone: "ok" | "bad" | "wait" | "run" | "off", text: string): RichNode => ({
+  k: "badge",
+  tone,
+  c: [text],
+});
+
+/**
+ * The status line of `github.pr`: the pull request's number (a link to it), its head, and one badge of where it and
+ * its CI stand. CI counts the checks that passed of those that count, toned by its state; the words are the badge's
+ * hover.
+ */
+function prStatus(pr: PrFact | undefined, ci: CiFact | undefined): Rich | undefined {
+  if (pr === undefined) return undefined;
+  const ciNow = ci !== undefined && ci.head === pr.head_sha ? ci : undefined;
+  const passed = ciNow?.passed ?? 0;
+  const of = ciNow === undefined ? "" : `CI ${passed}/${ciNow.total}`;
+  const said: [Parameters<typeof badge>[0], string, string] | undefined =
+    pr.state === "merged"
+      ? ["ok", "merged", "merged"]
+      : pr.state === "closed"
+        ? ["off", "closed", "closed"]
+        : pr.mergeable === false
+          ? ["bad", "conflicts", "conflicts with its base"]
+          : ciNow === undefined || ciNow.state === "none"
+            ? pr.draft
+              ? ["off", "draft", ciNow === undefined ? "draft" : "draft, no CI yet"]
+              : undefined
+            : ciNow.state === "pending"
+              ? ["run", of, `CI running: ${ciNow.done} of ${ciNow.total} done`]
+              : ciNow.state === "failed"
+                ? ["bad", of, `CI failed: ${ciNow.failed.slice(0, 3).join(", ")}`]
+                : ["ok", of, "CI green"];
+  const head: RichNode[] = [link(pr.url, `#${pr.number}`), " ", code(shortSha(pr.head_sha))];
+  if (said === undefined) return rich(...head);
+  const [tone, text, title] = said;
+  return rich(...head, " ", { k: "badge", tone, title, c: [text] });
+}
+
+/**
+ * What a call on the step `github.pr` learnt of its pull request and CI: its facts, and the step's status from them.
+ * Only the step of this plugin's own kind: a tool called on another step keeps nothing there.
+ */
+function noteStep(ctx: CallContext, got: { pr?: PrFact | null; ci?: CiFact }): void {
+  if (ctx.run?.step?.kind !== "github.pr") return;
+  if (got.pr !== undefined) ctx.facts.set("pr", got.pr);
+  if (got.ci !== undefined) ctx.facts.set("ci", got.ci);
+  const pr = got.pr === undefined ? (ctx.facts.pr as PrFact | undefined) : (got.pr ?? undefined);
+  const ci = got.ci ?? (ctx.facts.ci as CiFact | undefined);
+  const status = prStatus(pr, ci);
+  if (status !== undefined) ctx.step.status(status);
+}
+
+/**
+ * An error of GitHub that the person must fix, said as an error of the step's environment: the node's sign-in that
+ * GitHub no longer takes, a refusal, a rate limit. A tool of the step that owns it then pauses the run for the person,
+ * and a check waits for them, instead of spending the agent's attempts. The code host and the tracker keep their own
+ * codes (`CODE_*`, `TASK_*`): the engine and the node read those.
+ */
+function envOf(e: unknown, repo?: RepoRef): unknown {
+  const code = (e as { code?: unknown } | null)?.code;
+  const details = (e as { details?: unknown } | null)?.details;
+  const message = e instanceof Error ? e.message : String(e);
+  if (code === "CODE_AUTH_FAILED") {
+    return new PluginError("ENV_AUTH_EXPIRED", message, {
+      fix: "connect GitHub again on the node",
+    });
+  }
+  if (code === "CODE_RATE_LIMITED") {
+    const after = isRecord(details) ? Number(details.retry_after_s) : Number.NaN;
+    const s = Number.isFinite(after) && after > 0 ? after : 60;
+    return new PluginError("ENV_RATE_LIMITED", message, {
+      retry_at: new Date(Date.now() + s * 1000).toISOString(),
+    });
+  }
+  if (isRecord(details) && details.http_status === 403) {
+    return new PluginError("ENV_NO_ACCESS", message, {
+      ...(repo === undefined || repo.host !== "github.com"
+        ? {}
+        : { link: `https://github.com/${repo.owner}/${repo.name}` }),
+    });
+  }
+  return e;
+}
+
+/** A tool's row in the step's feed. */
+interface Row {
+  display: Rich;
+  icon: ToolIcon;
+}
+
+const prLink = (v: unknown): RichNode => {
+  const pr = prFactOfView(v);
+  return pr === undefined ? "the pull request" : link(pr.url, `PR #${pr.number}`);
+};
+
+/** The rows of the plugin's tools in the step's feed, from what each answered. */
+const ROWS: Record<string, (r: Json, ctx: CallContext) => Row> = {
+  pr_get: (r) => ({
+    display:
+      r.pull_request === null
+        ? rich("No pull request yet on ", code(String(r.branch ?? "")))
+        : rich("Read ", prLink(r.pull_request)),
+    icon: "eye",
+  }),
+  pr_open: (r) => ({
+    display: rich(
+      "Opened ",
+      prLink(r.pull_request),
+      " into ",
+      code(String((r.pull_request as Json | undefined)?.base ?? "")),
+    ),
+    icon: "git-pull-request",
+  }),
+  pr_update: (r) => ({ display: rich("Updated ", prLink(r.pull_request)), icon: "edit" }),
+  pr_push: (r) => ({
+    display: rich(
+      "Pushed ",
+      code(shortSha(String(r.pushed ?? ""))),
+      ...(r.pull_request === null ? [] : [" to ", prLink(r.pull_request)]),
+    ),
+    icon: "upload",
+  }),
+  pr_sync_base: (r) => ({
+    display:
+      r.behind === 0
+        ? rich(code(String(r.base ?? "")), " is already in the branch")
+        : rich(
+            "Fetched ",
+            code(String(r.base ?? "")),
+            " at ",
+            code(shortSha(String(r.tip ?? ""))),
+            `: ${String(r.behind ?? "?")} behind`,
+            Array.isArray(r.conflicts) && r.conflicts.length > 0
+              ? `, ${count(r.conflicts.length, "file conflicts", "files conflict")}`
+              : "",
+          ),
+    icon: "git-merge",
+  }),
+  ci_status: (r, ctx) => {
+    const all = Array.isArray(r.checks) ? (r.checks as Json[]) : [];
+    // The checks that count, as the step's status and `github.ci` count them (`ciFact`).
+    const narrowed =
+      ctx.run?.step?.settings.ci_require !== "all" &&
+      r.required_known === true &&
+      all.some((c) => c.required === true);
+    const checks = narrowed ? all.filter((c) => c.required === true) : all;
+    const failed = checks.filter(
+      (c) => c.status === "completed" && !GREEN.has(String(c.conclusion ?? "")),
+    ).length;
+    const going = checks.filter((c) => c.status !== "completed").length;
+    return {
+      display: rich(
+        "CI on ",
+        code(shortSha(String(r.head ?? ""))),
+        `: ${
+          checks.length === 0
+            ? "no checks"
+            : `${checks.length - failed - going} passed, ${failed} failed, ${going} running`
+        }${narrowed && all.length > checks.length ? ` (${count(all.length - checks.length, "optional check", "optional checks")} not counted)` : ""}`,
+      ),
+      icon: failed > 0 ? "x" : going > 0 ? "clock" : "check",
+    };
+  },
+  ci_logs: (r) => {
+    const logs = Array.isArray(r.logs) ? r.logs : [];
+    // One check asked by its name may be of any state; without a name the tool reads the failed ones.
+    const one = logs.length === 1 && isRecord(logs[0]) && typeof logs[0].status === "string";
+    return {
+      display: rich(
+        one
+          ? `Read the log of ${String((logs[0] as Record<string, unknown>).name ?? "a check")}`
+          : `Read the logs of ${count(logs.length, "failed check", "failed checks")}`,
+      ),
+      icon: "file-text",
+    };
+  },
+  ci_rerun: (r) => ({
+    display: rich(
+      `Ran ${count(Number(r.rerun ?? 0), "failed check", "failed checks")} again on `,
+      code(shortSha(String(r.head ?? ""))),
+      ` (${String(r.left ?? 0)} reruns left)`,
+    ),
+    icon: "refresh",
+  }),
+};
+
+/**
+ * The run's repository a tool reads: its first working copy. A page's call (the views lane) and a finished run have no
+ * working copy: their head is the one the run's journal keeps.
+ */
+interface ReadPlace {
   run: NonNullable<CallContext["run"]>;
-  /** The run's working copy: the tools that push and fetch act on it. */
-  workspace: NonNullable<NonNullable<CallContext["run"]>["workspace"]>;
+  workspace?: NonNullable<NonNullable<CallContext["run"]>["workspace"]>;
   repoName: string;
   repo: RepoRef;
   branch: string;
+  /** The head the run's journal keeps. */
+  head?: string;
+}
+
+/** The run's working copy a tool acts on: the tools that push and fetch act on it. */
+interface RunPlace extends ReadPlace {
+  workspace: NonNullable<NonNullable<CallContext["run"]>["workspace"]>;
+}
+
+/** A call of a page (the views lane) or of `refresh`: it reads, and leaves the step's facts and status as they are. */
+const byPage = (ctx: CallContext): boolean => ctx.caller === "view" || ctx.caller === "refresh";
+
+/**
+ * What a page read of GitHub, kept in the `views` process for the pages that come next: a page is drawn again each time
+ * the person opens a step, and each draw would read GitHub again, with the node's sign-in that the runs use too. Only a
+ * page's call is served from here (an agent always reads GitHub); the page says how old an answer it takes
+ * (`max_age_s`): a finished run's page takes an old one, a page that saw its step change takes none. Whatever it says,
+ * the same read is not made twice in `PAGE_FLOOR_MS`, and an answer that is still moving (a check that runs) is kept
+ * no longer than that.
+ */
+const PAGE_FLOOR_MS = 10_000;
+/** The longest a page may keep an answer: a rerun of CI on the same commit is seen after this at the latest. */
+const PAGE_MAX_AGE_S = 3600;
+/** How many answers the process keeps (a log's tail is 64 KB at most). */
+const PAGE_KEPT = 200;
+
+class PageReads {
+  private kept = new Map<string, { at: number; value: Json; settled: boolean }>();
+  private reading = new Map<string, Promise<{ value: Json; settled: boolean }>>();
+
+  /**
+   * The answer of `load` under `key`: the one kept when it is young enough, else a new read (one at a time per key).
+   * `settled` says whether an answer stays as it is (a check that ended); one that does not is kept `PAGE_FLOOR_MS`.
+   */
+  async read(
+    key: string,
+    maxAgeS: number | undefined,
+    load: () => Promise<{ value: Json; settled: boolean }>,
+  ): Promise<Json> {
+    const now = Date.now();
+    const asked = Math.min(Math.max(maxAgeS ?? 0, 0), PAGE_MAX_AGE_S) * 1000;
+    const hit = this.kept.get(key);
+    if (hit !== undefined) {
+      const limit = Math.max(hit.settled ? asked : Math.min(asked, PAGE_FLOOR_MS), PAGE_FLOOR_MS);
+      if (now - hit.at < limit) return hit.value;
+    }
+    let under = this.reading.get(key);
+    if (under === undefined) {
+      under = load();
+      this.reading.set(key, under);
+      const done = () => {
+        if (this.reading.get(key) === under) this.reading.delete(key);
+      };
+      under.then((r) => {
+        done();
+        this.kept.delete(key);
+        this.kept.set(key, { at: Date.now(), ...r });
+        while (this.kept.size > PAGE_KEPT) {
+          const oldest = this.kept.keys().next().value;
+          if (oldest === undefined) break;
+          this.kept.delete(oldest);
+        }
+      }, done);
+    }
+    return (await under).value;
+  }
+}
+
+const repoKey = (r: RepoRef): string => `${r.owner}/${r.name}`.toLowerCase();
+
+/** How old an answer a page takes (`max_age_s`); an agent's call takes none. */
+const pageAge = (input: unknown, ctx: CallContext): number | undefined => {
+  if (!byPage(ctx)) return undefined;
+  const v = isRecord(input) ? input.max_age_s : undefined;
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+};
+
+/** The most a log's tail by lines (`ci_logs` `tail`) keeps: a page's call answers at most 64 KB. */
+const TAIL_MAX = 16 * 1024;
+
+/** The last `lines` lines of a log, at most `TAIL_MAX`; the whole kept tail when no number is given. */
+function tailOf(log: string, lines: number | undefined): string {
+  if (lines === undefined) return log;
+  const kept = log.replace(/\n+$/, "").split("\n").slice(-lines).join("\n");
+  return kept.length > TAIL_MAX ? kept.slice(-TAIL_MAX) : kept;
 }
 
 class RunPullRequests {
   private readonly gh: GitHub;
   private readonly code: CodeHost;
   private readonly storage: string;
+  private readonly pages = new PageReads();
 
   constructor(gh: GitHub, code: CodeHost, storage: string) {
     this.gh = gh;
@@ -1856,6 +2355,15 @@ class RunPullRequests {
   }
 
   place(ctx: CallContext): RunPlace {
+    const p = this.where(ctx);
+    if (p.workspace === undefined) {
+      throw new PluginError("NO_RUN", "the run has no working copy to act on (it has ended)");
+    }
+    return { ...p, workspace: p.workspace };
+  }
+
+  /** Where a read only tool reads: the run's repository and branch, with or without its working copy. */
+  where(ctx: CallContext): ReadPlace {
     this.gh.configure(ctx.options);
     const run = ctx.run;
     if (run === undefined) {
@@ -1882,10 +2390,20 @@ class RunPullRequests {
         "the run works in the repository root, not on a branch of its own: there is no pull request to open",
       );
     }
-    if (run.workspace === undefined) {
-      throw new PluginError("NO_RUN", "the run has no working copy to act on (it has ended)");
-    }
-    return { run, workspace: run.workspace, repoName: first.name, repo, branch: first.branch };
+    return {
+      run,
+      ...(run.workspace === undefined ? {} : { workspace: run.workspace }),
+      repoName: first.name,
+      repo,
+      branch: first.branch,
+      ...(first.head ? { head: first.head } : {}),
+    };
+  }
+
+  /** The repository of the run's first working copy, when it is one on GitHub: for the link of an error. */
+  repoOf(ctx: CallContext): RepoRef | undefined {
+    const remote = ctx.run?.repos[0]?.remote;
+    return remote ? repoOf(remote, this.gh.webHost) : undefined;
   }
 
   /** The base the step names (`github.pr` settings), when the call is made on such a step. */
@@ -1899,16 +2417,71 @@ class RunPullRequests {
     return p.workspace.head({ repo: p.repoName, signal: ctx.signal });
   }
 
-  private find(p: RunPlace, ctx: CallContext): Promise<PullRequest | undefined> {
+  /** The head a read only tool reads at: the working copy's, else the one the run's journal keeps. */
+  private async readHead(
+    p: ReadPlace,
+    ctx: CallContext,
+    maxAgeS?: number,
+  ): Promise<{ head: string; clean?: boolean }> {
+    if (p.workspace !== undefined)
+      return p.workspace.head({ repo: p.repoName, signal: ctx.signal });
+    if (p.head !== undefined) return { head: p.head };
+    // A page of an ended run: the node keeps no commit of the branch, its pull request does. A push to it after the
+    // run is seen within a minute, whatever the page takes.
+    const load = async () => {
+      const pr = await this.code.latestPr(p.repo, p.branch, ctx);
+      if (pr === undefined || pr.head_sha === "") {
+        throw new PluginError("NO_HEAD", "the run keeps no commit of its branch yet");
+      }
+      return { value: { head: pr.head_sha }, settled: true };
+    };
+    if (maxAgeS === undefined) return (await load()).value;
+    const got = await this.pages.read(
+      `head|${repoKey(p.repo)}|${p.branch}`,
+      Math.min(maxAgeS, 60),
+      load,
+    );
+    return { head: String(got.head) };
+  }
+
+  private find(p: ReadPlace, ctx: CallContext): Promise<PullRequest | undefined> {
     return this.code.findPr(p.repo, p.branch, ctx);
   }
 
-  async get(ctx: CallContext): Promise<Json> {
-    const p = this.place(ctx);
-    const [pr, { head, clean }] = await Promise.all([this.find(p, ctx), this.head(p, ctx)]);
-    if (pr === undefined) return { pull_request: null, branch: p.branch, head, clean };
+  async get(ctx: CallContext, maxAgeS?: number): Promise<Json> {
+    const p = this.where(ctx);
+    if (maxAgeS === undefined) return this.readPr(p, ctx);
+    return this.pages.read(
+      `pr|${repoKey(p.repo)}|${p.branch}|${p.head ?? ""}`,
+      maxAgeS,
+      async () => {
+        const value = await this.readPr(p, ctx, maxAgeS);
+        return { value, settled: value.pull_request !== null };
+      },
+    );
+  }
+
+  private async readPr(p: ReadPlace, ctx: CallContext, maxAgeS?: number): Promise<Json> {
+    const [open, at] = await Promise.all([
+      this.find(p, ctx),
+      // A page of an ended run may find no commit to read: the agent's working copy must say what is wrong.
+      p.workspace === undefined
+        ? this.readHead(p, ctx, maxAgeS).catch(() => undefined)
+        : this.readHead(p, ctx),
+    ]);
+    // Without the working copy (a page, a finished run) the pull request may be merged or closed by now: the newest
+    // of the branch is the run's. An agent is told only of an open one: it opens a new one otherwise.
+    const pr =
+      open ??
+      (p.workspace === undefined ? await this.code.latestPr(p.repo, p.branch, ctx) : undefined);
+    const where = {
+      branch: p.branch,
+      ...(at === undefined ? {} : { head: at.head }),
+      ...(at?.clean === undefined ? {} : { clean: at.clean }),
+    };
+    if (pr === undefined) return { pull_request: null, ...where };
     const full = (await this.code.getPr(p.repo, pr.number, ctx)) ?? pr;
-    return { pull_request: prView(full, p.repo, head), branch: p.branch, head, clean };
+    return { pull_request: prView(full, p.repo, at?.head), ...where };
   }
 
   async open(
@@ -2021,10 +2594,26 @@ class RunPullRequests {
     };
   }
 
-  async ciStatus(ctx: CallContext): Promise<Json> {
-    const p = this.place(ctx);
-    const { head } = await this.head(p, ctx);
-    const { checks, required_known } = await this.code.checks(p.repo, head, ctx);
+  async ciStatus(ctx: CallContext, maxAgeS?: number): Promise<Json> {
+    const p = this.where(ctx);
+    const { head } = await this.readHead(p, ctx, maxAgeS);
+    if (maxAgeS === undefined) return this.readCi(p, head, ctx);
+    return this.pages.read(`ci|${repoKey(p.repo)}|${head}`, maxAgeS, async () => {
+      const value = await this.readCi(p, head, ctx);
+      const checks = Array.isArray(value.checks) ? value.checks : [];
+      // CI that ended stays as it is until a rerun: one that runs, or has not started, moves.
+      const settled =
+        checks.length > 0 && checks.every((c) => isRecord(c) && c.status === "completed");
+      return { value, settled };
+    });
+  }
+
+  private async readCi(p: ReadPlace, head: string, ctx: CallContext): Promise<Json> {
+    const answer = await this.code.checks(p.repo, head, ctx);
+    const { checks, required_known } = answer;
+    if (!byPage(ctx)) {
+      noteStep(ctx, { ci: ciFact(head, answer, ctx.run?.step?.settings.ci_require).fact });
+    }
     return {
       head,
       required_known,
@@ -2034,28 +2623,204 @@ class RunPullRequests {
         ...(c.conclusion === undefined ? {} : { conclusion: c.conclusion }),
         required: c.required,
         ...(c.url === undefined ? {} : { url: c.url }),
+        ...(c.started_at === undefined ? {} : { started_at: c.started_at }),
+        ...(c.completed_at === undefined ? {} : { completed_at: c.completed_at }),
+        ...(c.detail === undefined ? {} : { detail: c.detail }),
       })),
     };
   }
 
-  async ciLogs(input: { check?: string }, ctx: CallContext): Promise<Json> {
+  /**
+   * The check `github.ci`: CI on the run's `HEAD`, which its pull request must point at. While the checks that count
+   * run it answers "too early" (`pending`), so the engine asks again without spending the agent's round, keeps the wait
+   * in the run's journal and goes on from it after a restart. Green counts only when the same checks were there at the
+   * ask before (`ctx.check.previous_facts`): a fast workflow that is done before a slower one shows up does not make the
+   * head green. Errors of GitHub the person must fix are said as errors of the step's environment (`envOf`).
+   */
+  async ciCheck(params: CiParams, ctx: CheckContext): Promise<CheckResult> {
     const p = this.place(ctx);
+    try {
+      return await this.ciVerdict(p, params, ctx);
+    } catch (e) {
+      throw envOf(e, p.repo);
+    }
+  }
+
+  private async ciVerdict(p: RunPlace, params: CiParams, ctx: CheckContext): Promise<CheckResult> {
+    const waited = ctx.check?.waited_s ?? 0;
     const { head } = await this.head(p, ctx);
-    const logs = await this.code.failedLogs(p.repo, head, ctx);
-    const picked = input.check === undefined ? logs : logs.filter((l) => l.name === input.check);
-    if (input.check !== undefined && picked.length === 0) {
-      throw new PluginError(
-        "NO_SUCH_CHECK",
-        `no failed check named ${JSON.stringify(input.check)} on ${head.slice(0, 12)}: ${logs.map((l) => l.name).join(", ") || "none failed"}`,
+    let found = await this.find(p, ctx);
+    if (found === undefined) {
+      return {
+        passed: false,
+        reason: `the branch ${p.branch} has no open pull request: open it with ${ctx.tool("pr_open")}`,
+      };
+    }
+    if (found.head_sha !== head) {
+      return {
+        passed: false,
+        reason: `pull request #${found.number} points at ${shortSha(found.head_sha)}, the run's HEAD is ${shortSha(head)}: push it with ${ctx.tool("pr_push")}`,
+        facts: { pr: prFact(found) },
+      };
+    }
+    // The list of pull requests never says whether one merges: the pull request itself is read (which also has GitHub
+    // work it out), and an answer still unknown is asked again for a minute.
+    found = (await this.code.getPr(p.repo, found.number, ctx)) ?? found;
+    const pr = prFact(found);
+    if (found.mergeable === null && waited < MERGEABLE_WAIT_S) {
+      return {
+        pending: true,
+        retry_after_s: 5,
+        waiting: rich("GitHub works out whether ", link(pr.url, `PR #${pr.number}`), " merges"),
+        facts: { pr },
+      };
+    }
+    // A pull request that does not merge into its base gets no CI on GitHub: its conflict, not missing checks, is
+    // what the agent must fix, and there are no logs to read.
+    if (found.mergeable === false) return this.conflict(pr, ctx);
+    const answer = await this.code.checks(p.repo, head, ctx);
+    const { fact: ci, counted } = ciFact(head, answer, params.require);
+    const facts = { pr, ci };
+    const said = (r: CheckResult): CheckResult => {
+      const status = prStatus(pr, ci);
+      if (status !== undefined) ctx.step.status(status);
+      return r;
+    };
+    if (ci.state === "none") {
+      if (waited < CI_NO_CHECKS_S) {
+        return said({
+          pending: true,
+          retry_after_s: 15,
+          waiting: rich("No check on ", code(shortSha(head)), " yet"),
+          facts,
+        });
+      }
+      // GitHub may have found the conflict only while the check waited for a first check.
+      const again = await this.code.getPr(p.repo, pr.number, ctx).catch(() => undefined);
+      if (again?.mergeable === false) return this.conflict(prFact(again), ctx);
+      return said(
+        params.no_ci === "pass"
+          ? { passed: true, summary: rich("No check ran on ", code(shortSha(head))), facts }
+          : { passed: false, reason: `no check ran on ${shortSha(head)}`, facts },
       );
     }
+    if (ci.state === "pending") {
+      const going = counted.filter((c) => c.status !== "completed").map((c) => c.name);
+      return said({
+        pending: true,
+        retry_after_s: 20,
+        waiting: rich(
+          `${ci.done} of ${ci.total} checks done on `,
+          code(shortSha(head)),
+          `; running: ${going.slice(0, 5).join(", ")}${going.length > 5 ? ", …" : ""}`,
+        ),
+        facts,
+      });
+    }
+    if (ci.state === "failed") {
+      return said({
+        passed: false,
+        reason: `checks failed on ${shortSha(head)}: ${counted
+          .filter((c) => c.status === "completed" && !GREEN.has(c.conclusion ?? ""))
+          .map((c) => `${c.name} (${c.conclusion ?? "?"})`)
+          .join(", ")}`,
+        summary: rich(`Failed: ${ci.failed.slice(0, 5).join(", ")} on `, code(shortSha(head))),
+        facts,
+      });
+    }
+    const before = ctx.check?.previous_facts?.ci as CiFact | undefined;
+    const settled =
+      before !== undefined &&
+      before.head === head &&
+      before.all === ci.all &&
+      JSON.stringify(before.names) === JSON.stringify(ci.names);
+    if (!settled) {
+      return said({
+        pending: true,
+        retry_after_s: 10,
+        waiting: rich(
+          "Checks green on ",
+          code(shortSha(head)),
+          "; making sure no other check starts",
+        ),
+        facts,
+      });
+    }
+    return said({
+      passed: true,
+      summary: rich(count(ci.total, "check", "checks"), " green on ", code(shortSha(head))),
+      facts,
+    });
+  }
+
+  private conflict(pr: PrFact, ctx: CheckContext): CheckResult {
+    const status = prStatus(pr, undefined);
+    if (status !== undefined) ctx.step.status(status);
+    return {
+      passed: false,
+      reason: `pull request #${pr.number} does not merge into ${pr.base}: it conflicts with it, and no CI runs on it until it does`,
+      summary: rich("Conflicts with ", code(pr.base)),
+      facts: { pr },
+    };
+  }
+
+  async ciLogs(
+    input: { check?: string; tail?: number },
+    ctx: CallContext,
+    maxAgeS?: number,
+  ): Promise<Json> {
+    const p = this.where(ctx);
+    const { head } = await this.readHead(p, ctx, maxAgeS);
+    if (maxAgeS === undefined) return this.readLogs(p, head, input, ctx);
+    const key = `log|${repoKey(p.repo)}|${head}|${input.check ?? ""}|${input.tail ?? ""}`;
+    return this.pages.read(key, maxAgeS, async () => {
+      const value = await this.readLogs(p, head, input, ctx);
+      const logs = Array.isArray(value.logs) ? value.logs : [];
+      // The log of a check that ended is whole; one that runs grows.
+      const settled =
+        input.check !== undefined && logs.every((l) => isRecord(l) && l.status === "completed");
+      return { value, settled };
+    });
+  }
+
+  private async readLogs(
+    p: ReadPlace,
+    head: string,
+    input: { check?: string; tail?: number },
+    ctx: CallContext,
+  ): Promise<Json> {
+    const cut = (log: string) => tailOf(log, input.tail);
+    if (input.check !== undefined) {
+      // One check by its name, whatever its state: a page opens a passed or a running one too.
+      const one = await this.code.checkLog(p.repo, head, input.check, ctx);
+      if (one === undefined) {
+        const failed = await this.code.failedLogs(p.repo, head, ctx);
+        throw new PluginError(
+          "NO_SUCH_CHECK",
+          `no check named ${JSON.stringify(input.check)} on ${head.slice(0, 12)}; failed: ${failed.map((l) => l.name).join(", ") || "none"}`,
+        );
+      }
+      return {
+        head,
+        note: CI_TEXT_NOTE,
+        logs: [
+          {
+            name: one.name,
+            ...(one.url === undefined ? {} : { url: one.url }),
+            status: one.status,
+            log: framed(one.name, cut(one.log)),
+          },
+        ],
+      };
+    }
+    const logs = await this.code.failedLogs(p.repo, head, ctx);
     return {
       head,
       note: CI_TEXT_NOTE,
-      logs: picked.map((l) => ({
+      logs: logs.map((l) => ({
         name: l.name,
         ...(l.url === undefined ? {} : { url: l.url }),
-        log: framed(l.name, l.log),
+        log: framed(l.name, cut(l.log)),
       })),
     };
   }
@@ -2151,7 +2916,7 @@ function prChecks(ctx: StepContext<PrSettings>): CheckSpec[] {
   const checks: CheckSpec[] = [{ kind: "pr_current", params: s.base ? { base: s.base } : {} }];
   if (s.wait_ci !== false) {
     checks.push({
-      kind: "ci_green",
+      kind: "github.ci",
       params: { require: s.ci_require ?? "required", no_ci: s.no_ci ?? "fail" },
       max_rounds: s.max_fix_rounds ?? 3,
     });
@@ -2179,7 +2944,16 @@ function prOnFail(ctx: StepFailContext<PrSettings>): string {
     ...ctx.failures.filter((f) => !conflicted(f.facts)),
   ];
   const lines = ordered.map((f) => `- ${f.kind}: ${f.reason}`);
-  const ci = ctx.failures.some((f) => f.kind === "ci_green");
+  // Red checks only: `github.ci` also fails with no pull request, one on another head, or no check at all, and then
+  // there are no logs to read.
+  const ci = ctx.failures.some(
+    (f) =>
+      f.kind === "ci_green" ||
+      (f.kind === "github.ci" &&
+        isRecord(f.facts) &&
+        isRecord(f.facts.ci) &&
+        f.facts.ci.state === "failed"),
+  );
   lines.push(
     conflict
       ? `The pull request conflicts with its base, and no CI runs on it until it merges: there are no CI logs to read. Call ${ctx.tool("pr_sync_base")} (it fetches the base for you), merge the commit it names, resolve the conflicts, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
@@ -2254,14 +3028,40 @@ export default {
         gh.configure((ctx as { options?: unknown } | undefined)?.options),
       ),
     );
-    host.tools.handle("pr_get", (_input, ctx) => prs.get(ctx));
-    host.tools.handle("pr_open", (input, ctx) => prs.open(input as never, ctx));
-    host.tools.handle("pr_update", (input, ctx) => prs.update(input as never, ctx));
-    host.tools.handle("pr_push", (_input, ctx) => prs.pushHead(ctx));
-    host.tools.handle("pr_sync_base", (_input, ctx) => prs.syncBase(ctx));
-    host.tools.handle("ci_status", (_input, ctx) => prs.ciStatus(ctx));
-    host.tools.handle("ci_logs", (input, ctx) => prs.ciLogs(input as never, ctx));
-    host.tools.handle("ci_rerun", (_input, ctx) => prs.ciRerun(ctx));
+    /**
+     * A tool of the run's pull request: its answer as data (what the run's card and a view read), its row in the step's
+     * feed, the step's facts and status, and an error of GitHub the person must fix as one of the step's environment.
+     */
+    const tool = (
+      name: string,
+      fn: (input: Record<string, unknown>, ctx: CallContext) => Promise<Json>,
+    ) =>
+      host.tools.handle(name as never, async (input: unknown, ctx: CallContext) => {
+        let r: Json;
+        try {
+          r = await fn(input as Record<string, unknown>, ctx);
+        } catch (e) {
+          throw envOf(e, ctx.run === undefined ? undefined : prs.repoOf(ctx));
+        }
+        if ("pull_request" in r && !byPage(ctx)) {
+          noteStep(ctx, { pr: r.pull_request === null ? null : prFactOfView(r.pull_request) });
+        }
+        const row = ROWS[name]?.(r, ctx);
+        return host.tools.result({
+          content: [{ type: "text", text: JSON.stringify(r) }],
+          data: r,
+          ...(row === undefined ? {} : row),
+        });
+      });
+    tool("pr_get", (input, ctx) => prs.get(ctx, pageAge(input, ctx)));
+    tool("pr_open", (input, ctx) => prs.open(input as never, ctx));
+    tool("pr_update", (input, ctx) => prs.update(input as never, ctx));
+    tool("pr_push", (_input, ctx) => prs.pushHead(ctx));
+    tool("pr_sync_base", (_input, ctx) => prs.syncBase(ctx));
+    tool("ci_status", (input, ctx) => prs.ciStatus(ctx, pageAge(input, ctx)));
+    tool("ci_logs", (input, ctx) => prs.ciLogs(input as never, ctx, pageAge(input, ctx)));
+    tool("ci_rerun", (_input, ctx) => prs.ciRerun(ctx));
+    host.checks.handle("ci", (params, ctx) => prs.ciCheck(params as CiParams, ctx));
     host.steps.define(
       "pr",
       agentStep({

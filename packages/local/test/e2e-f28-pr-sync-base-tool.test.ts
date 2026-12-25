@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
 import type { CatalogEntry, PipelineSpec, RunStatus } from "@kodel-ai/pipeline-core";
 import { connectToolsPlugin, inspectToolsPlugin, pluginConfigHash } from "../src";
-import { localPluginRuns } from "../src/plugins/run-context";
+import { localPluginRuns, type PluginToolCallRecord } from "../src/plugins/run-context";
 import { commandSandbox } from "../src/sandbox";
 import { describe25, test25 } from "./helpers/node25";
 
@@ -114,6 +114,7 @@ describe25("e2e F28 pr_sync_base called by the agent on the step", () => {
         driverEngine: "claude",
       };
       const env = { ...process.env, KODEL_STATE_DIR: state };
+      const journaled: PluginToolCallRecord[] = [];
       const connection = await connectToolsPlugin({
         id: "github",
         entry,
@@ -135,6 +136,9 @@ describe25("e2e F28 pr_sync_base called by the agent on the step", () => {
           open: async () => [{ slug: "pr", attempt: 1 }],
           base: state,
           env,
+          onToolCall: async (_ref, call) => {
+            journaled.push(call);
+          },
         }),
       });
       try {
@@ -161,6 +165,11 @@ describe25("e2e F28 pr_sync_base called by the agent on the step", () => {
         expect(String(got.next)).toContain("mcp__kodel__github__pr_push");
         expect(text).not.toContain("is not a tool of this plugin");
         expect(git(dir, "cat-file", "-t", tip)).toBe("commit");
+        // TASK-RDET: the tool's row in the step's feed comes from the plugin's own process, checked by the node.
+        expect(journaled.map((c) => c.display?.icon)).toEqual(["git-merge"]);
+        expect(journaled[0]?.display?.text).toBe(
+          `Fetched main at ${tip.slice(0, 7)}: 1 behind, 1 file conflicts`,
+        );
       } finally {
         await connection.close();
       }
