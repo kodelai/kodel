@@ -16,7 +16,15 @@
 // It runs commands that are a person's (`project add`, `project pause`, `daemon run`) at this terminal, as try-node
 // does; an agent does not run this script (AGENTS.md).
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { openTaskService } from "../packages/local/src";
 import { writeFakeClaudeStream } from "../packages/testkit/src/fake-claude-stream";
@@ -111,6 +119,20 @@ function writeDispatcher(): void {
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
+/**
+ * The scenarios' folder is ours alone: its `bin` goes first on PATH with no sandbox, so a folder another user made
+ * (or one others may write into) would run their program as us. Made 0700; refused when it is not ours.
+ */
+function ownHome(): string | undefined {
+  mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  const st = statSync(HOME);
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) return `${HOME} belongs to another user`;
+  if ((st.mode & 0o022) !== 0)
+    return `${HOME} may be written by others (mode ${(st.mode & 0o777).toString(8)})`;
+  return undefined;
+}
+
 async function main(): Promise<number> {
   const options = parse(process.argv.slice(2));
   const { scenario } = options;
@@ -119,6 +141,12 @@ async function main(): Promise<number> {
   if (options.fresh) {
     rmSync(HOME, { recursive: true, force: true });
     rmSync(STATE, { recursive: true, force: true });
+  }
+
+  const unsafe = ownHome();
+  if (unsafe !== undefined) {
+    process.stderr.write(`try-scenario: ${unsafe}; remove it or make it yours (mode 700)\n`);
+    return 1;
   }
 
   const made = !existsSync(join(project, ".git"));
@@ -215,7 +243,12 @@ async function main(): Promise<number> {
   } else if (node.exitCode === null) {
     process.stderr.write("try-scenario: the node did not register the project within a minute\n");
   }
-  return await exited;
+  const code = await exited;
+  // The node's background agents run in processes of their own and may outlive it.
+  process.stdout.write(
+    `\nThe stand stopped. Agents it started may still run: ${join(STATE, "kodel")} agent ls\n`,
+  );
+  return code;
 }
 
 if (import.meta.main) process.exit(await main());

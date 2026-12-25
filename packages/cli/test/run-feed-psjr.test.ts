@@ -358,11 +358,13 @@ describe("psjr: a fork, its steps and its workers", () => {
       ],
       [3_000, { type: "turn.completed", turn: 1, status: "ok" }],
     ]);
-    const card = view.stepLogs[`${RUN}:review-code`]?.[0];
-    const sub = card?.find((e) => e.kind === "subagent");
+    // Its start is stamped where it was started (the fork, no step yet): which step it took is read from its own
+    // events as they come, so a live stream and a later read agree; the window puts it in that step's card.
+    const sub = view.entries.find((e) => e.kind === "subagent");
     expect(sub).toBeDefined();
     const own = sub ? view.subagents[sub.id] : undefined;
     expect(own?.worker).toBe(true);
+    expect(own?.node).toBe("review-code");
     expect(own?.prompt).toBe("Take it.");
     expect(own?.summary).toBe("LGTM");
     expect(said(own?.log)).toEqual([
@@ -372,6 +374,45 @@ describe("psjr: a fork, its steps and its workers", () => {
     ]);
     // The coordinator's own words stay in the fork, not in a branch's card.
     expect(view.entries.map((e) => e.text)).toContain("Starting two workers.");
+  });
+
+  test("psjr_in_a_fork_the_step_is_read_from_codex_and_opencode_names_of_kodel_tools_too", () => {
+    for (const name of ["kodel.pipeline_next_step", "kodel_pipeline_next_step"]) {
+      const view = viewOf(FORK, [
+        [2_200, { type: "turn.started", turn: 1, origin: "wake" }],
+        [2_300, { type: "tool.started", turn: 1, tool: "k1", name, input: `{"run_id":"${RUN}"}` }],
+        [
+          2_400,
+          {
+            type: "tool.completed",
+            turn: 1,
+            tool: "k1",
+            ok: true,
+            output: `{"node":{"slug":"review-security","attempt":1}}`,
+          },
+        ],
+        [3_000, { type: "message.completed", turn: 1, text: "Looking for secrets." }],
+        [4_000, { type: "turn.completed", turn: 1, status: "ok" }],
+      ]);
+      expect(said(view.stepLogs[`${RUN}:review-security`]?.[0])).toContain(
+        "response:Looking for secrets.",
+      );
+    }
+  });
+
+  test("psjr_a_steer_after_a_wake_turn_is_a_line_and_never_the_steps_instruction", () => {
+    const view = viewOf(IMPL_OPEN, [
+      // a wake turn writes no message of a person at its start
+      [1_500, { type: "turn.started", turn: 1, origin: "wake" }],
+      [2_000, { type: "message.completed", turn: 1, text: "Going on." }],
+      [3_000, { type: "message.person", turn: 1, text: "Also update the docs." }],
+      [4_000, { type: "turn.completed", turn: 1, status: "ok" }],
+    ]);
+    expect(said(view.stepLogs[`${RUN}:impl`]?.[0])).toEqual([
+      "response:Going on.",
+      "prompt:Also update the docs.",
+    ]);
+    expect(view.stepPrompts[`${RUN}:impl`] ?? []).not.toContain("Also update the docs.");
   });
 
   test("psjr_named_step_reads_a_node_slug_or_the_node_an_answer_handed_out", () => {

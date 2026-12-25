@@ -317,17 +317,20 @@ export interface RunFeedSnapshot {
 
 /** The time a `seq` counts from (2026-01-01 UTC): an earlier event is put at it. */
 const SEQ_EPOCH = Date.UTC(2026, 0, 1);
-/** Slots of one millisecond: 16 sources of 64 places each. */
-const SEQ_SLOTS = 1024;
+/**
+ * Slots of one millisecond: 16 sources of 1024 places each (a source's seq times 4 parts: 256 events of one session in
+ * one millisecond, which a burst of subagents can reach). The largest seq stays a safe integer past 2040.
+ */
+const SEQ_SLOTS = 16 * 1024;
 
 /**
  * The node's `seq` of an event: its time, then its source (`index` 0 is the journal), then its place there
- * (`local`: the source's own seq and the part of it). Two events share it only if one source wrote events 16
+ * (`local`: the source's own seq and the part of it). Two events share it only if one source wrote events 256
  * apart of its own seq within one millisecond.
  */
 export function feedSeq(ts: number, index: number, local: number): number {
   const ms = Math.max(0, Math.floor(ts) - SEQ_EPOCH);
-  return ms * SEQ_SLOTS + (index % 16) * 64 + (local % 64);
+  return ms * SEQ_SLOTS + (index % 16) * 1024 + (local % 1024);
 }
 
 const SOURCE_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -528,8 +531,11 @@ const fieldText = (e: SessionEvent, key: string): string | undefined => {
   return typeof v === "string" && v !== "" ? v : undefined;
 };
 
-/** A call of one of kodel's pipeline tools, under whatever name the agent's MCP config gave kodel's server. */
-const KODEL_TOOL = /^mcp__kodel[a-z0-9-]*__pipeline_[a-z_]+$/;
+/**
+ * A call of one of kodel's pipeline tools, as each engine names it: claude `mcp__kodel__pipeline_*` (or under the name
+ * the agent's MCP config gave kodel's server), codex `kodel.pipeline_*`, opencode `kodel_pipeline_*`.
+ */
+const KODEL_TOOL = /^(?:mcp__kodel[a-z0-9-]*__|kodel[._])pipeline_[a-z_]+$/;
 
 /** A subagent's report as a person reads it: without the engine's own tags around it (claude's tool list). */
 function cleanResult(text: string | undefined): string | undefined {
@@ -546,28 +552,6 @@ export function namedStep(text: string | undefined): string | undefined {
   const slug = /"node_slug"\s*:\s*"([a-z0-9-]+)"/.exec(text)?.[1];
   if (slug) return slug;
   return /"node"\s*:\s*\{[^{}]*?"slug"\s*:\s*"([a-z0-9-]+)"/.exec(text)?.[1];
-}
-
-/**
- * The step each subagent of a session worked (a worker of a fork): the first step its own calls of kodel named
- * (`pipeline_take_step`, `pipeline_complete_step`). A subagent that named none is no step's.
- */
-function subagentSteps(events: readonly SessionEvent[]): Map<string, string> {
-  const out = new Map<string, string>();
-  const calls = new Map<string, string>();
-  for (const e of events) {
-    const parent = fieldText(e, "parent");
-    if (parent === undefined || out.has(parent)) continue;
-    if (e.type === "tool.started" && KODEL_TOOL.test(e.name)) {
-      calls.set(e.tool, parent);
-      const slug = namedStep(fieldText(e, "input")) ?? namedStep(e.summary);
-      if (slug) out.set(parent, slug);
-    } else if (e.type === "tool.completed" && calls.has(e.tool)) {
-      const slug = namedStep(fieldText(e, "output")) ?? namedStep(e.summary);
-      if (slug) out.set(parent, slug);
-    }
-  }
-  return out;
 }
 
 /**
@@ -597,21 +581,26 @@ function translateSession(
   const worked = new Set<string>();
   let truncated = false;
   let open:
-    | { turn: number; base: string; msg: string; step?: Window; person: boolean; error?: string }
+    | {
+        turn: number;
+        base: string;
+        msg: string;
+        step?: Window;
+        person: boolean;
+        error?: string;
+        /** Nothing of the turn came yet but its start: a person's message now is the turn's prompt. */
+        fresh: boolean;
+      }
     | undefined;
   // The step the session named last in a call of kodel: what it works when several steps are open.
   let named: string | undefined;
-  const subagentStep = subagentSteps(events);
+  // The step each subagent named in its own calls of kodel (a worker of a fork), learnt as its events come: what a
+  // stream sent earlier is never stamped otherwise than a later read of the same events.
+  const subagentStep = new Map<string, string>();
   // The step each subagent started in, by its id: where its events go when it named no step of its own.
   const subagentAt = new Map<string, Window | undefined>();
   const kodelCalls = new Set<string>();
   const toolNames = new Map<string, string>();
-  // The calls that started a subagent (its id is the call's): the subagent's card stands for them.
-  const subagentIds = new Set<string>();
-  for (const e of events) {
-    const id = (e.type as string) === "subagent.started" ? fieldText(e, "subagent") : undefined;
-    if (id !== undefined) subagentIds.add(id);
-  }
   const quietTasks = new Set<string>();
   // What each background task was, for the line that says it ended.
   const taskWords = new Map<string, string>();
@@ -627,6 +616,7 @@ function translateSession(
     step: Window | undefined,
   ) => {
     if (step) worked.add(`${step.node}:${step.attempt}`);
+    if (open) open.fresh = false;
     out.push({
       source: record.id,
       pos: e.seq,
@@ -701,8 +691,6 @@ function translateSession(
             subagent_id: `${record.id}:${id}`,
             description: fieldText(e, "title") ?? "Subagent",
             ...(prompt ? { prompt } : {}),
-            // A worker of a fork: it took a step of its own, and its card is that step's.
-            ...(subagentStep.has(id) ? { worker: true } : {}),
             ...parentOf(e),
           },
           subagentWindow(id, e.ts) ?? at,
@@ -730,7 +718,7 @@ function translateSession(
         const base = `${record.id}:${e.turn}`;
         const person = e.origin === "person";
         const step = workedAt(e.ts);
-        open = { turn: e.turn, base, msg: base, person, ...(step ? { step } : {}) };
+        open = { turn: e.turn, base, msg: base, person, fresh: false, ...(step ? { step } : {}) };
         failedCalls = new Map();
         if (
           step &&
@@ -760,16 +748,20 @@ function translateSession(
           },
           step,
         );
+        if (open) open.fresh = true;
         break;
       }
       case "message.person": {
         const row = turns.get(e.turn);
-        // The first message of a turn is its prompt (a person's words, a step's instruction, a wake). A message
-        // taken into a turn that runs (`steer`) is a line of its own where it was said, and must not replace it.
-        if (row && row.prompt === null) {
+        // A message right at the start of its turn is the turn's prompt (a person's words, a step's instruction, a
+        // wake). A message taken into a turn that already runs (`steer`) is a line of its own where it was said, in
+        // the step the session works then, and never the turn's prompt.
+        if (row && row.prompt === null && open?.turn === e.turn && open.fresh) {
           row.prompt = e.text;
+          open.fresh = false;
           break;
         }
+        const at = stepFor(e);
         emit(
           e,
           1,
@@ -779,7 +771,7 @@ function translateSession(
             ...(e.files ? { files: e.files.map((f) => ({ ...f })) } : {}),
             turn_id: open?.msg ?? "",
           },
-          open?.step ?? workedAt(e.ts),
+          at,
         );
         break;
       }
@@ -789,12 +781,13 @@ function translateSession(
         break;
       }
       case "tool.started": {
-        if (subagentIds.has(e.tool)) break;
         if (KODEL_TOOL.test(e.name)) {
           kodelCalls.add(e.tool);
-          if (fieldText(e, "parent") === undefined) {
-            const slug = namedStep(fieldText(e, "input")) ?? namedStep(e.summary);
-            if (slug) named = slug;
+          const slug = namedStep(fieldText(e, "input")) ?? namedStep(e.summary);
+          const parent = fieldText(e, "parent");
+          if (slug && parent === undefined) named = slug;
+          else if (slug && parent !== undefined && !subagentStep.has(parent)) {
+            subagentStep.set(parent, slug);
           }
         }
         const step = stepFor(e);
@@ -817,11 +810,14 @@ function translateSession(
         break;
       }
       case "tool.completed": {
-        if (subagentIds.has(e.tool)) break;
         const output = fieldText(e, "output") ?? e.summary ?? "";
-        if (kodelCalls.has(e.tool) && fieldText(e, "parent") === undefined) {
+        if (kodelCalls.has(e.tool)) {
           const slug = namedStep(output);
-          if (slug) named = slug;
+          const parent = fieldText(e, "parent");
+          if (slug && parent === undefined) named = slug;
+          else if (slug && parent !== undefined && !subagentStep.has(parent)) {
+            subagentStep.set(parent, slug);
+          }
         }
         const step = stepFor(e);
         const body = fieldText(e, "body");
@@ -886,7 +882,7 @@ function translateSession(
       }
       case "task.started":
         // A subagent left at work in the background has its card; a note is for other work (a command).
-        if (subagentIds.has(e.task) || /agent/i.test(e.kind)) {
+        if (/agent/i.test(e.kind)) {
           quietTasks.add(e.task);
           break;
         }

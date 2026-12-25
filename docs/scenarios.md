@@ -24,6 +24,8 @@ press Start. Ctrl+C stops the node.
 - `--fresh` removes every scenario project and starts the node's state over (pair again).
 - Several scenarios can be started one after the other on the same node; each project keeps its own fake. A project
   already there is kept; each start adds a new task to it.
+- `/tmp/kodel-scenarios` must be yours and not writable by others (its `bin` goes first on `PATH` with no sandbox): the
+  script refuses it otherwise. When the stand stops, the agents it started may still run; it prints how to list them.
 - Nothing outside `/tmp/kodel-scenarios` and try-node's `/tmp/kodel-try/<worktree>` is written; `~/.kodel` is not
   touched. The script runs a person's commands (`project add`, `project pause`, `daemon run`) at its terminal.
 - The fake's log is `/tmp/kodel-scenarios/.fakes/<scenario>/fake-claude-stream.log`: every message, kodel call and

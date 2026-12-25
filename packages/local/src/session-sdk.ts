@@ -61,6 +61,7 @@ import {
   type Frame,
   isFeedEvent,
   type ModelChoice,
+  maskSecretText,
   type NativeLaunch,
   type ProcessSandbox,
   parseCardNote,
@@ -1236,7 +1237,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       case "tool.completed": {
         const tool = label(event.tool);
         closeStream(`t:${tool}`);
-        const whole = event.output === undefined ? undefined : redactText(event.output, rules);
+        // Masked by name first (kodel's answers carry the token of a claim), then redacted.
+        const whole =
+          event.output === undefined ? undefined : redactText(maskSecretText(event.output), rules);
         const shown =
           whole === undefined || whole === ""
             ? undefined

@@ -2743,8 +2743,8 @@ interface WaitPin {
 }
 
 /**
- * A wait above the composer: it folds to one line (what waits, and a way to its place in the feed). Folded, the card
- * stays mounted, so a confirmation the person began is not lost.
+ * A wait above the composer: it folds to one line (what waits, and a way to its place in the feed). Folded, its card
+ * is taken down: the same card stands in the feed, and two live copies would keep two states of one decision.
  */
 function DockCard(props: {
   pin: WaitPin;
@@ -2770,9 +2770,7 @@ function DockCard(props: {
           ↑ In the feed
         </button>
       </div>
-      <div class="tf-dkb" hidden={!props.open}>
-        {pin.make()}
-      </div>
+      {props.open ? <div class="tf-dkb">{pin.make()}</div> : null}
     </div>
   );
 }
@@ -3166,7 +3164,15 @@ export function TaskFeedScreen(props: {
     );
     for (const el of box.querySelectorAll<HTMLElement>("[data-wait-in]")) watch.observe(el);
     return () => watch.disconnect();
-  });
+    // What waits changes with these; a new event of the feed alone does not move a wait's card.
+  }, [
+    blocks.length,
+    session?.decisions?.length,
+    question?.id,
+    gate?.slug,
+    stopped?.slug,
+    pause?.node,
+  ]);
   const hues = useMemo(() => stepHues(run?.steps.map((s) => s.slug) ?? []), [run]);
   const loadBody = useMemo<LoadBody | undefined>(
     () => callBodyLoader(api, runId, project),

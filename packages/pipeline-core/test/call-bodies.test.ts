@@ -20,6 +20,7 @@ import {
   eventText,
   isCallBodyId,
   maskCallInput,
+  maskSecretText,
   SESSION_EVENT_VERSION,
   type SessionEvent,
 } from "../src";
@@ -145,5 +146,27 @@ describe("the calls of an sdk session (TASK-PSJR)", () => {
     expect(lines).toContain("[subagent] List directory entries started");
     expect(lines).toContain("[subagent] 1 entry.");
     expect(lines).toContain("[subagent] completed: 1 entry.");
+  });
+
+  test("psjr_a_secret_named_inside_a_string_of_the_input_is_redacted", () => {
+    const command = callInputText({ command: `curl -d '{"api_key":"abcd1234xyzq"}' https://x` });
+    expect(command).not.toContain("abcd1234xyzq");
+    const content = callInputText({ file_path: "a.json", content: '{"password": "hunter2222"}' });
+    expect(content).not.toContain("hunter2222");
+  });
+
+  test("psjr_a_value_named_by_a_secret_name_is_masked", () => {
+    const env = callInputText({ env: [{ name: "DB_PASSWORD", value: "hunter2222" }] });
+    expect(env).not.toContain("hunter2222");
+    expect(callInputText({ env: [{ name: "PATH", value: "/usr/bin" }] })).toContain("/usr/bin");
+  });
+
+  test("psjr_a_token_in_a_calls_answer_is_masked_plain_or_escaped", () => {
+    const plain = maskSecretText('{"ok":true,"claim_token":"c_abcdef","attempt":1}');
+    expect(plain).not.toContain("c_abcdef");
+    expect(plain).toContain('"attempt":1');
+    const escaped = maskSecretText('{"text":"{\\"claim_token\\":\\"c_abcdef\\"}"}');
+    expect(escaped).not.toContain("c_abcdef");
+    expect(maskSecretText('{"node":{"slug":"impl"}}')).toBe('{"node":{"slug":"impl"}}');
   });
 });

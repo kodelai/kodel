@@ -42,7 +42,7 @@ import {
   spawnEngine,
   WORKER_ENGINES,
 } from "@kodel-ai/local";
-import { type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import { maskCallInput, type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
 import type { AgentProfile, ProfileWorkerArgv } from "./agent-profiles";
 import { RECORDED_SENT_KEY, type StreamReplay } from "./claude-sdk";
 import { digest } from "./claude-stream";
@@ -403,7 +403,8 @@ const jsonSummary = (value: unknown): string | undefined => {
   if (value === undefined || value === null) return undefined;
   let said: string;
   try {
-    said = JSON.stringify(value) ?? "";
+    // A credential named in the arguments (`claim_token`) never reaches the summary, whatever redaction finds later.
+    said = JSON.stringify(maskCallInput(value)) ?? "";
   } catch {
     return undefined;
   }

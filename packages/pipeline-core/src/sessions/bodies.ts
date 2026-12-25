@@ -8,7 +8,7 @@
  */
 import { z } from "zod/v3";
 import { UUID_PATTERN } from "../project";
-import { type RedactRule, redactText } from "../redact";
+import { type RedactRule, redactDeep, redactText } from "../redact";
 import { assertNoSecrets, isSecretFieldName } from "../secret-fields";
 
 export const CALL_BODY_VERSION = 1;
@@ -110,15 +110,39 @@ export function maskCallInput(input: unknown, depth = 0): unknown {
   if (Array.isArray(input)) return input.map((item) => maskCallInput(item, depth + 1));
   if (typeof input === "object" && input !== null) {
     const out: Record<string, unknown> = {};
+    // A pair named by a field of its own (`{"name": "DB_PASSWORD", "value": "…"}`, an env or a config entry).
+    const named = (input as Record<string, unknown>).name ?? (input as Record<string, unknown>).key;
+    const secretPair = typeof named === "string" && isSecretFieldName(named);
     for (const [key, value] of Object.entries(input)) {
       out[key] =
-        isSecretFieldName(key) && value !== undefined && value !== null
+        (isSecretFieldName(key) || (secretPair && key === "value")) &&
+        value !== undefined &&
+        value !== null
           ? MASKED_VALUE
           : maskCallInput(value, depth + 1);
     }
     return out;
   }
   return input;
+}
+
+/** A JSON pair in a text: its name and its string value. */
+const JSON_PAIR = /"([A-Za-z0-9_.-]{1,64})"(\s*:\s*)"((?:[^"\\]|\\.)*)"/g;
+/** The same pair inside a JSON string (its quotes escaped): `\"key\":\"value\"`. */
+const ESCAPED_PAIR = /\\"([A-Za-z0-9_.-]{1,64})\\"(\s*:\s*)\\"(.*?)\\"/g;
+
+/**
+ * A text with the value of every JSON pair named for a credential masked (`"claim_token": "•••"`): a call's answer
+ * or a text input that holds JSON (kodel's own answers carry the token of a claim).
+ */
+export function maskSecretText(text: string): string {
+  return text
+    .replace(JSON_PAIR, (whole, key: string, colon: string) =>
+      isSecretFieldName(key) ? `"${key}"${colon}"${MASKED_VALUE}"` : whole,
+    )
+    .replace(ESCAPED_PAIR, (whole, key: string, colon: string) =>
+      isSecretFieldName(key) ? `\\"${key}\\"${colon}\\"${MASKED_VALUE}\\"` : whole,
+    );
 }
 
 /**
@@ -128,10 +152,12 @@ export function maskCallInput(input: unknown, depth = 0): unknown {
 export function callInputText(input: unknown, rules: RedactRule[] = []): string | undefined {
   if (input === undefined || input === null) return undefined;
   let text: string;
-  if (typeof input === "string") text = input;
+  if (typeof input === "string") text = maskSecretText(input);
   else {
     try {
-      text = JSON.stringify(maskCallInput(input)) ?? "";
+      // Redacted as values first: inside JSON text a quote in a string is escaped (`\"`), and a secret named in it
+      // (`"password": "…"` in a command or a file's content) would no longer be found by its name.
+      text = JSON.stringify(redactDeep(maskCallInput(input), rules)) ?? "";
     } catch {
       return undefined;
     }
@@ -147,8 +173,9 @@ export function cutCallText(
   keep: "head" | "tail",
 ): { text: string; truncated?: true } {
   if (byteLength(text) <= limit) return { text };
+  // A cut can make a redacted text look like a credential again (a word cut at its start): redacted once more.
   return {
-    text: keep === "head" ? headBytes(text, limit) : tailBytes(text, limit),
+    text: redactText(keep === "head" ? headBytes(text, limit) : tailBytes(text, limit)),
     truncated: true,
   };
 }
@@ -167,13 +194,14 @@ export function callBody(fields: {
   let truncated = false;
   let input = fields.input;
   if (input !== undefined && byteLength(input) > CALL_BODY_LIMIT / 2) {
-    input = headBytes(input, CALL_BODY_LIMIT / 2);
+    // A cut can make a redacted text look like a credential again (a word cut at its start): redacted once more.
+    input = redactText(headBytes(input, CALL_BODY_LIMIT / 2));
     truncated = true;
   }
   let output = fields.output;
   const room = CALL_BODY_LIMIT - (input === undefined ? 0 : byteLength(input));
   if (output !== undefined && byteLength(output) > room) {
-    output = headBytes(output, room);
+    output = redactText(headBytes(output, room));
     truncated = true;
   }
   return {

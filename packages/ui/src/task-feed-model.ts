@@ -170,14 +170,61 @@ export function cardLog(run: RunView, view: FeedView, step: RunStep): FeedEntry[
   // A gate's log is the conversation at it: the person's questions and the agent's answers while it waits.
   const talks = (s: RunStep) => isAgentStep(s) || s.holder?.kind === "human";
   if (!talks(step)) return [];
-  const chunks = view.stepLogs[`${run.runId}:${step.slug}`] ?? [];
-  const attempts = run.steps
-    .filter((s) => s.slug === step.slug && talks(s))
-    .sort((a, b) => a.attempt - b.attempt);
-  const at = attempts.findIndex((s) => s.attempt === step.attempt);
-  const idx = chunks.length - attempts.length + at;
-  return idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
+  const key = `${run.runId}:${step.slug}`;
+  const chunks = view.stepLogs[key] ?? [];
+  // Where the source said each list's attempt, the list is the attempt's; else they are matched from the end (an
+  // early attempt may have left no lines).
+  const said = view.stepAttempts?.[key];
+  let own: FeedEntry[] = [];
+  if (said?.some((a) => a !== undefined)) {
+    own = chunks.filter((_, i) => said[i] === step.attempt).flat();
+  } else {
+    const attempts = run.steps
+      .filter((s) => s.slug === step.slug && talks(s))
+      .sort((a, b) => a.attempt - b.attempt);
+    const at = attempts.findIndex((s) => s.attempt === step.attempt);
+    const idx = chunks.length - attempts.length + at;
+    own = idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
+  }
+  // A worker of a fork that took this step is this step's, wherever its start was stamped.
+  const workers = workerEntries(view, step, own);
+  return workers.length === 0 ? own : [...own, ...workers];
 }
+
+/** The subagents that took a step (workers of a fork), as lines of the attempt they began in. */
+function workerEntries(view: FeedView, step: RunStep, own: readonly FeedEntry[]): FeedEntry[] {
+  const out: FeedEntry[] = [];
+  const from = parseTs(step.startedAt);
+  const to = step.endedAt === undefined ? Number.POSITIVE_INFINITY : parseTs(step.endedAt);
+  for (const [id, sub] of Object.entries(view.subagents)) {
+    if (!sub.worker || sub.node !== step.slug || own.some((e) => e.id === id)) continue;
+    const entry = workerEntry(view, id);
+    if (!entry) continue;
+    const at = parseTs(entry.at);
+    if (!(at >= from - 1000 && at <= to)) continue;
+    out.push(entry);
+  }
+  return out;
+}
+
+/** The line of a subagent, wherever the feed keeps it. */
+function workerEntry(view: FeedView, id: string): FeedEntry | undefined {
+  const main = view.entries.find((e) => e.id === id);
+  if (main) return main;
+  for (const chunks of Object.values(view.stepLogs)) {
+    for (const c of chunks) {
+      const found = c.find((e) => e.id === id);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/** A worker of a fork: its line stands in the card of the step it took, not where it was started. */
+export const isWorkerLine = (view: FeedView, e: FeedEntry): boolean =>
+  e.kind === "subagent" &&
+  view.subagents[e.id]?.worker === true &&
+  view.subagents[e.id]?.node != null;
 
 /**
  * What the person asked, from the run's task text (a task's title, a blank line, its body): the first line is the
@@ -245,6 +292,25 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     }
     return { kind: "entry", entry };
   });
+  // A worker's line stands in its step's card; and in another step's card (where its start was stamped) only once.
+  for (const it of rest) {
+    if (it.kind === "card") {
+      it.log = it.log.filter(
+        (e) => !isWorkerLine(view, e) || view.subagents[e.id]?.node === it.card.step.slug,
+      );
+    }
+  }
+  const carded = new Set(cards.map((c) => c.step.slug));
+  const shown = rest.filter(
+    (it) =>
+      !(
+        it.kind === "entry" &&
+        isWorkerLine(view, it.entry) &&
+        carded.has(view.subagents[it.entry.id]?.node ?? "")
+      ),
+  );
+  rest.length = 0;
+  rest.push(...shown);
   // "approved, on to X" stands right under the gate it follows, never between the attempts that came after it (they
   // may begin in the very moment of the decision).
   for (const line of lines) {
