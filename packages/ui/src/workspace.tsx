@@ -14,6 +14,7 @@ import { CATALOG_WINDOW_EVENT, CatalogPluginPanel, type CatalogWindowDetail } fr
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
 import { askCompose, useTasks } from "./home";
+import { Icon, type IconName } from "./icons";
 import {
   INSTALLED_WINDOW_EVENT,
   InstalledPluginPanel,
@@ -267,7 +268,9 @@ function GroupHead(props: {
       aria-expanded={!props.folded}
       onClick={props.onToggle}
     >
-      <span class="ws-fold">{props.folded ? "▸" : "▾"}</span>
+      <span class={`ws-fold${props.folded ? " folded" : ""}`}>
+        <Icon name="chevron" size={12} />
+      </span>
       <span class="ws-lbl">{props.label}</span>
       {props.folded && props.count > 0 ? <span class="ws-gcount">{props.count}</span> : null}
     </button>
@@ -284,7 +287,7 @@ function GroupHead(props: {
         aria-label={props.add.title}
         onClick={props.add.onAdd}
       >
-        +
+        <Icon name="plus" size={14} />
       </button>
     </div>
   );
@@ -368,7 +371,9 @@ function ProjectSwitch(props: {
             <span class="ws-ps">{projectStateText(data, project)}</span>
           )}
         </span>
-        <span class="ws-chev">▾</span>
+        <span class="ws-chev">
+          <Icon name="updown" size={14} />
+        </span>
       </button>
       {open ? (
         <div class="ws-projmenu" id="ws-project-menu">
@@ -402,11 +407,17 @@ function NavLink(props: {
   href: string;
   on: boolean;
   id: string;
+  icon?: IconName;
   count?: number;
   children: ComponentChildren;
 }) {
   return (
     <a class="ws-navlink" id={props.id} href={props.href} aria-current={props.on}>
+      {props.icon === undefined ? null : (
+        <span class="ws-navicon">
+          <Icon name={props.icon} size={16} />
+        </span>
+      )}
       <span class="ws-lbl">{props.children}</span>
       {props.count ? <span class="ws-count">{props.count}</span> : null}
     </a>
@@ -497,23 +508,29 @@ function Left(props: {
       ) : null}
       <NodeSwitchTop menu={platform.nodes?.() ?? pageNode(data)} />
       <nav class="ws-nav" id="ws-nav-node" aria-label="The node">
-        <NavLink id="ws-inbox" href="#/" on={route.kind === "home"} count={waiting}>
+        <NavLink id="ws-inbox" href="#/" icon="inbox" on={route.kind === "home"} count={waiting}>
           Inbox
         </NavLink>
         <NavLink
           id="ws-plugins"
           href="#/plugins"
+          icon="plug"
           on={route.kind === "plugins" || route.kind === "plugin"}
           count={proposals}
         >
           Plugins
         </NavLink>
-        <NavLink id="ws-nav-node-settings" href="#/node" on={route.kind === "readiness"}>
+        <NavLink
+          id="ws-nav-node-settings"
+          href="#/node"
+          icon="gear"
+          on={route.kind === "readiness"}
+        >
           Settings
         </NavLink>
       </nav>
       <div class="ws-projblock" id="ws-project-block">
-        <span class="ws-cap">Project</span>
+        <span class="ws-cap ws-seccap">Project</span>
         <div class="ws-projcard">
           {data ? (
             data.projects.length > 0 ? (
@@ -533,15 +550,16 @@ function Left(props: {
           )}
           {project === undefined ? null : (
             <nav class="ws-nav" id="ws-nav-project" aria-label={`The project ${project}`}>
-              <NavLink id="ws-nav-board" href="#/board" on={route.kind === "board"}>
+              <NavLink id="ws-nav-board" href="#/board" icon="board" on={route.kind === "board"}>
                 Board
               </NavLink>
-              <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
+              <NavLink id="ws-tasks" href="#/tasks" icon="tasks" on={route.kind === "tasks"}>
                 Tasks
               </NavLink>
               <NavLink
                 id="ws-pipelines"
                 href="#/pipelines"
+                icon="route"
                 on={
                   route.kind === "pipelines" ||
                   route.kind === "pipeline" ||
@@ -555,6 +573,7 @@ function Left(props: {
               <NavLink
                 id="ws-project-settings"
                 href={settingsHash(project)}
+                icon="gear"
                 on={route.kind === "settings" && route.project === project}
               >
                 Settings
@@ -744,6 +763,9 @@ function Sessions(props: {
           )}
         </a>
       ))}
+      {!isFolded("managers") && column.managers.length === 0 ? (
+        <p class="ws-secempty">No conversations yet</p>
+      ) : null}
       {!isFolded("managers") && column.managers.length > MANAGERS_SHOWN ? (
         <button
           type="button"
@@ -797,6 +819,9 @@ function Sessions(props: {
                   />
                 ) : (
                   <span class="ws-sproj" id={`ws-group-work-${group}`}>
+                    <span
+                      class={`ws-dot d-${group === "waiting" ? "wait" : group === "failed" ? "fail" : "run"}`}
+                    />
                     {words}
                     <span class="ws-gcount">{items.length}</span>
                   </span>
@@ -842,7 +867,7 @@ function Sessions(props: {
             );
           })}
       {!isFolded("work") && workCount === 0 && column.work.done.length === 0 ? (
-        <p class="ws-faint ws-pad">Nothing works or waits.</p>
+        <p class="ws-secempty">Nothing works or waits</p>
       ) : null}
     </>
   );

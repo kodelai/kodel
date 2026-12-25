@@ -2061,14 +2061,103 @@ button.ws-nswbtn:hover {
 .ws-hist > .ws-cap:first-child {
   padding-top: 10px;
 }
-/* The places of the project picked (TASK-36SQ): its switch and its places on one card, apart from the node's own. */
+/*
+ * The left column (TASK-36SQ, docs/ui.md "The left column"): the node's places, then three sections (Project,
+ * Managers, Work), each under a line, with one caption, one row height and one icon size.
+ */
+.ws-left .ws-navlink {
+  gap: 9px;
+  height: 30px;
+  color: var(--ws-ink);
+}
+.ws-navicon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  flex: none;
+  color: var(--ws-muted);
+}
+.ws-navlink[aria-current="true"] .ws-navicon {
+  color: var(--ws-ink);
+}
+.ws-left .ws-count {
+  font-size: 11.5px;
+  min-width: 18px;
+  text-align: right;
+}
+/* A section: a line above it, its caption, and (Managers, Work) a + that starts one. */
+.ws-projblock,
+.ws-sechead {
+  border-top: 1px solid var(--ws-line);
+  margin-top: 10px;
+}
 .ws-projblock {
   display: grid;
-  gap: 4px;
+  gap: 6px;
+  padding-top: 2px;
 }
-.ws-projblock > .ws-cap {
-  padding-top: 14px;
+.ws-sechead {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-top: 2px;
 }
+.ws-left .ws-seccap,
+.ws-sechead > .ws-cap {
+  flex: 1;
+  padding: 10px 8px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ws-muted);
+}
+/* Project has no fold: its words start where the folded sections' words do, after the chevron. */
+.ws-left .ws-seccap {
+  padding-left: 24px;
+}
+.ws-sechead > .ws-cap:hover {
+  color: var(--ws-ink);
+}
+.ws-left .ws-fold {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  opacity: 1;
+  color: var(--ws-faint);
+  transition: transform 0.15s ease-out;
+}
+.ws-left .ws-fold.folded {
+  transform: rotate(-90deg);
+}
+.ws-secadd {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: 8px 4px 0 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-secadd:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.ws-secadd:focus-visible,
+.ws-left .ws-navlink:focus-visible,
+.ws-projbtn:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: -2px;
+}
+.ws-secempty {
+  margin: 2px 8px 6px 24px;
+  font-size: 12.5px;
+  color: var(--ws-faint);
+}
+/* The project: its switch and its places on one tinted card, apart from the node's places above. */
 .ws-projcard {
   display: grid;
   gap: 1px;
@@ -2078,19 +2167,31 @@ button.ws-nswbtn:hover {
   padding: 4px;
 }
 .ws-projcard .ws-projsw {
-  margin-bottom: 0;
+  margin: 0 0 3px;
 }
 .ws-projcard .ws-projbtn {
+  gap: 10px;
   padding: 6px;
+  background: var(--ws-bg);
+  border: 1px solid var(--ws-line);
+  border-radius: 7px;
+  box-shadow: 0 1px 2px rgba(20, 22, 30, 0.05);
 }
 .ws-projcard .ws-projbtn:hover {
-  background: var(--ws-hover);
+  border-color: var(--ws-line-2);
+  background: var(--ws-bg);
 }
-/* The places under the switch hang from it. */
-.ws-projcard #ws-nav-project {
-  margin: 2px 0 2px 17px;
-  padding-left: 7px;
-  border-left: 1px solid var(--ws-line-2);
+.ws-projcard .ws-pn {
+  font-size: 13.5px;
+}
+.ws-projcard .ws-ps {
+  font-size: 11.5px;
+}
+.ws-projcard .ws-chev {
+  display: grid;
+  place-items: center;
+  color: var(--ws-muted);
+  font-size: inherit;
 }
 .ws-projcard #ws-nav-project .ws-navlink {
   height: 28px;
@@ -2101,59 +2202,43 @@ button.ws-nswbtn:hover {
 }
 /* A project's mark: its first letter on its colour. */
 .ws-projmark {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: hsl(var(--ws-proj-hue) 52% 44%);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: hsl(var(--ws-proj-hue) 50% 42%);
   color: #fff;
   display: grid;
   place-items: center;
   font-weight: 600;
-  font-size: 12px;
+  font-size: 12.5px;
   flex: none;
 }
 .ws-projmenu .ws-projmark {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
-  font-size: 10.5px;
+  font-size: 11px;
 }
-/* A section of the column (Managers, Work): a line above it, its caption and a + that starts one. */
-.ws-sechead {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  border-top: 1px solid var(--ws-line);
-  margin-top: 12px;
-  padding-top: 4px;
-}
-.ws-sechead > .ws-cap {
-  flex: 1;
-  padding-top: 8px;
-}
-.ws-secadd {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  margin-top: 4px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--ws-muted);
-  font: inherit;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-.ws-secadd:hover {
-  background: var(--ws-hover);
-  color: var(--ws-ink);
-}
-/* The caption of a group of Work: its words and how many. */
+/* The captions of the groups of Work: a dot of their colour, their words, how many. */
 span.ws-sproj {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  padding: 8px 8px 3px;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+span.ws-sproj .ws-dot {
+  width: 6px;
+  height: 6px;
+}
+span.ws-sproj .ws-gcount {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+button.ws-sproj {
+  padding: 8px 8px 3px;
+  font-size: 11.5px;
 }
 /* "More" under the latest managers and the first lines of Working. */
 .ws-more {
@@ -2162,13 +2247,14 @@ span.ws-sproj {
   text-align: left;
   font: inherit;
   font-size: 12.5px;
-  color: var(--ws-run);
+  color: var(--ws-muted);
   padding: 4px 8px 4px 31px;
   border-radius: 7px;
   cursor: pointer;
 }
 .ws-more:hover {
   background: var(--ws-hover);
+  color: var(--ws-ink);
 }
 /* How long ended work stays, under Done when it is open. */
 .ws-keep {
