@@ -1047,6 +1047,7 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
       }),
     creatorOf(project, task) {
       for (const k of kept.values()) {
+        if (k.automation.deleted_at !== undefined) continue;
         for (const [start, created] of k.created) {
           if (created.some((c) => c.kind === "task" && c.id === task && c.project === project)) {
             return { automation: k.automation.id, name: k.automation.name, start };
