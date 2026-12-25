@@ -576,7 +576,9 @@ function Sessions(props: {
           data-manager={manager.id}
           aria-current={manager.id === current}
           title={
-            manager.engine === undefined ? titled(manager) : `${titled(manager)} · ${manager.engine}`
+            manager.engine === undefined
+              ? titled(manager)
+              : `${titled(manager)} · ${manager.engine}`
           }
         >
           <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />

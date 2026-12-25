@@ -396,9 +396,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
   const pollAutomations = async () => {
     if (options.automations === undefined) return;
     try {
-      const text = JSON.stringify(
-        redactAll(await options.automations.service.list(), redactText),
-      );
+      const text = JSON.stringify(redactAll(await options.automations.service.list(), redactText));
       if (text === lastAutomations) return;
       lastAutomations = text;
       broadcast("automations", text);
