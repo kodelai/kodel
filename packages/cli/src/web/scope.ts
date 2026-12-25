@@ -51,6 +51,7 @@ export const SCOPE = [
   // Conversations with a manager of the node (stage 4): the node's, not a project's. `engines` is a literal and
   // comes before `{manager}`.
   { method: "GET", path: "/v1/managers/engines", auth: "device" },
+  { method: "GET", path: "/v1/managers/skills", auth: "device" },
   { method: "GET", path: "/v1/managers", auth: "device" },
   { method: "POST", path: "/v1/managers", auth: "device" },
   { method: "GET", path: "/v1/managers/{manager}", auth: "device" },
@@ -316,6 +317,12 @@ export const SCOPE = [
   { method: "GET", path: `${W}/task/draft`, auth: "device" },
   { method: "POST", path: `${W}/task`, auth: "device" },
   { method: "GET", path: `${P}/engines`, auth: "device" },
+  // The skills of the project for a role (`docs/skills.md`): the `/` menu of a session.
+  { method: "GET", path: `${P}/skills`, auth: "device" },
+  { method: "POST", path: `${P}/skills/accept`, auth: "device" },
+  // A person writes a skill of the project or the node in the form (`docs/skills.md`, "Writing a skill").
+  { method: "GET", path: `${P}/skills/edit`, auth: "device" },
+  { method: "POST", path: `${P}/skills/save`, auth: "device" },
   // The project's pipelines (`docs/pipelines.md`): read, checked by the engine, saved by the person; the agent's
   // proposals accepted or dropped by the person. `check` is a literal and comes before `{name}`.
   { method: "GET", path: `${P}/pipelines`, auth: "device" },
@@ -353,6 +360,10 @@ export const SCOPE = [
   { method: "GET", path: "/v1/settings", auth: "device" },
   { method: "POST", path: "/v1/settings", auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
+  // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
+  { method: "GET", path: "/v1/skills/proposals", auth: "device" },
+  { method: "POST", path: "/v1/skills/proposals/{proposal}/accept", auth: "device" },
+  { method: "POST", path: "/v1/skills/proposals/{proposal}/discard", auth: "device" },
   { method: "GET", path: "/v1/settings/proposals/{proposal}", auth: "device" },
   { method: "POST", path: "/v1/settings/proposals/{proposal}/accept", auth: "device" },
   { method: "POST", path: "/v1/settings/proposals/{proposal}/discard", auth: "device" },

@@ -71,6 +71,7 @@ export * from "./session-terminal";
 export * from "./sessions/events";
 export * from "./sessions/records";
 export * from "./sidecar-host/record";
+export * from "./skills";
 export * from "./skip";
 export * from "./slug";
 export * from "./stages";

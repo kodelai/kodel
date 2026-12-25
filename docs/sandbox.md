@@ -131,6 +131,10 @@ docker mount each such folder on itself, and a mount point cannot be renamed. (A
 instead: the agent may remove what is not a mount point, as it may anyway, but nothing it plants is read.) On Linux a
 read-only path that is a link is not mounted at all: the mount would follow it to whatever it names.
 
+**The session's skills are read-only.** `kodel-skills` in the private home holds the skills kodel gives the session
+(`docs/skills.md`, "Sessions") and is a read-only path like the ones above: kodel makes it before the start and writes
+it while the session runs, from outside the sandbox, so the agent must not be able to swap a link into it.
+
 **What a mount cannot close.** A mount needs a file to mount: a `commondir` or `config.worktree` that is not there
 cannot be kept from being made on Linux and under `docker` (git reads an empty or unreadable one as an error, so the
 node cannot put one there either). Seatbelt closes the path whether it exists or not. So on Linux an agent working in

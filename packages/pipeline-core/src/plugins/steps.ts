@@ -168,6 +168,8 @@ export function pluginStepHandler(plugin: string, step: PluginStepDecl): NodeHan
       },
     ],
     tools: () => [...step.tools],
+    // The plugin's own skills the step hands its agent at every attempt (`docs/skills.md`).
+    ...(step.skills === undefined ? {} : { skills: () => [...(step.skills ?? [])] }),
   };
 }
 

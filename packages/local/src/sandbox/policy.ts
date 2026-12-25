@@ -27,6 +27,12 @@ export type DiskPlatform = "darwin" | "linux";
 
 /** The folder of the state base that holds the private homes of the areas. */
 export const PRIVATE_HOMES = join("sandbox", "homes");
+/**
+ * The folder of a private home where kodel writes the session's skills (`docs/skills.md`, "Sessions"). Closed to the
+ * agent's writes: kodel fills it while the session runs, so a link the agent swapped in there could send kodel's
+ * writes and removals outside the sandbox, and a skill the agent wrote there would be offered to its engine.
+ */
+export const SESSION_SKILLS_DIR = "kodel-skills";
 
 /** A file in a private home naming the area it belongs to (the sweep removes the homes of areas gone). */
 export const AREA_MARKER = ".area";
@@ -375,7 +381,10 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
   const ancestors = [...new Set(opened.flatMap(ancestorsOf))].filter((p) => !opened.includes(p));
   const listable =
     input.platform === "darwin" ? [...new Set([dirname(area), dirname(privateHome)])] : [];
-  const readOnly = readOnlyPaths(input.platform, input.readOnly);
+  const readOnly = readOnlyPaths(input.platform, [
+    ...(input.readOnly ?? []),
+    join(privateHome, SESSION_SKILLS_DIR),
+  ]);
   return {
     platform: input.platform,
     stateBase,

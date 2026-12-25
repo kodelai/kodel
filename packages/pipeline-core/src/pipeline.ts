@@ -16,6 +16,7 @@ import {
   roundsOf,
   routeLabel,
 } from "./registry";
+import { type SkillList, skillListProblems, skillListSchema, stepSkillList } from "./skills";
 import { stepToolList, type ToolList, toolListProblems, toolListSchema } from "./step-tools";
 import { MAX_SUPPORTED_MAJOR, parseVersion, resolveVersion } from "./version";
 
@@ -71,6 +72,11 @@ export interface NodeSpec {
    * agent steps only (`docs/connectors.md`).
    */
   tools?: ToolList;
+  /**
+   * The skills this step names, added to the pipeline's (`"!*"` first: only its own); agent steps only
+   * (`docs/skills.md`). An entry with `invoke` hands the agent the skill's whole text at every attempt.
+   */
+  skills?: SkillList;
   /** The pipeline's author lets a plugin push the run's branch from this step (`push: true`); never elsewhere. */
   push?: true;
   /**
@@ -113,6 +119,8 @@ export interface PipelineSpec {
   edges: EdgeSpec[];
   /** The tools every agent step is given, before its own (`docs/connectors.md`). */
   tools?: ToolList;
+  /** The skills every agent step is given, before its own (`docs/skills.md`). */
+  skills?: SkillList;
   /** What every step sets for plugins (`defaults.plugins`), under a step's own `plugins`. */
   plugins?: PluginStepOptions;
   /** The roles that own the pipeline: its structure, and every step no stage or node owner names. */
@@ -207,6 +215,7 @@ const GENERIC_NODE_FIELDS = new Set([
   "checks",
   "join",
   "tools",
+  "skills",
   "push",
   "plugins",
   "stage",
@@ -274,6 +283,11 @@ export const topSchema = z
       .describe(
         'Tools of plugins and MCP connectors every agent step asks for: "<plugin>.<tool>", "mcp.<connector>.<tool>", masks with *, "!" takes out, { use, optional }. With no tools anywhere a step gets every granted tool not marked explicit.',
       ),
+    skills: skillListSchema
+      .optional()
+      .describe(
+        'Skills of every agent step: "<source>.<skill>", read as `tools` (docs/skills.md).',
+      ),
     owner: ownerSchema.optional().describe("The roles that own the pipeline (topic stages)."),
     stages: z
       .array(stageSchema)
@@ -333,6 +347,9 @@ export const commonNodeShape = {
     .describe(
       'Agent steps only. Added to the pipeline\'s tools in order; "!*" first: only its own.',
     ),
+  skills: skillListSchema
+    .optional()
+    .describe("Agent steps only, as `tools`; invoke: the text at every attempt."),
   push: z.boolean().optional().describe("true: a plugin may push the run's branch from this step."),
   plugins: pluginStepOptionsSchema.optional().describe("Plugin options over defaults.plugins."),
   stage: nonEmpty.optional().describe("The step's stage; on every node when there are stages."),
@@ -561,6 +578,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     description,
     defaults,
     tools: pipelineTools,
+    skills: pipelineSkills,
     owner: pipelineOwner,
     stages: rawStages,
     nodes: rawNodes,
@@ -585,6 +603,9 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
   });
   for (const problem of toolListProblems(pipelineTools, undefined)) {
     c.add(["tools", ...problem.path], problem.message);
+  }
+  for (const problem of skillListProblems(pipelineSkills, undefined)) {
+    c.add(["skills", ...problem.path], problem.message);
   }
   const rawEdges = top.data.edges ?? [];
 
@@ -801,6 +822,19 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
       }
       node.tools = tools;
     }
+    if (data.skills !== undefined) {
+      const skills = data.skills as SkillList;
+      if (!agentWorks(registry, node)) {
+        c.add(
+          [...base, "skills"],
+          `node "${node.slug}": only a step an agent works through the tools takes skills`,
+        );
+      }
+      for (const problem of skillListProblems(pipelineSkills, skills)) {
+        c.add([...base, "skills", ...problem.path], problem.message);
+      }
+      node.skills = skills;
+    }
     for (const problem of handler.validateNode?.(node) ?? []) {
       c.add([...base, "slug"], `node "${node.slug}": ${problem}`);
     }
@@ -854,6 +888,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
   const spec: PipelineSpec = { version, name, entry: first.slug, nodes, edges };
   if (description !== undefined) spec.description = description;
   if (pipelineTools !== undefined) spec.tools = pipelineTools;
+  if (pipelineSkills !== undefined) spec.skills = pipelineSkills;
   if (defaults?.plugins !== undefined) spec.plugins = defaults.plugins;
   if (pipelineOwner !== undefined) spec.owner = rolesOf(pipelineOwner);
   if (stages !== undefined) spec.stages = stages;
@@ -1378,3 +1413,34 @@ export const toolListsOfPipeline = (
   registry: Registry = defaultRegistry(),
 ): (ToolList | undefined)[] =>
   spec.nodes.filter((n) => agentWorks(registry, n)).map((n) => toolsOfStep(spec, n.slug, registry));
+
+/**
+ * The `skills` list one step works from (`stepSkillList` over the spec): undefined for an agent step given skills
+ * implicitly, empty for a step no agent works through the tools. A plugin's kind of step adds its own skills, invoked.
+ * Throws `UNKNOWN_NODE` for a slug the pipeline lacks.
+ */
+export function skillsOfStep(
+  spec: PipelineSpec,
+  slug: string,
+  registry: Registry = defaultRegistry(),
+): SkillList | undefined {
+  const node = spec.nodes.find((n) => n.slug === slug);
+  if (node === undefined) throw new KodelError("UNKNOWN_NODE", `no node "${slug}" in ${spec.name}`);
+  if (!agentWorks(registry, node)) return [];
+  const listed = stepSkillList(spec.skills, node.skills);
+  const own = registry.node(node.kind)?.skills?.(node.params) ?? [];
+  return own.length === 0
+    ? listed
+    : [...(listed ?? ["*"]), ...own.map((use) => ({ use, invoke: true }))];
+}
+
+/** The `skills` list of every agent step of the pipeline, by slug. */
+export const skillListsOfPipeline = (
+  spec: PipelineSpec,
+  registry: Registry = defaultRegistry(),
+): Map<string, SkillList | undefined> =>
+  new Map(
+    spec.nodes
+      .filter((n) => agentWorks(registry, n))
+      .map((n) => [n.slug, skillsOfStep(spec, n.slug, registry)]),
+  );

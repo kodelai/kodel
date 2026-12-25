@@ -134,6 +134,10 @@ import type {
   SidecarJobView,
   SidecarPlanView,
   SidecarSetupView,
+  SkillEditView,
+  SkillProposalView,
+  SkillSaveBody,
+  SkillsAnswer,
   SourceCountView,
   SourcePoliciesInput,
   SourcePolicyView,
@@ -1696,6 +1700,22 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** The skills agents proposed, waiting for the person (`docs/skills.md`, "Proposals"). */
+    skillProposals: () =>
+      call<{ proposals: SkillProposalView[] }>("GET", "/v1/skills/proposals").then(
+        (r) => r.proposals,
+      ),
+    /** Accepts a proposal: the skill is written where its source keeps it. `commit`: written in the repository. */
+    acceptSkillProposal: (id: string) =>
+      call<{ ref: string; commit?: string }>(
+        "POST",
+        `/v1/skills/proposals/${encodeURIComponent(id)}/accept`,
+        {},
+      ),
+    discardSkillProposal: (id: string) =>
+      call<{ ok: true }>("POST", `/v1/skills/proposals/${encodeURIComponent(id)}/discard`, {}),
+    /** The skills of the node's manager: the `/` menu of a manager conversation (`docs/skills.md`). */
+    managerSkills: () => call<SkillsAnswer & { ok: true }>("GET", "/v1/managers/skills"),
     /**
      * Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks a ready one of
      * `managerEngines()`, `model` one of its models (none: the engine's own default).
@@ -1994,6 +2014,27 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ workers: WorkerView[] }>("GET", workersApi(project)).then((r) => r.workers),
     worker: (wid: string, project?: string) =>
       call<{ worker: WorkerView }>("GET", worker(wid, project)).then((r) => r.worker),
+    /** The skills of the project for a role (`docs/skills.md`): the `/` menu of a worker session, the Skills screen. */
+    projectSkills: (role?: "worker" | "manager", project?: string) =>
+      call<SkillsAnswer & { ok: true }>(
+        "GET",
+        `${projectApi(project)}/skills${role === undefined ? "" : `?role=${role}`}`,
+      ),
+    /** A person accepts the committed version of a project's skill (`version`: the one they read). */
+    /** A project's or the node's skill as the form edits it. */
+    editableSkill: (scope: "project" | "node", name: string, project?: string) =>
+      call<{ skill: SkillEditView }>(
+        "GET",
+        `${projectApi(project)}/skills/edit?scope=${scope}&name=${encodeURIComponent(name)}`,
+      ).then((r) => r.skill),
+    /** Writes a skill the person wrote or changed; the answer says where it went. */
+    saveSkill: (body: SkillSaveBody, project?: string) =>
+      call<{ ref: string; commit?: string }>("POST", `${projectApi(project)}/skills/save`, body),
+    acceptCommittedSkill: (name: string, version: string, project?: string) =>
+      call<{ ref: string; hash: string }>("POST", `${projectApi(project)}/skills/accept`, {
+        name,
+        version,
+      }),
     /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
     workerEngines: (project?: string) =>
       call<{ engines: WorkerEngine[] }>("GET", `${projectApi(project)}/engines`).then(

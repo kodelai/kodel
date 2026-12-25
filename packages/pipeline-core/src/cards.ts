@@ -12,6 +12,7 @@ import { PROJECT_ID_PATTERN } from "./node/project-id";
 import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
 import { SETTINGS_PROPOSAL_ID } from "./settings/records";
+import { SKILL_NAME, SKILL_PROPOSAL_ID, SKILL_ROLES } from "./skills";
 
 /** The window checks an id in an agent's text against it before it makes a link of it. */
 export { RUN_ID_PATTERN };
@@ -25,6 +26,7 @@ export const CARD_TOOLS = [
   "show_inbox",
   "show_plugin_proposal",
   "show_settings_proposal",
+  "show_skill_proposal",
 ] as const;
 export type CardTool = (typeof CARD_TOOLS)[number];
 
@@ -36,6 +38,7 @@ export const CARD_URIS = {
   show_inbox: "ui://kodel/inbox",
   show_plugin_proposal: "ui://kodel/plugin-proposal",
   show_settings_proposal: "ui://kodel/settings-proposal",
+  show_skill_proposal: "ui://kodel/skill-proposal",
 } as const satisfies Record<CardTool, string>;
 export type CardUri = (typeof CARD_URIS)[CardTool];
 export const CARD_URI_LIST = Object.values(CARD_URIS) as [CardUri, ...CardUri[]];
@@ -165,6 +168,12 @@ export const CARD_INPUT_SHAPES = {
       .regex(SETTINGS_PROPOSAL_ID, "not the id of a settings proposal (`sp_…`)")
       .describe("The proposal's id (`sp_…`), as settings_propose_change answered it."),
   },
+  show_skill_proposal: {
+    proposal: z
+      .string()
+      .regex(SKILL_PROPOSAL_ID, "not the id of a skill proposal (`skp_…`)")
+      .describe("The proposal's id (`skp_…`), as skill_propose_change answered it."),
+  },
 } as const satisfies Record<CardTool, z.ZodRawShape>;
 
 const inputSchemas = {
@@ -175,6 +184,7 @@ const inputSchemas = {
   show_inbox: z.object(CARD_INPUT_SHAPES.show_inbox).strict(),
   show_plugin_proposal: z.object(CARD_INPUT_SHAPES.show_plugin_proposal).strict(),
   show_settings_proposal: z.object(CARD_INPUT_SHAPES.show_settings_proposal).strict(),
+  show_skill_proposal: z.object(CARD_INPUT_SHAPES.show_skill_proposal).strict(),
 } as const;
 
 export type CardArgs<T extends CardTool> = z.infer<(typeof inputSchemas)[T]>;
@@ -458,6 +468,28 @@ const SNAPSHOTS = {
         .max(40),
       proposed_at: z.number().int().nonnegative(),
       decided_at: z.number().int().nonnegative().optional(),
+    })
+    .strict(),
+  /**
+   * A skill an agent proposed (`docs/skills.md`, "Proposals"): a short card, its name, where it goes and the agent's
+   * line of when to use it and why; the text and its difference from the skill as it is are read from the node when
+   * the person opens it.
+   */
+  show_skill_proposal: z
+    .object({
+      id: z.string().regex(SKILL_PROPOSAL_ID),
+      name: z.string().regex(SKILL_NAME),
+      scope: z.enum(["project", "node"]),
+      project: projectId.optional(),
+      /** A change of a skill that exists; a new skill otherwise. */
+      change: z.boolean(),
+      description: z.string().min(1).max(1024),
+      roles: z.array(z.enum(SKILL_ROLES)).min(1).max(SKILL_ROLES.length),
+      why: z.string().min(1).max(CARD_LIMITS.proposal),
+      by: z.enum(["manager", "worker"]),
+      /** The files of the skill, `SKILL.md` among them. */
+      files: count,
+      proposed_at: time,
     })
     .strict(),
 } as const satisfies Record<CardTool, z.ZodTypeAny>;

@@ -107,6 +107,8 @@ const V2_LOCAL_CANCELED = "r_0mx5ybyjy_isk4";
 const V2_LOCAL_RUNS = [V2_LOCAL_OPEN, V2_LOCAL_CANCELED];
 /** TASK-RDET part 4: a plugin's step with a status, facts, a tool's row and a check's summary. */
 const V3_PLUGIN_VIEWS_RUN = "r_0mxzbmfga_bvnc";
+/** The run of `v3-skills/`: two skills of the project pinned at its start, one invoked and one read (docs/skills.md). */
+const V3_SKILLS_RUN = "r_0my11aykh_zhh7";
 /**
  * The format-2 run with attachments (T-45, `scripts/take-v2-attachment-fixture.mjs`): two versions of a plan (the
  * first too short for the step's `attachment` check), a PNG, the gate and a later step.
@@ -259,6 +261,7 @@ describe("the golden runs of the stored formats", () => {
       "v3-origin",
       "v3-plugin-views",
       "v3-roles",
+      "v3-skills",
       "v3-worker",
     ]);
     expect(await runIds("v3-attachment")).toEqual([V2_ATTACHMENT_RUN]);
@@ -272,6 +275,7 @@ describe("the golden runs of the stored formats", () => {
     expect(await runIds("v3-origin")).toEqual([...V2_ORIGIN_RUNS].sort());
     expect(await runIds("v3-local")).toEqual([...V2_LOCAL_RUNS].sort());
     expect(await runIds("v3-plugin-views")).toEqual([V3_PLUGIN_VIEWS_RUN]);
+    expect(await runIds("v3-skills")).toEqual([V3_SKILLS_RUN]);
   });
 
   test("formats_a_fixture_file_that_was_edited_fails_the_hash_list", async () => {
@@ -368,6 +372,7 @@ describe("every stored format against the current engine", () => {
         V2_ORIGIN_RUNS.length +
         V2_LOCAL_RUNS.length +
         1 +
+        1 +
         1,
     );
   });
@@ -389,6 +394,7 @@ describe("every stored format against the current engine", () => {
         V2_CANCEL_RUNS.length +
         V2_ORIGIN_RUNS.length +
         V2_LOCAL_RUNS.length +
+        1 +
         1 +
         1,
     });

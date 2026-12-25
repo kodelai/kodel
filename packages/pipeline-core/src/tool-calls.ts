@@ -41,6 +41,7 @@ export const PIPELINE_TOOL_NAMES: readonly string[] = [
   "pipeline_attachment_write",
   "pipeline_attachment_read",
   "pipeline_attachment_list",
+  "pipeline_skill_read",
   "pipeline_ci_logs",
   "pipeline_ci_rerun",
 ];

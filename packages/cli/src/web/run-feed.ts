@@ -895,6 +895,15 @@ function rowOf(
     .find((n) => n.node === a.node)
     ?.attempts.find((x) => x.attempt === a.attempt);
   const usage = reported?.usage;
+  // The skills the attempt was given, by version (`docs/skills.md`): what a person reviews the step against.
+  if (type === "agent" && (reported?.skills?.length ?? 0) > 0) {
+    params.push({
+      key: "skills",
+      value: (reported?.skills ?? [])
+        .map((s) => `${s.ref} ${s.hash.slice(0, 12)}${s.invoked ? " (invoked)" : ""}`)
+        .join(", "),
+    });
+  }
   const checks = a.checks.length
     ? {
         passed: a.checks.filter((c) => c.passed).length,

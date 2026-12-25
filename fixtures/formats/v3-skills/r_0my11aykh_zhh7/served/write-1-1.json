@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "node": "write",
+  "attempt": 1,
+  "n": 1,
+  "prompt_hash": "61abdcc4f401d5b59baa2de9f0626f9f7da8bced2dd3ce8da28862cb1d978ad7",
+  "answer": {
+    "slug": "write",
+    "kind": "agent",
+    "attempt": 1,
+    "prompt": "Write the migration.",
+    "skills": [
+      {
+        "name": "project.migrations",
+        "agent_name": "migrations",
+        "description": "How we write migrations.",
+        "invoked": true,
+        "hash": "f4b1fd89ba22feb2ddc6aa3607e2da332150747dea85a45714f8591f46bb77e2"
+      },
+      {
+        "name": "project.review",
+        "agent_name": "review",
+        "description": "How we write review.",
+        "invoked": false,
+        "hash": "d20c5b67081364b75c01e78c204e3154b3b77d029dd2a1437d61c71639f460a9"
+      }
+    ]
+  }
+}

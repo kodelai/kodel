@@ -46,8 +46,10 @@ import { START_WORKSPACES } from "../workspace-template";
  * 14: `pipeline_propose_plugin` (TASK-YX58): the agent of a run proposes a plugin for the person to develop.
  * 15: `workspace_add_repo` (TASK-WS): the agent adds a repository of the project's catalog to its workspace of clones.
  * 16: `workspace_open_port`, `workspace_list_ports`, `workspace_close_port` (TASK-WS): the ports of the run's workspace.
+ * 18: skills (`docs/skills.md`): `pipeline_skill_read`, `skills` and `skills_instruction` of a step's answer, the
+ * `skills` block of `history_stats`, and the code `SKILL_UNAVAILABLE` of `pipeline_start`.
  */
-export const CONTRACT_VERSION = 17;
+export const CONTRACT_VERSION = 18;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -973,6 +975,38 @@ const attachmentName = z
       .join(", ")}; for example plan.md.`,
   );
 
+/** The tools of a host whose runs give skills (`docs/skills.md`); `toolsFor({ skills: true })` adds them. */
+export const SKILL_TOOLS: ToolDescriptor[] = [
+  {
+    name: "pipeline_skill_read",
+    title: "Read a skill",
+    description:
+      "Read a skill the run gives to the step you work (the step's answer lists them in `skills`): `SKILL.md`, or " +
+      "one of its files with `file`. The text is the version the run pinned at its start; follow it as guidance " +
+      "for the step. `files` lists what else the skill has.",
+    shape: {
+      run_id: runId,
+      name: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe("The skill: its `name` or `agent_name` from the step's `skills`."),
+      file: z
+        .string()
+        .min(1)
+        .max(300)
+        .optional()
+        .describe(
+          "A file of the skill, relative to its folder, as `files` lists it; SKILL.md if absent.",
+        ),
+    },
+    readOnly: true,
+    idempotent: true,
+    run: (service, input) =>
+      service.skillRead(input as Parameters<PipelineService["skillRead"]>[0]),
+  },
+];
+
 /** The tools of a host that keeps attachments (T-45); `toolsFor({ attachments: true })` adds them. */
 export const ATTACHMENT_TOOLS: ToolDescriptor[] = [
   {
@@ -1196,10 +1230,16 @@ export const TASK_LINK_TOOLS: ToolDescriptor[] = [
 ];
 
 /** Every name `toolsFor` could serve with these options, before a capability or a narrowed set takes some away. */
-function allToolNames(options: { attachments?: boolean; code?: boolean; taskLink?: boolean }) {
+function allToolNames(options: {
+  attachments?: boolean;
+  skills?: boolean;
+  code?: boolean;
+  taskLink?: boolean;
+}) {
   return [
     ...TOOLS,
     ...(options.attachments === true ? ATTACHMENT_TOOLS : []),
+    ...(options.skills === true ? SKILL_TOOLS : []),
     ...(options.code === true ? CODE_TOOLS : []),
     ...(options.taskLink === true ? TASK_LINK_TOOLS : []),
   ].map((tool) => tool.name);
@@ -1216,6 +1256,8 @@ export function toolsFor(
   options: {
     taskLink?: boolean;
     attachments?: boolean;
+    /** The host's runs give skills: the tool that reads one, for a server that works runs. */
+    skills?: boolean;
     /** The host's runs reach a code host: the agent's CI tools, for a server that works runs. */
     code?: boolean;
     /** What the host offers (`HostCapabilities`): the tools of one it does not offer are left out. */
@@ -1236,6 +1278,7 @@ export function toolsFor(
   const all = [
     ...TOOLS,
     ...(options.attachments === true ? ATTACHMENT_TOOLS : []),
+    ...(options.skills === true && !manager ? SKILL_TOOLS : []),
     ...(options.code === true && !manager ? CODE_TOOLS : []),
     ...(options.taskLink === true && !manager ? TASK_LINK_TOOLS : []),
   ];

@@ -322,3 +322,13 @@ plays them) and the agent, with no `CLAUDE*` variable and a state base of its ow
 - `r_0mxzbmfga_bvnc` (completed): the step `pr` of kind `hub.pr`. The agent's tool `pr_open` left its row and set the
   fact `pr` and a status (set twice with the same value: journaled once); the check `hub.ci_green` failed on attempt 1
   (`summary` with a mark, facts `ci`) and passed on attempt 2.
+
+## `v3-skills/`
+
+One run of format 3 that pinned skills (`docs/skills.md`, `docs/run-formats.md`, "Skills"). It was made by
+`bun scripts/take-skills-fixture.ts`, which drives `LocalPipelineHost` with nothing replaced and plays the agent, and
+taken with `node scripts/take-format-fixture.mjs v3-skills <run dir>`. The project had two skills of its own under the
+state base, `migrations` and `review`; the pipeline `demo` gives `project.*` and invokes `project.migrations` on its one
+step. `run_started` names both pinned versions; the step's `step_served` line and its served record name both, the
+invoked one marked, without their text; the agent read `project.review` with `pipeline_skill_read` and completed the
+step, and the run finished.

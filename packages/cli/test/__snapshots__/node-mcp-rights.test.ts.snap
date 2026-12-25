@@ -29,6 +29,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "show_inbox",
     "show_plugin_proposal",
     "show_run",
+    "show_skill_proposal",
     "show_task",
     "show_tasks",
   ],
@@ -36,6 +37,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "manager_propose_plugin",
     "pipeline_propose_change",
     "settings_propose_change",
+    "skill_propose_change",
   ],
   "queue": [
     "manager_queue_change",
@@ -66,6 +68,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "pipeline_resolve",
     "settings_docs",
     "settings_get",
+    "skill_read",
     "task_get",
     "task_list",
     "task_schema",
