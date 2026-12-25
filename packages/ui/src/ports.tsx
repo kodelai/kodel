@@ -182,7 +182,7 @@ function PortRow(props: {
           <button
             type="button"
             aria-pressed={!shared}
-            title="Only you, on a paired device"
+            title="Only you. The link for anyone pauses; close the port to revoke it"
             data-who="me"
             onClick={() => {
               if (shared) void act(props.onUnshare);

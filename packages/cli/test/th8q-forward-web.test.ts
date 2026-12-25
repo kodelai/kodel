@@ -9,6 +9,7 @@ import { createServer as createNetServer, connect as netConnect } from "node:net
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  closeForward,
   createWorkspaceRecord,
   type ForwardRecord,
   forwardOpening,
@@ -18,6 +19,7 @@ import {
   readForward,
   shareForward,
   unshareForward,
+  useShareToken,
 } from "@kodel-ai/local";
 import { webDir } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -409,16 +411,46 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
     ).toBe(200);
   });
 
-  test("th8q_a_shared_link_is_the_same_each_time_until_it_is_taken_back", async () => {
-    const first = await shareForward(state, other.id);
+  test("th8q_a_shared_link_stays_the_same_through_a_pause_and_opens_only_while_shared", async () => {
+    const first = (await shareForward(state, other.id)) as string;
     expect(first).toBeDefined();
     expect(await shareForward(state, other.id)).toBe(first);
     expect(readForward(state, other.id)?.share_token).toBe(first);
+    // Paused: the link opens nothing, and is kept.
     await unshareForward(state, other.id);
-    expect(readForward(state, other.id)?.share_token).toBeUndefined();
-    const second = await shareForward(state, other.id);
-    expect(second).not.toBe(first);
+    expect(readForward(state, other.id)?.visibility).toBe("owner");
+    expect(await useShareToken(state, other.id, first)).toBeUndefined();
+    // Shared again: the same link opens again.
+    expect(await shareForward(state, other.id)).toBe(first);
+    expect(await useShareToken(state, other.id, first)).toMatch(/^[0-9a-f]{64}$/);
     await unshareForward(state, other.id);
+  });
+
+  test("th8q_closing_a_forward_takes_its_link_back_for_good", async () => {
+    const path = join(top, "ws3");
+    mkdirSync(path, { recursive: true });
+    const ws = createWorkspaceRecord(state, {
+      project: join(top, "shop"),
+      path,
+      owner: { kind: "run", runId: "r_0000000th_0010" },
+      isolation: "worktree",
+      status: "ready",
+      repos: [],
+    });
+    const f = await openForward({
+      stateBase: state,
+      workspace: ws.id,
+      port: appPort,
+      visibility: "owner",
+      createdVia: "agent",
+      check: async () => ({ ok: true, pid: 103 }),
+    });
+    const link = (await shareForward(state, f.id)) as string;
+    await closeForward(state, f.id);
+    const closed = readForward(state, f.id);
+    expect(closed?.share).toBeUndefined();
+    expect(closed?.share_token).toBeUndefined();
+    expect(await useShareToken(state, f.id, link)).toBeUndefined();
   });
 
   test("th8q_a_websocket_under_a_path_reaches_the_program_without_the_prefix", async () => {

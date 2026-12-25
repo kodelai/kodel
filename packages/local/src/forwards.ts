@@ -58,7 +58,10 @@ const forwardSchema = z
     reason: z.string().max(300).optional(),
     logins: z.array(z.object({ hash: hashSchema, expires: z.number().int() }).strict()),
     cookies: z.array(z.object({ hash: hashSchema, created: z.number().int() }).strict()),
-    /** The link a person shared it with (`visibility: public`), by its hash: good until they take it back. */
+    /**
+     * The link a person shared it with, by its hash: it opens the forward while `visibility` is `public`, and is kept
+     * through a pause of the share until the forward closes.
+     */
     share: hashSchema.optional(),
     /**
      * The token of that link itself, so the person can copy it again (TASK-TH8Q): the record is in the node's private
@@ -319,34 +322,35 @@ export async function useLoginToken(
 }
 
 /**
- * Shares an open forward with anyone who has the link (`visibility: public`), a person's act. A forward shared already
- * keeps its link, so copying it again does not cut the people who have it; one shared before the token was kept gets a
- * new one.
+ * Shares an open forward with anyone who has the link (`visibility: public`), a person's act. A forward keeps its link
+ * for as long as it is open: shared again after a pause (`unshareForward`), or copied again, it is the same link, so
+ * the people who have it are not cut. Only closing the forward takes it back for good. One shared before the token was
+ * kept gets a new one.
  */
 export async function shareForward(stateBase: string, id: string): Promise<string | undefined> {
   const fresh = randomBytes(24).toString("base64url");
   let token = fresh;
   const done = await update(stateBase, id, (r) => {
     if (r.status !== "open") return r;
-    if (r.visibility === "public" && r.share !== undefined && r.share_token !== undefined) {
-      if (sameHash(r.share, sha256(r.share_token))) {
-        token = r.share_token;
-        return r;
-      }
+    const kept = r.share_token;
+    if (kept !== undefined && r.share !== undefined && sameHash(r.share, sha256(kept))) {
+      token = kept;
+      return { ...r, visibility: "public" };
     }
     return { ...r, visibility: "public", share: sha256(fresh), share_token: fresh };
   });
   return done?.status === "open" ? token : undefined;
 }
 
-/** Takes the share back: the forward is its owner's again, and the browsers that came by the share are out. */
+/**
+ * Pauses the share: the forward is its owner's again, its link opens nothing and the browsers that came by it are out.
+ * The link is kept, so sharing again brings the same one back; closing the forward drops it.
+ */
 export async function unshareForward(
   stateBase: string,
   id: string,
 ): Promise<ForwardRecord | undefined> {
-  return update(stateBase, id, (r) => {
-    return { ...withoutShare(r), visibility: "owner", cookies: [], logins: [] };
-  });
+  return update(stateBase, id, (r) => ({ ...r, visibility: "owner", cookies: [], logins: [] }));
 }
 
 /** The secret of a new cookie for a browser that came with the forward's share link; none for another token. */
