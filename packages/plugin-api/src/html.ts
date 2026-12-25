@@ -13,6 +13,9 @@
  *   `permissions.links`;
  * - in `class` and `title`: text, and a class must end up one of the set;
  * - in a tag's name or between attributes: an error.
+ *
+ * `kodel-plugin-host` answers a plugin's import with a copy of this file and of `icons.ts`, written into it by
+ * `node scripts/plugin-host-api.mjs --write` (a test fails until it is): they import nothing but types of `types.ts`.
  */
 
 import type { BadgeTone, Rich, RichNode } from "./types";

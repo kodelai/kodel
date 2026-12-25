@@ -772,7 +772,9 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   (`{ content, data?, display?, icon? }`), `tasks.provide`, `code.provide`, `permissions.check`, `refresh`, `role`,
   `limits`, `log`, `storageDir`; there is no `supports`: a node and its plugins change together. Facts and statuses are
   taken by the node and journaled from part 4 of TASK-RDET on. `import "@kodel-ai/plugin-api"` is answered by the host
-  (`PluginError`, `isPluginError`); any other package is refused.
+  with the values a plugin runs with: `PluginError`, `isPluginError`, `agentStep`, `html`, `escape`, `toolResult`,
+  `isToolResult` and `TOOL_ICONS` (the rest of the package, `checkPermission` among them, is for tests); any other
+  package is refused.
 - **Every call carries an id the node issued**, bound to the plugin, the project and the run; what the plugin asks of
   the node names it, and the node answers only while that call goes (a timer that outlives its call gets
   `PLUGIN_CANCELLED`).
@@ -1234,9 +1236,11 @@ with these tools of an author.
   `CallContext`, `ProjectContext`, `RunContext`, `AgentStep`, `CheckResult`, `TaskTracker`, the task types),
   `PluginError` and `isPluginError`, `agentStep`, `checkPermission`; and `@kodel-ai/plugin-api/testing` with
   `createTestHost(plugin, { manifest, options, run, fetch })` (`callTool`, `callCheck`, `callStep`, `dynamicTools`,
-  `callTasks`, `requests`, `permissions`). A plugin imports it as it is: the node gives its process its own copy
-  (`kodel-plugin-api.mjs` beside `kodel.js`), so the plugin's folder needs no `node_modules`; from npm it is for the
-  types and the tests. `node scripts/build-plugin-api.mjs` builds the npm package into
+  `callTasks`, `requests`, `permissions`). A plugin imports it as it is: the host script of its process answers the
+  import with its own copy of what runs (above; `html`, `escape` and `TOOL_ICONS` are the package's source, written
+  into the script by `node scripts/plugin-host-api.mjs --write`, and a test runs the same cases through both), and
+  `kodel plugin test` gives the plugin `kodel-plugin-api.mjs` beside `kodel.js`, so the plugin's folder needs no
+  `node_modules`; from npm it is for the types and the tests. `node scripts/build-plugin-api.mjs` builds the npm package into
   `packages/plugin-api/dist/package` and type-checks a plugin against it; publishing it is the person's.
 - **`kodel plugin new <id> --tools [--tool <name>] [--dir <folder>]`** writes `./<id>`: the manifest (a tool,
   `permissions.network`, a secret `token`), `plugin.ts` (reads `ctx.options.token`), `kodel-plugin.d.ts`,
