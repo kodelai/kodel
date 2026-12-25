@@ -15,6 +15,7 @@ import {
   type PluginMeta,
   type PluginPlace,
   type PluginSidecarDecl,
+  type PluginSkillDecl,
   type PluginStepDecl,
   readManifestV2,
 } from "./manifest-v2";
@@ -80,6 +81,11 @@ export interface PluginManifest {
    */
   warnings?: string[];
   options?: ObjectSchema;
+  /**
+   * What a pipeline sets for the plugin on its steps (`defaults.plugins.<id>`, a step's `plugins.<id>`), checked against
+   * this schema when the pipeline is read with the plugin, and given to the plugin as `ctx.step.options`.
+   */
+  step_options?: ObjectSchema;
   tasks?: { capabilities: TaskAdapterCapabilities };
   /** A code host (`CodeHost`): the host names of the remotes it serves (`github.com`). */
   code?: { hosts: string[] };
@@ -88,6 +94,8 @@ export interface PluginManifest {
    * here, so the list and every schema are pinned by the person's approval; the process cannot add one.
    */
   tools?: PluginToolDecl[];
+  /** Skills an agent may be given (`docs/skills.md`): folders of the plugin, read, never run. */
+  skills?: PluginSkillDecl[];
 }
 
 /** One tool of a plugin's `tools` surface. */

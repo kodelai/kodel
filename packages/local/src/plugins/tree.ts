@@ -226,8 +226,13 @@ export async function inspectPlugin(root: string, expectedId?: string): Promise<
       { plugin: manifest.id },
     );
   }
-  if (!tree.files.some((f) => f.path === manifest.entry)) {
+  // A plugin that runs only beside the agent has no entry of its own; its sidecar's must be there.
+  if (manifest.entry !== undefined && !tree.files.some((f) => f.path === manifest.entry)) {
     throw invalid(manifest.id, [`the entry ${manifest.entry} is not in the folder`]);
+  }
+  const sidecarEntry = manifest.sidecar?.entry;
+  if (sidecarEntry !== undefined && !tree.files.some((f) => f.path === sidecarEntry)) {
+    throw invalid(manifest.id, [`the sidecar's entry ${sidecarEntry} is not in the folder`]);
   }
   const leaving = await importsLeavingTree(root, tree);
   if (leaving.length > 0) throw invalid(manifest.id, leaving);

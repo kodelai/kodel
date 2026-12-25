@@ -151,6 +151,9 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/plugins/installed/{plugin}/untrust"),
     json("POST", "/v1/node/plugins/installed/{plugin}/permissions"),
     json("POST", "/v1/node/plugins/installed/{plugin}/options"),
+    json("GET", "/v1/node/plugins/installed/{plugin}/sidecar"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/sidecar"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/sidecar/cancel"),
     json("POST", "/v1/node/plugins/installed/{plugin}/update"),
     json(
         "POST",
@@ -294,17 +297,37 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/workspaces/{ws}/changes"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/log"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/commits/{sha}"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/screens"),
+    json(
+        "POST",
+        "/v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start",
+    ),
     json("GET", "/v1/projects/{id}/workers"),
     json("POST", "/v1/projects/{id}/workers"),
     json("GET", "/v1/projects/{id}/workers/{wid}"),
     stream("/v1/projects/{id}/workers/{wid}/events"),
     json("POST", "/v1/projects/{id}/workers/{wid}/send"),
+    // The files of a message (`docs/attachments.md`): an upload sends the file's bytes, a picture comes back as bytes.
+    json("POST", "/v1/projects/{id}/workers/{wid}/attachments"),
+    json("GET", "/v1/projects/{id}/workers/{wid}/attachments"),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/workers/{wid}/attachments/{att}",
+    ),
+    json(
+        "GET",
+        "/v1/projects/{id}/workers/{wid}/attachments/{att}/content",
+    ),
     json("POST", "/v1/projects/{id}/workers/{wid}/interrupt"),
     json("POST", "/v1/projects/{id}/workers/{wid}/model"),
     json("POST", "/v1/projects/{id}/workers/{wid}/stop"),
     json("GET", "/v1/projects/{id}/workers/{wid}/task/draft"),
     json("POST", "/v1/projects/{id}/workers/{wid}/task"),
     json("GET", "/v1/projects/{id}/engines"),
+    json("GET", "/v1/projects/{id}/skills"),
+    json("POST", "/v1/projects/{id}/skills/accept"),
+    json("GET", "/v1/projects/{id}/skills/edit"),
+    json("POST", "/v1/projects/{id}/skills/save"),
     json("GET", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis/stop"),
@@ -322,11 +345,23 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/tasks/{key}/approve"),
     // Manager sessions of the node (TASK-W6WY).
     json("GET", "/v1/managers/engines"),
+    json("GET", "/v1/managers/skills"),
+    json("GET", "/v1/skills/proposals"),
+    json("POST", "/v1/skills/proposals/{proposal}/accept"),
+    json("POST", "/v1/skills/proposals/{proposal}/discard"),
     json("GET", "/v1/managers"),
     json("POST", "/v1/managers"),
     json("GET", "/v1/managers/{manager}"),
     stream("/v1/managers/{manager}/events"),
     json("POST", "/v1/managers/{manager}/send"),
+    json("POST", "/v1/managers/{manager}/attachments"),
+    json("GET", "/v1/managers/{manager}/attachments"),
+    json("DELETE", "/v1/managers/{manager}/attachments/{att}"),
+    json("GET", "/v1/managers/{manager}/attachments/{att}/content"),
+    // The files of a new session's first message, by the draft the window made (docs/attachments.md).
+    json("POST", "/v1/drafts/{draft}/attachments"),
+    json("GET", "/v1/drafts/{draft}/attachments"),
+    json("DELETE", "/v1/drafts/{draft}/attachments/{att}"),
     json("POST", "/v1/managers/{manager}/interrupt"),
     json("POST", "/v1/managers/{manager}/options"),
     json("GET", "/v1/node/manager"),
@@ -359,6 +394,20 @@ pub enum Refusal {
 }
 
 /// The route a request is for. `target` is the path with its query, as it goes on the request line.
+/// The routes whose body is a file's bytes (`UPLOAD_ROUTES` of scope.ts): a larger body, the file's name, a longer wait.
+pub const UPLOADS: &[&str] = &[
+    "POST /v1/projects/{id}/workers/{wid}/attachments",
+    "POST /v1/managers/{manager}/attachments",
+    "POST /v1/drafts/{draft}/attachments",
+];
+
+/// Whether `method target` is an upload of a file to a chat.
+pub fn is_upload(method: &str, target: &str) -> bool {
+    check(method, target)
+        .map(|route| UPLOADS.contains(&format!("{} {}", route.method, route.path).as_str()))
+        .unwrap_or(false)
+}
+
 pub fn check(method: &str, target: &str) -> Result<&'static Route, Refusal> {
     if !target.starts_with('/') {
         return Err(Refusal::Malformed("it does not start with /"));
@@ -474,6 +523,47 @@ mod tests {
             check("POST", "/v1/managers/km-1/send").unwrap().path,
             "/v1/managers/{manager}/send"
         );
+    }
+
+    #[test]
+    fn the_uploads_are_the_upload_routes_of_the_node() {
+        assert!(is_upload(
+            "POST",
+            "/v1/projects/etude/workers/w1/attachments"
+        ));
+        assert!(is_upload(
+            "POST",
+            "/v1/managers/a_0mxz6shad_o5bm/attachments"
+        ));
+        assert!(!is_upload(
+            "GET",
+            "/v1/managers/a_0mxz6shad_o5bm/attachments"
+        ));
+        assert!(!is_upload("POST", "/v1/managers/a_0mxz6shad_o5bm/send"));
+        assert!(!is_upload(
+            "POST",
+            "/v1/projects/etude/workers/w1/attachments/../send"
+        ));
+        let scope =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts");
+        let text = std::fs::read_to_string(scope).expect("scope.ts is readable from the checkout");
+        let block = text
+            .split_once("export const UPLOAD_ROUTES")
+            .and_then(|(_, rest)| rest.split_once("]);"))
+            .map(|(block, _)| block.to_owned())
+            .expect("scope.ts has UPLOAD_ROUTES");
+        let named: BTreeSet<String> = block
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim().trim_end_matches(',');
+                (l.starts_with('"') || l.starts_with('`')).then(|| {
+                    l.trim_matches(|c| c == '"' || c == '`')
+                        .replace("${W}", "/v1/projects/{id}/workers/{wid}")
+                })
+            })
+            .collect();
+        let ours: BTreeSet<String> = UPLOADS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(ours, named, "UPLOADS and UPLOAD_ROUTES part");
     }
 
     #[test]
@@ -597,7 +687,13 @@ mod tests {
 
     /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): not the window's HTTP requests, which carry none, but
     /// the voice Rust opens for the window (`voice_open`), whose own check is [`crate::node::voice::voice_path_ok`].
-    const UPGRADES: &[&str] = &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
+    const UPGRADES: &[&str] = &[
+        "GET /v1/managers/{manager}/voice",
+        "GET /v1/voice",
+        "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+        "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+        "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
+    ];
 
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
@@ -713,8 +809,17 @@ mod tests {
             let path = upgrade
                 .strip_prefix("GET ")
                 .unwrap()
-                .replace("{manager}", "km-1");
-            assert!(crate::node::voice::voice_path_ok(&path), "{path}");
+                .replace("{manager}", "km-1")
+                .replace("{id}", "etude")
+                .replace("{run}", "r1")
+                .replace("{wid}", "w1")
+                .replace("{ws}", "session%3Aw1")
+                .replace("{plugin}", "browser");
+            assert!(
+                crate::node::voice::voice_path_ok(&path)
+                    || crate::node::voice::screen_path_ok(&path),
+                "{path}"
+            );
             // and the window's HTTP never asks for it
             assert_eq!(check("GET", &path), Err(Refusal::NotAllowed), "{path}");
         }

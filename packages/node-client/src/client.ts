@@ -27,6 +27,7 @@ import type {
   CatalogListView,
   CatalogPluginView,
   ChangesData,
+  ChatFileView,
   CheckOutputView,
   CheckResult,
   CloneResult,
@@ -130,6 +131,13 @@ import type {
   SettingsApplied,
   SettingsChangeBody,
   SetupTryView,
+  SidecarJobView,
+  SidecarPlanView,
+  SidecarSetupView,
+  SkillEditView,
+  SkillProposalView,
+  SkillSaveBody,
+  SkillsAnswer,
   SourceCountView,
   SourcePoliciesInput,
   SourcePolicyView,
@@ -205,6 +213,32 @@ export interface NodeClientOptions {
   fetch?: Fetch;
   /** Defaults to the global `EventSource`; used only with the cookie. */
   EventSource?: EventSourceLike;
+  /** Defaults to the global `XMLHttpRequest`; the upload of a file uses it with the cookie, for its progress. */
+  XMLHttpRequest?: XhrLike;
+}
+
+/** The part of a browser's `XMLHttpRequest` an upload uses. */
+export interface XhrLike {
+  new (): {
+    open(method: string, url: string): void;
+    setRequestHeader(name: string, value: string): void;
+    send(body: Blob): void;
+    abort(): void;
+    withCredentials: boolean;
+    status: number;
+    responseText: string;
+    upload: { onprogress: ((event: { loaded: number; total: number }) => void) | null };
+    onload: (() => void) | null;
+    onerror: (() => void) | null;
+    onabort: (() => void) | null;
+  };
+}
+
+/** What an upload tells while it runs, and how it is stopped. */
+export interface UploadOptions {
+  /** Called with the share sent, 0 to 1, where the transport can tell (a browser's; the desktop's cannot). */
+  onProgress?: (share: number) => void;
+  signal?: AbortSignal;
 }
 
 /**
@@ -222,6 +256,8 @@ const REMOVE_FILES_WAIT_MS = 120_000;
 const GITHUB_WAIT_MS = 60_000;
 /** An update of the node asks npm and downloads its package; the desktop app waits two minutes at most. */
 const NODE_UPDATE_WAIT_MS = 120_000;
+/** A file of 20 MB to a chat, over a slow link to a remote node: the desktop app waits five minutes at most. */
+const UPLOAD_WAIT_MS = 300_000;
 /** The readiness check runs the engines and git on the node; it gives up on each well within this. */
 const READINESS_WAIT_MS = 60_000;
 
@@ -335,6 +371,104 @@ export function createNodeClient(options: NodeClientOptions) {
       throw new ApiError(res.status, code ?? "failed", message ?? `Error ${res.status}`, rest);
     }
     return data as T;
+  }
+
+  /**
+   * A file of a chat the node serves at `path`: its bytes (a picture as its own type, any other file as
+   * `application/octet-stream`), or the node's refusal.
+   */
+  async function chatFile(path: string): Promise<Blob> {
+    const res = await doFetch(url(path), {
+      method: "GET",
+      credentials: credentials(),
+      headers: authHeaders(),
+    });
+    const type = res.headers.get("content-type") ?? "";
+    if (res.ok && (type.startsWith("image/") || type.startsWith("application/octet-stream"))) {
+      return await res.blob();
+    }
+    let data: { code?: string; message?: string } = {};
+    try {
+      data = (await res.json()) as typeof data;
+    } catch {
+      // not the node's JSON: said by its status
+    }
+    throw new ApiError(res.status, data.code ?? "failed", data.message ?? `Error ${res.status}`);
+  }
+
+  /**
+   * The bytes of a file to `path` (a route of attached files). The name goes in a header, percent-encoded. A browser
+   * with the cookie sends it through `XMLHttpRequest`, which can tell the progress; every other way is `fetch`.
+   */
+  async function upload(
+    path: string,
+    file: Blob,
+    name: string,
+    opts: UploadOptions,
+  ): Promise<ChatFileView> {
+    const headers = {
+      ...authHeaders(),
+      "content-type": "application/octet-stream",
+      "x-kodel-filename": encodeURIComponent(name),
+      [WAIT_HEADER]: String(UPLOAD_WAIT_MS),
+    };
+    const Xhr: XhrLike | undefined =
+      options.XMLHttpRequest ?? (globalThis as { XMLHttpRequest?: XhrLike }).XMLHttpRequest;
+    let status: number;
+    let text: string;
+    if (auth.kind === "cookie" && Xhr !== undefined && options.fetch === undefined) {
+      ({ status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const xhr = new Xhr();
+        xhr.open("POST", url(path));
+        xhr.withCredentials = true;
+        for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+        xhr.upload.onprogress = (event) => {
+          if (event.total > 0) opts.onProgress?.(event.loaded / event.total);
+        };
+        xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+        xhr.onerror = () =>
+          reject(new ApiError(0, "network", "The upload did not reach the node."));
+        xhr.onabort = () => reject(new ApiError(0, "aborted", "The upload was cancelled."));
+        if (opts.signal?.aborted) {
+          reject(new ApiError(0, "aborted", "The upload was cancelled."));
+          return;
+        }
+        opts.signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+        xhr.send(file);
+      }));
+    } else {
+      let res: Awaited<ReturnType<Fetch>>;
+      try {
+        res = await doFetch(url(path), {
+          method: "POST",
+          credentials: auth.kind === "cookie" ? "same-origin" : "omit",
+          headers,
+          body: file,
+          ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+        });
+      } catch (error) {
+        if (opts.signal?.aborted) throw new ApiError(0, "aborted", "The upload was cancelled.");
+        throw error;
+      }
+      status = res.status;
+      text = await res.text();
+    }
+    let data: { ok?: boolean; code?: string; message?: string; attachment?: ChatFileView };
+    try {
+      data = JSON.parse(text) as typeof data;
+    } catch {
+      // A proxy's own answer (a 413 page) is not the node's JSON: said as what it is.
+      throw new ApiError(
+        status,
+        status === 413 ? "too_large" : "bad_answer",
+        status === 413 ? "The file is too large for the node." : `The server answered ${status}.`,
+      );
+    }
+    if (status < 200 || status >= 300 || data.ok === false || data.attachment === undefined) {
+      throw new ApiError(status, data.code ?? "failed", data.message ?? `Error ${status}`);
+    }
+    opts.onProgress?.(1);
+    return data.attachment;
   }
 
   /**
@@ -1074,6 +1208,22 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/options`, {
         options,
       }).then((r) => r.plugin),
+    /** What the install of the plugin's sidecar does here (a browser), whether the node has it, and its Download. */
+    sidecarSetup: (id: string) =>
+      call<{ sidecar: SidecarSetupView; job?: SidecarJobView }>(
+        "GET",
+        `${installedApi(id)}/sidecar`,
+      ),
+    /** Download: the plan as it was shown, confirmed by the person; it runs in the background on the node. */
+    startSidecarSetup: (id: string, plan: SidecarPlanView) =>
+      call<{ job: SidecarJobView }>("POST", `${installedApi(id)}/sidecar`, {
+        plan,
+        confirmed: true,
+      }).then((r) => r.job),
+    cancelSidecarSetup: (id: string) =>
+      call<{ cancelled: boolean }>("POST", `${installedApi(id)}/sidecar/cancel`, {}).then(
+        (r) => r.cancelled,
+      ),
     untrustInstalled: (id: string) =>
       call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/untrust`, {}).then(
         (r) => r.plugin,
@@ -1550,6 +1700,22 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** The skills agents proposed, waiting for the person (`docs/skills.md`, "Proposals"). */
+    skillProposals: () =>
+      call<{ proposals: SkillProposalView[] }>("GET", "/v1/skills/proposals").then(
+        (r) => r.proposals,
+      ),
+    /** Accepts a proposal: the skill is written where its source keeps it. `commit`: written in the repository. */
+    acceptSkillProposal: (id: string) =>
+      call<{ ref: string; commit?: string }>(
+        "POST",
+        `/v1/skills/proposals/${encodeURIComponent(id)}/accept`,
+        {},
+      ),
+    discardSkillProposal: (id: string) =>
+      call<{ ok: true }>("POST", `/v1/skills/proposals/${encodeURIComponent(id)}/discard`, {}),
+    /** The skills of the node's manager: the `/` menu of a manager conversation (`docs/skills.md`). */
+    managerSkills: () => call<SkillsAnswer & { ok: true }>("GET", "/v1/managers/skills"),
     /**
      * Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks a ready one of
      * `managerEngines()`, `model` one of its models (none: the engine's own default).
@@ -1560,6 +1726,8 @@ export function createNodeClient(options: NodeClientOptions) {
       engine?: string,
       model?: string,
       effort?: Effort,
+      /** Files of the first message: the draft they were uploaded to (`draftAttach`) and their ids. */
+      files?: { draft: string; attachments: string[] },
     ) =>
       call<{ manager: ManagerView }>("POST", "/v1/managers", {
         text,
@@ -1567,7 +1735,26 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(engine === undefined ? {} : { engine }),
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
+        ...(files === undefined || files.attachments.length === 0
+          ? {}
+          : { draft: files.draft, attachments: files.attachments }),
       }).then((r) => r.manager),
+    /**
+     * A file for the first message of a session not started yet, under a draft id the window made (32 hex digits);
+     * `startManager` and `startWorker` name the draft and the files' ids.
+     */
+    draftAttach: (draft: string, file: Blob, name: string, opts: UploadOptions = {}) =>
+      upload(`/v1/drafts/${encodeURIComponent(draft)}/attachments`, file, name, opts),
+    draftAttachments: (draft: string) =>
+      call<{ attachments: ChatFileView[] }>(
+        "GET",
+        `/v1/drafts/${encodeURIComponent(draft)}/attachments`,
+      ).then((r) => r.attachments),
+    draftAttachmentRemove: (draft: string, att: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `/v1/drafts/${encodeURIComponent(draft)}/attachments/${encodeURIComponent(att)}`,
+      ),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
     /** The person's settings of the node's manager conversations. */
@@ -1577,8 +1764,25 @@ export function createNodeClient(options: NodeClientOptions) {
     managerEvents: (id: string, handlers: EventHandlers) =>
       events(`${managerApi(id)}/events`, handlers),
     /** A message to the conversation; one that is over is continued by it (`cannot_resume` says why not). */
-    managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
-      call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
+    managerSend: (id: string, text: string, refs: ManagerRef[] = [], attachments: string[] = []) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/send`, {
+        text,
+        refs,
+        ...(attachments.length === 0 ? {} : { attachments }),
+      }),
+    /** A file for the next message to the conversation; the answer's `id` goes in `managerSend`. */
+    managerAttach: (id: string, file: Blob, name: string, opts: UploadOptions = {}) =>
+      upload(`${managerApi(id)}/attachments`, file, name, opts),
+    /** The files that wait to be sent (a window that was reloaded takes its chips back from this). */
+    managerAttachments: (id: string) =>
+      call<{ attachments: ChatFileView[] }>("GET", `${managerApi(id)}/attachments`).then(
+        (r) => r.attachments,
+      ),
+    managerAttachmentRemove: (id: string, att: string) =>
+      call<{ ok: true }>("DELETE", `${managerApi(id)}/attachments/${encodeURIComponent(att)}`),
+    /** A file the conversation was given, while the node keeps it (7 days after it was sent). */
+    managerAttachmentContent: (id: string, att: string) =>
+      chatFile(`${managerApi(id)}/attachments/${encodeURIComponent(att)}/content`),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
     /**
      * The model and the effort of the conversation from its next turn on (one or both); one that sleeps takes them when
@@ -1744,6 +1948,26 @@ export function createNodeClient(options: NodeClientOptions) {
         })}`,
         {},
       ).then((r) => r.removed),
+    /** The browser (and any screen) a workspace's sessions share: whether each runs now. */
+    workspaceScreens: (ws: string, project?: string) =>
+      call<{
+        screens: {
+          plugin: string;
+          title: string;
+          running: boolean;
+          missing?: string;
+          need?: "install" | "turn_on" | "download" | "settings";
+        }[];
+      }>("GET", `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens`).then(
+        (r) => r.screens,
+      ),
+    /** Starts a workspace's browser for the person, with no session. */
+    startWorkspaceScreen: (ws: string, plugin: string, project?: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens/${encodeURIComponent(plugin)}/start`,
+        {},
+      ).then(() => undefined),
     workspace: (ws: string, project?: string) =>
       call<{ workspace: WorkspacePlace }>(
         "GET",
@@ -1790,6 +2014,27 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ workers: WorkerView[] }>("GET", workersApi(project)).then((r) => r.workers),
     worker: (wid: string, project?: string) =>
       call<{ worker: WorkerView }>("GET", worker(wid, project)).then((r) => r.worker),
+    /** The skills of the project for a role (`docs/skills.md`): the `/` menu of a worker session, the Skills screen. */
+    projectSkills: (role?: "worker" | "manager", project?: string) =>
+      call<SkillsAnswer & { ok: true }>(
+        "GET",
+        `${projectApi(project)}/skills${role === undefined ? "" : `?role=${role}`}`,
+      ),
+    /** A person accepts the committed version of a project's skill (`version`: the one they read). */
+    /** A project's or the node's skill as the form edits it. */
+    editableSkill: (scope: "project" | "node", name: string, project?: string) =>
+      call<{ skill: SkillEditView }>(
+        "GET",
+        `${projectApi(project)}/skills/edit?scope=${scope}&name=${encodeURIComponent(name)}`,
+      ).then((r) => r.skill),
+    /** Writes a skill the person wrote or changed; the answer says where it went. */
+    saveSkill: (body: SkillSaveBody, project?: string) =>
+      call<{ ref: string; commit?: string }>("POST", `${projectApi(project)}/skills/save`, body),
+    acceptCommittedSkill: (name: string, version: string, project?: string) =>
+      call<{ ref: string; hash: string }>("POST", `${projectApi(project)}/skills/accept`, {
+        name,
+        version,
+      }),
     /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
     workerEngines: (project?: string) =>
       call<{ engines: WorkerEngine[] }>("GET", `${projectApi(project)}/engines`).then(
@@ -1804,8 +2049,30 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The session's events: `agent` (its view), unnamed messages (one `SessionEvent` each) and `end`. */
     workerEvents: (wid: string, handlers: EventHandlers, native = false, project?: string) =>
       events(`${worker(wid, project)}/events${native ? "?native=1" : ""}`, handlers),
-    workerSend: (wid: string, text: string, project?: string) =>
-      call<{ ok: true }>("POST", `${worker(wid, project)}/send`, { text }),
+    workerSend: (wid: string, text: string, project?: string, attachments: string[] = []) =>
+      call<{ ok: true }>("POST", `${worker(wid, project)}/send`, {
+        text,
+        ...(attachments.length === 0 ? {} : { attachments }),
+      }),
+    workerAttach: (
+      wid: string,
+      file: Blob,
+      name: string,
+      opts: UploadOptions = {},
+      project?: string,
+    ) => upload(`${worker(wid, project)}/attachments`, file, name, opts),
+    workerAttachments: (wid: string, project?: string) =>
+      call<{ attachments: ChatFileView[] }>("GET", `${worker(wid, project)}/attachments`).then(
+        (r) => r.attachments,
+      ),
+    workerAttachmentRemove: (wid: string, att: string, project?: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `${worker(wid, project)}/attachments/${encodeURIComponent(att)}`,
+      ),
+    /** A file the session was given, while the node keeps it (7 days after it was sent). */
+    workerAttachmentContent: (wid: string, att: string, project?: string) =>
+      chatFile(`${worker(wid, project)}/attachments/${encodeURIComponent(att)}/content`),
     /** The model of the session from its next turn on; one that sleeps takes it when it is continued. */
     workerModel: (wid: string, model: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/model`, { model }),

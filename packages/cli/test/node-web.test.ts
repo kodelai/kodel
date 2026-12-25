@@ -57,6 +57,7 @@ import {
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
+  UPLOAD_ROUTES,
 } from "../src/web/scope";
 import { TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
@@ -425,7 +426,10 @@ describe("jegn the node's /v1 API", () => {
     const reader = (await tokens.add({ name: "phone", rights: ["see"], projects: "all" })).token;
     const pathOf = (pattern: string) =>
       pattern.replace("{id}", "a").replace("{run}", "r_1").replace("{key}", "T-1");
-    const writes = SCOPE.filter((r) => r.method !== "GET" && r.auth === "device");
+    // The two uploads take bytes, not JSON: `chat-files-web.test.ts` holds them to the same rule with their own type.
+    const writes = SCOPE.filter(
+      (r) => r.method !== "GET" && r.auth === "device" && !UPLOAD_ROUTES.has(routeKey(r)),
+    );
     expect(writes.length).toBeGreaterThan(10);
     for (const route of writes) {
       const path = pathOf(route.path);
@@ -473,11 +477,19 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/inbox device",
       "GET /v1/events device",
       "GET /v1/managers/engines device",
+      "GET /v1/managers/skills device",
       "GET /v1/managers device",
       "POST /v1/managers device",
       "GET /v1/managers/{manager} device",
       "GET /v1/managers/{manager}/events device",
       "POST /v1/managers/{manager}/send device",
+      "GET /v1/managers/{manager}/attachments device",
+      "POST /v1/managers/{manager}/attachments device",
+      "DELETE /v1/managers/{manager}/attachments/{att} device",
+      "GET /v1/managers/{manager}/attachments/{att}/content device",
+      "GET /v1/drafts/{draft}/attachments device",
+      "POST /v1/drafts/{draft}/attachments device",
+      "DELETE /v1/drafts/{draft}/attachments/{att} device",
       "POST /v1/managers/{manager}/interrupt device",
       "POST /v1/managers/{manager}/options device",
       "GET /v1/node/manager device",
@@ -548,6 +560,9 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/node/plugins/installed/{plugin}/untrust device",
       "POST /v1/node/plugins/installed/{plugin}/permissions device",
       "POST /v1/node/plugins/installed/{plugin}/options device",
+      "GET /v1/node/plugins/installed/{plugin}/sidecar device",
+      "POST /v1/node/plugins/installed/{plugin}/sidecar device",
+      "POST /v1/node/plugins/installed/{plugin}/sidecar/cancel device",
       "POST /v1/node/plugins/installed/{plugin}/update device",
       "POST /v1/node/plugins/installed/{plugin}/projects/{project} device",
       "DELETE /v1/node/plugins/installed/{plugin}/projects/{project} device",
@@ -625,6 +640,7 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/task device",
       "GET /v1/projects/{id}/runs/{run}/agent device",
       "GET /v1/projects/{id}/runs/{run}/agent/events device",
+      "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin} device",
       "POST /v1/projects/{id}/runs/{run}/agent/stop device",
       "POST /v1/projects/{id}/runs/{run}/agent/restart device",
       "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
@@ -656,17 +672,29 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/projects/{id}/workspaces/{ws}/changes device",
       "GET /v1/projects/{id}/workspaces/{ws}/log device",
       "GET /v1/projects/{id}/workspaces/{ws}/commits/{sha} device",
+      "GET /v1/projects/{id}/workspaces/{ws}/screens device",
+      "POST /v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start device",
+      "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin} device",
       "GET /v1/projects/{id}/workers device",
       "POST /v1/projects/{id}/workers device",
       "GET /v1/projects/{id}/workers/{wid} device",
       "GET /v1/projects/{id}/workers/{wid}/events device",
+      "GET /v1/projects/{id}/workers/{wid}/screen/{plugin} device",
       "POST /v1/projects/{id}/workers/{wid}/send device",
+      "GET /v1/projects/{id}/workers/{wid}/attachments device",
+      "POST /v1/projects/{id}/workers/{wid}/attachments device",
+      "DELETE /v1/projects/{id}/workers/{wid}/attachments/{att} device",
+      "GET /v1/projects/{id}/workers/{wid}/attachments/{att}/content device",
       "POST /v1/projects/{id}/workers/{wid}/interrupt device",
       "POST /v1/projects/{id}/workers/{wid}/model device",
       "POST /v1/projects/{id}/workers/{wid}/stop device",
       "GET /v1/projects/{id}/workers/{wid}/task/draft device",
       "POST /v1/projects/{id}/workers/{wid}/task device",
       "GET /v1/projects/{id}/engines device",
+      "GET /v1/projects/{id}/skills device",
+      "POST /v1/projects/{id}/skills/accept device",
+      "GET /v1/projects/{id}/skills/edit device",
+      "POST /v1/projects/{id}/skills/save device",
       "GET /v1/projects/{id}/pipelines device",
       "POST /v1/projects/{id}/pipelines device",
       "POST /v1/projects/{id}/pipelines/check device",
@@ -695,6 +723,9 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/settings device",
       "POST /v1/settings device",
       "GET /v1/settings/proposals device",
+      "GET /v1/skills/proposals device",
+      "POST /v1/skills/proposals/{proposal}/accept device",
+      "POST /v1/skills/proposals/{proposal}/discard device",
       "GET /v1/settings/proposals/{proposal} device",
       "POST /v1/settings/proposals/{proposal}/accept device",
       "POST /v1/settings/proposals/{proposal}/discard device",
@@ -703,7 +734,7 @@ describe("jegn the node's /v1 API", () => {
       "DELETE /v1/node/mcp token",
     ];
     expect(SCOPE.map((r) => `${r.method} ${r.path} ${r.auth}`)).toEqual(PINNED);
-    // Every route is served by the handler, a stream, an MCP endpoint or a tunnel, and nothing else is.
+    // Every route is served by the handler, a stream, an MCP endpoint, a tunnel or an upload, and nothing else is.
     for (const route of SCOPE) {
       const key = routeKey(route);
       const served = [
@@ -712,6 +743,7 @@ describe("jegn the node's /v1 API", () => {
         isMcpRoute(key),
         TUNNEL_ROUTES.has(key),
         UPGRADE_ROUTES.has(key),
+        UPLOAD_ROUTES.has(key),
       ];
       expect([key, served.filter(Boolean).length]).toEqual([key, 1]);
     }

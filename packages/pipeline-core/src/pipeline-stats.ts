@@ -133,6 +133,88 @@ export interface PipelineStats {
    * absent when no run had one.
    */
   interventions?: { total: number; runs: number; byNode: Record<string, number>; seconds: number };
+  /**
+   * The skills the steps were given (`docs/skills.md`), each over the attempts that had it, and per version: absent
+   * when no attempt of these runs had one.
+   */
+  skills?: SkillStats[];
+}
+
+/** How the attempts that were given one skill went. */
+export interface SkillStats {
+  ref: string;
+  /** Runs with an attempt given it, and those attempts. */
+  runs: number;
+  attempts: number;
+  /** Attempts it was handed to with its text (`invoke`). */
+  invoked: number;
+  /** Attempts that failed (a check, a command or a person's rejection). */
+  failed: number;
+  /** Steps (a step of a run) whose first attempt with it passed, over the steps given it. */
+  firstTry: { passed: number; steps: number };
+  /** The same per version of the skill, oldest first. */
+  versions: { hash: string; firstSeen: number; attempts: number; failed: number }[];
+}
+
+/** The skills of the attempts of these runs, counted (`PipelineStats.skills`). */
+export function skillStatsOf(runs: StatsRun[]): SkillStats[] {
+  const byRef = new Map<
+    string,
+    {
+      runs: Set<string>;
+      attempts: number;
+      invoked: number;
+      failed: number;
+      steps: number;
+      firstPassed: number;
+      versions: Map<string, { firstSeen: number; attempts: number; failed: number }>;
+    }
+  >();
+  for (const run of [...runs].sort((a, b) => a.at - b.at)) {
+    for (const node of run.report.nodes) {
+      const seenHere = new Set<string>();
+      for (const a of node.attempts) {
+        for (const s of a.skills ?? []) {
+          const row = byRef.get(s.ref) ?? {
+            runs: new Set<string>(),
+            attempts: 0,
+            invoked: 0,
+            failed: 0,
+            steps: 0,
+            firstPassed: 0,
+            versions: new Map(),
+          };
+          row.runs.add(run.runId);
+          row.attempts++;
+          if (s.invoked) row.invoked++;
+          if (a.failure) row.failed++;
+          if (!seenHere.has(s.ref)) {
+            seenHere.add(s.ref);
+            row.steps++;
+            if (a.failure === undefined && a.outcome !== undefined) row.firstPassed++;
+          }
+          const version = row.versions.get(s.hash) ?? { firstSeen: run.at, attempts: 0, failed: 0 };
+          version.attempts++;
+          if (a.failure) version.failed++;
+          row.versions.set(s.hash, version);
+          byRef.set(s.ref, row);
+        }
+      }
+    }
+  }
+  return [...byRef]
+    .sort((a, b) => b[1].attempts - a[1].attempts || a[0].localeCompare(b[0], "en"))
+    .map(([ref, r]) => ({
+      ref,
+      runs: r.runs.size,
+      attempts: r.attempts,
+      invoked: r.invoked,
+      failed: r.failed,
+      firstTry: { passed: r.firstPassed, steps: r.steps },
+      versions: [...r.versions]
+        .map(([hash, v]) => ({ hash, ...v }))
+        .sort((a, b) => a.firstSeen - b.firstSeen),
+    }));
 }
 
 const EMPTY: Spread = { n: 0, mean: 0, median: 0, p90: 0, max: 0 };
@@ -391,6 +473,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
     },
     nodes,
     versions: versionsOf(ordered, order, options),
+    ...(skillStatsOf(ordered).length === 0 ? {} : { skills: skillStatsOf(ordered) }),
     ...(intervened.length === 0
       ? {}
       : {

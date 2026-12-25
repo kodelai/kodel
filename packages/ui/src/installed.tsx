@@ -7,7 +7,12 @@
  * one whose settings changed since. A plugin not trusted turns nothing on; its trust is read and given in the node's
  * settings (Plugins). An update is the person's: the node finds it in the background and never puts it in place itself.
  */
-import type { InstalledPluginView, PluginPartName } from "@kodel-ai/node-client";
+import type {
+  InstalledPluginView,
+  PluginPartName,
+  SidecarJobView,
+  SidecarSetupView,
+} from "@kodel-ai/node-client";
 import { ApiError } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -591,6 +596,7 @@ export function InstalledPluginPanel(props: { id: string }) {
               )
         }
       />
+      <SidecarBlock plugin={v.plugin} />
       <Description id={v.plugin} summary={v.summary} />
       <Permissions p={v} />
       <section class="pp-sec" id="ip-where">
@@ -656,6 +662,123 @@ export function InstalledPluginPanel(props: { id: string }) {
         </div>
       </section>
     </div>
+  );
+}
+
+/**
+ * What the plugin's sidecar needs on this machine (a browser): what Download does, shown before it runs (the script,
+ * the hosts, the files checked by sha256), then its lines while it runs, and Cancel. Nothing for a plugin with none.
+ */
+function SidecarBlock(props: { plugin: string }) {
+  const api = useClient();
+  const [state, setState] = useState<
+    { sidecar: SidecarSetupView; job?: SidecarJobView } | null | undefined
+  >(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const live = useRef(true);
+  const read = () =>
+    api.sidecarSetup(props.plugin).then(
+      (r) => live.current && setState(r),
+      // a plugin with no sidecar to install shows nothing; a read that fails later keeps what was shown
+      () => live.current && setState((was) => (was === undefined ? null : was)),
+    );
+  useEffect(() => {
+    live.current = true;
+    setState(undefined);
+    void read();
+    return () => {
+      live.current = false;
+    };
+  }, [props.plugin]);
+  const running = state?.job?.state === "running";
+  // While it runs it is read again each second; then once more, so the state says it is there.
+  useEffect(() => {
+    if (!running) return;
+    const every = setInterval(() => void read(), 1_000);
+    return () => clearInterval(every);
+  }, [running, props.plugin]);
+  useEffect(() => {
+    if (state?.job?.state === "done") changed(props.plugin);
+  }, [state?.job?.state]);
+  if (state === undefined || state === null) return null;
+  const { sidecar, job } = state;
+  const plan = sidecar.plan;
+  const act = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await work();
+      await read();
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const what = plan.kind === "pull" ? `Image ${plan.image}` : plan.label;
+  return (
+    <section
+      class="ip-upd ip-sidecar"
+      id="ip-sidecar"
+      data-state={running ? "running" : sidecar.installed ? "installed" : "missing"}
+    >
+      <h3>{sidecar.installed && !running ? "Downloaded" : "Needs a download"}</h3>
+      <p class="pp-lead">{what}</p>
+      {!sidecar.installed && !running ? (
+        <ul class="ip-sidecar-plan">
+          {plan.kind === "pull" ? (
+            <li>Pulled by its digest into the node's Docker.</li>
+          ) : (
+            <>
+              <li>
+                Runs <code>{plan.command.slice(1).join(" ")}</code> in the node's sandbox
+              </li>
+              <li>From {plan.hosts.join(", ")}</li>
+              <li>Keeps it only if its {plan.files} files match their sha256</li>
+            </>
+          )}
+        </ul>
+      ) : null}
+      {running && job !== undefined ? (
+        <pre class="ip-sidecar-log" id="ip-sidecar-log" aria-live="polite">
+          {job.lines.slice(-4).join("\n") || "Starting…"}
+        </pre>
+      ) : null}
+      {job?.state === "failed" && !running ? (
+        <p class="ws-bad" id="ip-sidecar-failed">
+          {job.message ?? "The download failed."}
+        </p>
+      ) : null}
+      {job?.state === "cancelled" && !running && !sidecar.installed ? (
+        <p class="ws-faint">Cancelled.</p>
+      ) : null}
+      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+      <div class="pp-actrow">
+        {running ? (
+          <button
+            type="button"
+            class="ws-btn"
+            id="ip-sidecar-cancel"
+            disabled={busy}
+            onClick={() => void act(() => api.cancelSidecarSetup(props.plugin))}
+          >
+            Cancel
+          </button>
+        ) : sidecar.installed ? null : (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="ip-sidecar-go"
+            disabled={busy}
+            onClick={() => void act(() => api.startSidecarSetup(props.plugin, plan))}
+          >
+            {plan.kind === "pull" ? "Pull" : "Download"}
+          </button>
+        )}
+        {running ? <span class="ws-faint">Downloading…</span> : null}
+      </div>
+    </section>
   );
 }
 

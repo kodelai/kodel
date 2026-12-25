@@ -120,7 +120,9 @@ function fixSpecifiers(dir) {
         return whole;
       },
     );
-    if (/\.md["']/.test(fixed)) fail(`${relative(root, path)} names a .md module`);
+    // A module, not a string that ends in `.md` (`SKILL_FILE = "SKILL.md"`): `from "x.md"`, `import("x.md")`.
+    if (/(?:\bfrom\s*|\bimport\s*\(?\s*)["'][^"']*\.md["']/.test(fixed))
+      fail(`${relative(root, path)} names a .md module`);
     if (fixed !== text) writeFileSync(path, fixed);
   }
 }

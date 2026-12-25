@@ -428,6 +428,11 @@ export interface ServeDaemonDeps {
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   cycleMs?: number;
+  /**
+   * Forget what is kept of the tracker's lists (`pacedServeTasks`). Called when a run started or ended, or the Queue
+   * was changed by someone else, since the last read: what the cycle decides then needs the tracker as it is now.
+   */
+  dropTasks?: () => void;
   /** A fingerprint of the kodel build on disk (its size and time); a change ends the daemon with 75. */
   buildStamp?: () => Promise<string | undefined>;
   /** Reads the project config; `loadConfig` by default. */
@@ -1167,6 +1172,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   ): Promise<Omit<ServeInput, "rules"> & { rules: ServeConfig }> => {
     const serve = config.serve;
     const { runs, unreadable, unreadableOpen } = await gatherRuns();
+    // A run that started or ended may have moved its task in the tracker (an ended run's task is held when it is
+    // still open): a list kept from before is not believed.
+    const runsNow = runs
+      .map((r) => `${r.runId}:${r.status}`)
+      .sort()
+      .join(",");
+    if (runsNow !== lastRuns) deps.dropTasks?.();
+    lastRuns = runsNow;
     let env: ServeInput["environment"] = { ok: true };
     let tasks: ServeInput["tasks"];
     // Read under a hold too: the board shows what would start.
@@ -1225,6 +1238,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     };
   };
 
+  /** The runs and the Queue record as the last cycle saw them: a change of either reads the tracker again. */
+  let lastRuns: string | undefined;
+  let lastRecord: string | undefined;
+
   /** What the last cycle worked out of the Queue, for the board. */
   let lastQueue:
     | {
@@ -1253,13 +1270,20 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       return { unreadable: `the queue cannot be read: ${read.reason}` };
     }
     sayOnChange("queue", undefined);
+    // The Queue changed since this daemon last saw it (a window, the manager put a task in): the list may be older
+    // than that task, so nothing is taken out as gone on this read, and the next read is the tracker's.
+    const seen = JSON.stringify(read.record);
+    const changedElsewhere = lastRecord !== undefined && seen !== lastRecord;
+    if (changedElsewhere) deps.dropTasks?.();
+    lastRecord = seen;
     const tasks = input.tasks;
     if (tasks === undefined) {
       lastQueue = undefined;
       return { record: read.record };
     }
     const open = new Set(tasks.list.map((t) => t.key));
-    const complete = tasks.complete && (tasks.incomplete_sources?.length ?? 0) === 0;
+    const complete =
+      !changedElsewhere && tasks.complete && (tasks.incomplete_sources?.length ?? 0) === 0;
     const context: QueueContext = {
       tasks: tasks.list,
       runs: input.runs,
@@ -1338,6 +1362,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       return next;
     });
     if (want !== undefined) deps.dispatch?.want(want);
+    lastRecord = JSON.stringify(record);
     lastQueue = { record, settings, tasks: tasks.list, runs: input.runs, context, places };
     return { record };
   };

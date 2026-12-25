@@ -72,6 +72,25 @@ tasks:
 - Secrets never go in the settings. An adapter that needs a token reads it from an environment variable
   whose name you put in its block.
 
+## What a node's windows read
+
+A node keeps the last list of a project's tasks, and the last card of each task a window opened (up to 64 per project),
+and gives them to every window, tab and screen at once. So the calls the node makes to an external tracker follow the
+clock, not the number of windows open: at most one read of the list in 15 seconds for a project.
+
+- An answer older than 15 seconds is still given at once, and the node reads the tracker again in the background.
+  While it does, the answer carries `refreshing: true` and the window shows "Updating…", then asks again by itself
+  until the answer comes without it.
+- The node reads the list when it opens a project, so the first window finds it ready.
+- A comment, a new task, a publish, an approval or a start made from a window, and a task written through the node's
+  MCP, drop what the node kept of the list and of that task: the person sees the change at once.
+- A change made by another process (an agent's `task_update` in a run, `kodel task`) or in the tracker itself shows
+  after at most 15 seconds.
+- A failed read is never kept: the window gets the error when the node has nothing kept, and the node tries again
+  after 15 seconds. The terminal UI reads the tracker itself, as before.
+- What the node decides by itself reads the tracker past what it keeps: whether a task may go into the Queue, what the
+  cancel dialog says of the task, what the analyzer reads.
+
 ## Several task sources
 
 The local tracker is always a source; another tracker (a plugin, `docs/plugins.md`, or an adapter this host knows) is added

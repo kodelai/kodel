@@ -51,11 +51,21 @@ export const SCOPE = [
   // Conversations with a manager of the node (stage 4): the node's, not a project's. `engines` is a literal and
   // comes before `{manager}`.
   { method: "GET", path: "/v1/managers/engines", auth: "device" },
+  { method: "GET", path: "/v1/managers/skills", auth: "device" },
   { method: "GET", path: "/v1/managers", auth: "device" },
   { method: "POST", path: "/v1/managers", auth: "device" },
   { method: "GET", path: "/v1/managers/{manager}", auth: "device" },
   { method: "GET", path: "/v1/managers/{manager}/events", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/send", auth: "device" },
+  // Files attached to a message (`docs/attachments.md`): the body is the file's bytes, not JSON.
+  { method: "GET", path: "/v1/managers/{manager}/attachments", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/attachments", auth: "device" },
+  { method: "DELETE", path: "/v1/managers/{manager}/attachments/{att}", auth: "device" },
+  { method: "GET", path: "/v1/managers/{manager}/attachments/{att}/content", auth: "device" },
+  // The files of the first message of a session not started yet, by the draft's id the window made.
+  { method: "GET", path: "/v1/drafts/{draft}/attachments", auth: "device" },
+  { method: "POST", path: "/v1/drafts/{draft}/attachments", auth: "device" },
+  { method: "DELETE", path: "/v1/drafts/{draft}/attachments/{att}", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/options", auth: "device" },
   { method: "GET", path: "/v1/node/manager", auth: "device" },
@@ -143,6 +153,9 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/untrust", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/permissions", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/options", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/installed/{plugin}/sidecar", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/sidecar", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/sidecar/cancel", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/update", auth: "device" },
   // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
@@ -244,6 +257,8 @@ export const SCOPE = [
   { method: "POST", path: `${R}/task`, auth: "device" },
   { method: "GET", path: `${R}/agent`, auth: "device" },
   { method: "GET", path: `${R}/agent/events`, auth: "device" },
+  // The live screen of a plugin's sidecar beside the agent (`docs/plugins.md`, "The screen"): a WebSocket.
+  { method: "GET", path: `${R}/agent/screen/{plugin}`, auth: "device" },
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },
   { method: "POST", path: `${R}/agent/restart`, auth: "device" },
   { method: "POST", path: `${R}/agent/interrupt`, auth: "device" },
@@ -282,17 +297,32 @@ export const SCOPE = [
   { method: "GET", path: `${P}/workspaces/{ws}/changes`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/log`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/commits/{sha}`, auth: "device" },
+  // The browser a workspace's sessions share (`sidecar.scope: "workspace"`): seen and started with no session.
+  { method: "GET", path: `${P}/workspaces/{ws}/screens`, auth: "device" },
+  { method: "POST", path: `${P}/workspaces/{ws}/screens/{plugin}/start`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/screen/{plugin}`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
   { method: "POST", path: `${P}/workers`, auth: "device" },
   { method: "GET", path: W, auth: "device" },
   { method: "GET", path: `${W}/events`, auth: "device" },
+  { method: "GET", path: `${W}/screen/{plugin}`, auth: "device" },
   { method: "POST", path: `${W}/send`, auth: "device" },
+  { method: "GET", path: `${W}/attachments`, auth: "device" },
+  { method: "POST", path: `${W}/attachments`, auth: "device" },
+  { method: "DELETE", path: `${W}/attachments/{att}`, auth: "device" },
+  { method: "GET", path: `${W}/attachments/{att}/content`, auth: "device" },
   { method: "POST", path: `${W}/interrupt`, auth: "device" },
   { method: "POST", path: `${W}/model`, auth: "device" },
   { method: "POST", path: `${W}/stop`, auth: "device" },
   { method: "GET", path: `${W}/task/draft`, auth: "device" },
   { method: "POST", path: `${W}/task`, auth: "device" },
   { method: "GET", path: `${P}/engines`, auth: "device" },
+  // The skills of the project for a role (`docs/skills.md`): the `/` menu of a session.
+  { method: "GET", path: `${P}/skills`, auth: "device" },
+  { method: "POST", path: `${P}/skills/accept`, auth: "device" },
+  // A person writes a skill of the project or the node in the form (`docs/skills.md`, "Writing a skill").
+  { method: "GET", path: `${P}/skills/edit`, auth: "device" },
+  { method: "POST", path: `${P}/skills/save`, auth: "device" },
   // The project's pipelines (`docs/pipelines.md`): read, checked by the engine, saved by the person; the agent's
   // proposals accepted or dropped by the person. `check` is a literal and comes before `{name}`.
   { method: "GET", path: `${P}/pipelines`, auth: "device" },
@@ -330,6 +360,10 @@ export const SCOPE = [
   { method: "GET", path: "/v1/settings", auth: "device" },
   { method: "POST", path: "/v1/settings", auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
+  // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
+  { method: "GET", path: "/v1/skills/proposals", auth: "device" },
+  { method: "POST", path: "/v1/skills/proposals/{proposal}/accept", auth: "device" },
+  { method: "POST", path: "/v1/skills/proposals/{proposal}/discard", auth: "device" },
   { method: "GET", path: "/v1/settings/proposals/{proposal}", auth: "device" },
   { method: "POST", path: "/v1/settings/proposals/{proposal}/accept", auth: "device" },
   { method: "POST", path: "/v1/settings/proposals/{proposal}/discard", auth: "device" },
@@ -361,6 +395,15 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/managers/{manager}/voice",
   "GET /v1/voice",
+  "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+  "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
+]);
+/** The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES` is the voice's. */
+export const SCREEN_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+  "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
 ]);
 /** The routes of the voice: answered by the node's voice (`voice/node-voice.ts`, `voice/talks.ts`). */
 export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
@@ -472,6 +515,9 @@ export const INSTALLED_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/plugins/installed/{plugin}/permissions",
   "POST /v1/node/plugins/installed/{plugin}/options",
   "POST /v1/node/plugins/installed/{plugin}/update",
+  "GET /v1/node/plugins/installed/{plugin}/sidecar",
+  "POST /v1/node/plugins/installed/{plugin}/sidecar",
+  "POST /v1/node/plugins/installed/{plugin}/sidecar/cancel",
   "POST /v1/node/plugins/installed/{plugin}/projects/{project}",
   "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}",
   "POST /v1/node/catalog/{plugin}/install",
@@ -511,6 +557,15 @@ export const CATALOG_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/queue`,
   `POST ${P}/queue`,
+]);
+/**
+ * The two routes whose body is a file's bytes: the one exception to "a write is JSON". The server asks the handler
+ * before it reads the body, and the handler reads it as a stream.
+ */
+export const UPLOAD_ROUTES: ReadonlySet<RouteKey> = new Set([
+  `POST ${W}/attachments`,
+  "POST /v1/managers/{manager}/attachments",
+  "POST /v1/drafts/{draft}/attachments",
 ]);
 export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */

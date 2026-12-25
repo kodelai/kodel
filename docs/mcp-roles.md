@@ -21,7 +21,8 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 **`worker`** works a run: `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step`,
 `pipeline_report_result`, `pipeline_ask` (a question to the person from a step, `docs/questions.md`), `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
 `pipeline_feedback`, `pipeline_propose_change`, `pipeline_propose_plugin` (a plugin for the person to develop,
-`docs/plugins.md`), the three attachment tools (`pipeline_attachment_write`,
+`docs/plugins.md`), `pipeline_skill_read` (a skill the run pinned and gives an open step, `docs/skills.md`; only on a
+host whose runs give skills), the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
 attachments), the two CI tools (`pipeline_ci_logs`, the logs of the failed checks of the run's commit, and
 `pipeline_ci_rerun`, which runs them again at most twice per commit, `docs/code-host.md`; only on a host whose runs
@@ -576,6 +577,11 @@ differences are meant:
 - `manager_propose_plugin` proposes a plugin for the person to develop (`docs/plugins.md`, "When an agent proposes a
   plugin"); it needs no right of a project, since nothing is created or started by it, and shows the proposal as a
   card (`show_plugin_proposal` shows it again);
+- `skill_propose_change` proposes a new skill, or a change of one, for a project or for the node (`docs/skills.md`,
+  "Proposals"); like a plugin's proposal it needs no right of a project: no agent is given the skill until a person
+  accepts it. It shows the proposal as a card (`show_skill_proposal` shows it again), from which the person reads the
+  text and accepts or discards it. `skill_read` reads the skills of the node or of a project as they are now (the group
+  `see`), so a change starts from the text there is;
 - `settings_docs` and `settings_get` read the docs of the settings and their values, of the node or of a project
   (`docs/settings.md`); a credential shows only whether it is stored. `settings_propose_change` keeps a proposal of
   settings and shows it as a card (`show_settings_proposal` shows it again), where the person changes values, leaves

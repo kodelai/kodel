@@ -27,7 +27,8 @@
     "./review-model": "./src/review-model.ts",
     "./theme-model": "./src/theme-model.ts",
     "./where-model": "./src/where-model.ts",
-    "./question-model": "./src/question-model.ts"
+    "./question-model": "./src/question-model.ts",
+    "./skill-menu-model": "./src/skill-menu-model.ts"
   },
   "scripts": {
     "pack:npm": "node ../../scripts/build-packages.mjs ui"

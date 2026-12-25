@@ -9,10 +9,12 @@
 import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
+import { CopyIconButton } from "./github-sign-in";
 import { ManagerSettingsSection } from "./manager-settings";
 import { McpAccessSection } from "./mcp-access";
 import { NodeSettingsSection } from "./node-settings";
 import { NodeUpdateSection } from "./node-update";
+import { pairLinkOf } from "./pair-link";
 import { NodePluginsSection } from "./plugin-settings";
 import {
   checkingText,
@@ -240,9 +242,10 @@ function ReadinessSection() {
   );
 }
 
-/** A one-time code for another device (TASK-PSBC): any paired device may bring in another one, for five minutes. */
+/** A one-time link for another device (TASK-PSBC): any paired device may bring in another one, for five minutes. */
 function PairDevice() {
   const api = useClient();
+  const platform = usePlatform();
   const [code, setCode] = useState<{ code: string; expiresAt: number } | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -257,26 +260,52 @@ function PairDevice() {
       setBusy(false);
     }
   };
+  // a link past its time is marked at that moment, not at the next render
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (code === undefined) return;
+    const left = code.expiresAt - Date.now();
+    if (left <= 0) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), left + 50);
+    return () => clearTimeout(timer);
+  }, [code?.expiresAt]);
+  const expired = code !== undefined && Date.now() >= code.expiresAt;
+  // the node this page shows: the desktop names one on another machine, a browser is at its address
+  const link =
+    code === undefined ? undefined : pairLinkOf(platform.remoteNode ?? location.origin, code.code);
+  const shown = link ?? code?.code;
+  const refresh = (
+    <button type="button" class="ws-btn" id="ws-pair-issue" disabled={busy} onClick={issue}>
+      {code === undefined ? "Create link" : "Refresh"}
+    </button>
+  );
   return (
     <section id="ws-pair-device">
       <SectionHead
         title="Devices"
-        lead="A code pairs one more device with this node: the desktop app (Connect a remote node) or a browser at the node's address. It works once, for five minutes."
+        lead="Pair another browser or the desktop app with this node: open the link in a browser, or paste it into Add a node › Connect a remote node in the app. One use, valid for 5 minutes."
       />
-      {code !== undefined ? (
-        <p>
-          <code id="ws-pair-code" class="ws-mono">
-            {code.code}
-          </code>{" "}
-          <span class="ws-faint">
-            until {new Date(code.expiresAt).toLocaleTimeString([], { timeStyle: "short" })}
-          </span>
-        </p>
-      ) : null}
+      {shown !== undefined && code !== undefined ? (
+        <>
+          <div class="ws-pair-row" data-expired={expired ? "true" : undefined}>
+            <div class="ws-pair-field">
+              <code id="ws-pair-code" class="ws-pair-link">
+                {shown}
+              </code>
+              <CopyIconButton text={shown} label="Copy the link" id="ws-pair-copy" />
+            </div>
+            {refresh}
+          </div>
+          <p class={expired ? "ws-pair-when ws-bad" : "ws-pair-when ws-faint"} id="ws-pair-when">
+            {expired
+              ? "Expired. Refresh for a new link."
+              : `Expires at ${new Date(code.expiresAt).toLocaleTimeString([], { timeStyle: "short" })}`}
+          </p>
+        </>
+      ) : (
+        refresh
+      )}
       {error !== undefined ? <p class="ws-bad">{error}</p> : null}
-      <button type="button" class="ws-btn" id="ws-pair-issue" disabled={busy} onClick={issue}>
-        {code === undefined ? "Make a pairing code" : "Make another"}
-      </button>
     </section>
   );
 }

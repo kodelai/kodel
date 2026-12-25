@@ -13,9 +13,11 @@ import type {
   WorkerEngine,
   WorkerView,
 } from "@kodel-ai/node-client";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AnalysisBadge, BacklogLane, Lane, useAnalysis } from "./analyzer";
 import { TASKS_CHANGED_EVENT } from "./approve";
+import { AttachButton, type AttachOps, ChipRow, useAttachments } from "./attachments";
+import { readyIds } from "./attachments-model";
 import {
   BOARD_COLUMN,
   type BoardProject,
@@ -39,7 +41,7 @@ import {
 } from "./board-model";
 import { BoardStart } from "./board-start";
 import { needsLink } from "./connector-needs";
-import { useClient } from "./context";
+import { useClient, usePlatform } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
 import {
@@ -72,6 +74,8 @@ import {
   useQueueView,
   WaitingLimit,
 } from "./queue-ui";
+import { Refreshing, useAgainWhile } from "./refreshing";
+import { useSkills } from "./skills";
 import { RestartButton, useOpenSession } from "./start";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
@@ -92,7 +96,7 @@ const TASKS_SETTLE_MS = 1_500;
 export function useTasks(
   data: NodeData,
   projects: string[],
-): [ReadonlyMap<string, TaskRow[] | undefined>, () => void] {
+): [ReadonlyMap<string, TaskRow[] | undefined>, () => void, boolean] {
   const api = useClient();
   const [tasks, setTasks] = useState<ReadonlyMap<string, TaskRow[] | undefined>>(new Map());
   const [asked, setAsked] = useState(0);
@@ -107,10 +111,27 @@ export function useTasks(
     },
     [],
   );
+  // The projects whose last answer came from what the node kept while it reads the tracker again (GH-181).
+  const waiting = useRef(new Set<string>());
+  const [refreshing, setRefreshing] = useState(false);
   const readProject = useMemo(
     () =>
       tasksReader(
-        (id) => api.tasks(id).then((load) => (load.status === "ready" ? load.rows : undefined)),
+        (id) =>
+          api.tasks(id).then(
+            (load) => {
+              if (load.status === "ready" && load.refreshing === true) waiting.current.add(id);
+              else waiting.current.delete(id);
+              if (mounted.current) setRefreshing(waiting.current.size > 0);
+              return load.status === "ready" ? load.rows : undefined;
+            },
+            (error: unknown) => {
+              // A failed ask ends the wait for this project: the next change of the runs asks again.
+              waiting.current.delete(id);
+              if (mounted.current) setRefreshing(waiting.current.size > 0);
+              throw error;
+            },
+          ),
         (id, rows) => setTasks((old) => tasksAfterRead(old, id, rows)),
         (id) => mounted.current && shown.current.includes(id),
       ),
@@ -119,6 +140,9 @@ export function useTasks(
   const key = projects.join("\n");
   const said = tasksReadKey(data.projects, projects);
   useEffect(() => {
+    // A project the board no longer shows is not waited for.
+    for (const id of [...waiting.current]) if (!projects.includes(id)) waiting.current.delete(id);
+    setRefreshing(waiting.current.size > 0);
     const t = setTimeout(
       () => {
         for (const id of projects) readProject(id);
@@ -138,13 +162,12 @@ export function useTasks(
     window.addEventListener(TASKS_CHANGED_EVENT, again);
     return () => window.removeEventListener(TASKS_CHANGED_EVENT, again);
   }, []);
-  return [
-    tasks,
-    () => {
-      read.current = false;
-      setAsked((n) => n + 1);
-    },
-  ];
+  const again = useCallback(() => {
+    read.current = false;
+    setAsked((n) => n + 1);
+  }, []);
+  useAgainWhile(refreshing, again, tasks);
+  return [tasks, again, refreshing];
 }
 
 /**
@@ -972,7 +995,12 @@ function Composer(props: {
   choice: ManagerChoice;
   setChoice: (choice: ManagerChoice) => void;
   /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the choice. */
-  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
+  onStartManager: (
+    text: string,
+    refs: readonly ManagerRef[],
+    choice: ManagerStart,
+    files?: StartFiles,
+  ) => void;
   /** A worker's session was opened with these words. */
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
@@ -984,6 +1012,23 @@ function Composer(props: {
   const [text, setText] = useDraft(COMPOSER_DRAFT, "", (t) => t.trim() === "");
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  const platform = usePlatform();
+  // The first message's files wait in a draft of their own until the session exists (`docs/attachments.md`).
+  // Kept for the tab: a start that fails, or a reload, brings the same draft's files back as chips.
+  const [draft, setDraftState] = useState(composerDraftId);
+  const setDraft = (id: string) => {
+    keepDraftId(id);
+    setDraftState(id);
+  };
+  const draftOps = useMemo<AttachOps>(
+    () => ({
+      upload: (file, name, opts) => api.draftAttach(draft, file, name, opts),
+      list: () => api.draftAttachments(draft),
+      remove: (att) => api.draftAttachmentRemove(draft, att),
+    }),
+    [draft],
+  );
+  const [dropping, setDropping] = useState(false);
   // A project picked on the left is the one a new session is about, until the person picks another here.
   useEffect(() => {
     if (!filter.all) setProject(filter.project);
@@ -991,6 +1036,17 @@ function Composer(props: {
 
   const worker = mode === "worker";
   const [workerEngines, workerEngine, setWorkerEngine] = useWorkerEngines(worker ? project : "");
+  // The `/` menu: the skills the agent of the session will have (a worker's project, or the node's manager).
+  const skills = useSkills(worker ? { kind: "worker", project } : { kind: "manager" });
+  const filesOn =
+    platform.fileUpload !== false &&
+    // the first message's files go to a draft the node's manager service keeps, for a worker too
+    data.managers !== null &&
+    (worker ? project !== "" : engines !== undefined && engines.length > 0);
+  const attach = useAttachments(draftOps, filesOn, draft);
+  const fileIds = readyIds(attach.chips);
+  const startFiles: StartFiles | undefined =
+    fileIds.length === 0 ? undefined : { draft, attachments: fileIds };
   // A worker is a session of its own, in a worktree of its own: no task and no pipeline unless the person asks it.
   const session = useOpenSession(
     undefined,
@@ -1000,10 +1056,13 @@ function Composer(props: {
     (opened) => {
       const words = text.trim();
       setText("");
+      attach.clear();
+      setDraft(newDraftId());
       data.refreshWorkers(project);
       props.onWorkerOpened(project, opened.wid, words);
     },
     workerEngine,
+    startFiles,
   );
   // An older node has no manager sessions (`null`): its input says so and sends nothing.
   const noEngine = engines !== undefined && engines.length === 0;
@@ -1012,6 +1071,7 @@ function Composer(props: {
   const canSend =
     !busy &&
     !session.busy &&
+    attach.blocked === undefined &&
     text.trim() !== "" &&
     (worker ? project !== "" : managers && !modelMissing);
   const hint = worker
@@ -1032,11 +1092,27 @@ function Composer(props: {
     if (!canSend) return;
     // The words stay in the field's draft until the session exists: a start that fails gives them back.
     if (worker) session.open();
-    else props.onStartManager(text.trim(), refs, startOptions(choice));
+    else props.onStartManager(text.trim(), refs, startOptions(choice), startFiles);
   };
 
   return (
-    <div class="ws-composer">
+    // biome-ignore lint/a11y/noStaticElementInteractions: a drop target for files; the + button is the keyboard way
+    <div
+      class={`ws-composer${dropping ? " ws-filedrop" : ""}`}
+      onDragOver={(e) => {
+        if (!filesOn || e.dataTransfer?.types.includes("Files") !== true) return;
+        e.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        // Leaving a child of the composer is not leaving it.
+        if (e.currentTarget === e.target) setDropping(false);
+      }}
+      onDrop={(e) => {
+        setDropping(false);
+        if (filesOn) attach.onDrop(e);
+      }}
+    >
       {session.sheet}
       <div class="ws-comp">
         <div class="ws-newrow">
@@ -1090,8 +1166,16 @@ function Composer(props: {
           onSend={send}
           canSend={canSend}
           placeholder={worker ? "What should the worker do?" : "Ask the manager…"}
+          skills={skills}
           label={worker ? "Task for a worker" : "Message to the manager"}
           sendLabel={worker ? "Create the task" : "Start a manager session"}
+          {...(filesOn
+            ? {
+                lead: <AttachButton attach={attach} pre="ws-new" disabled={busy || session.busy} />,
+                onPaste: attach.onPaste,
+              }
+            : {})}
+          {...(attach.blocked === undefined ? {} : { sendTitle: attach.blocked })}
           hintId="ws-new-hint"
           {...(hint === undefined ? {} : { hint })}
           {...(worker || !managers ? {} : { tools: <MicButton manager={VOICE_NEW} /> })}
@@ -1127,33 +1211,71 @@ function Composer(props: {
                 ),
               })}
           above={
-            !worker && refs.length > 0 ? (
-              <div class="ws-ctxrow" id="ws-new-refs">
-                {refs.map((r) => (
-                  <span
-                    key={`${r.project}:${r.task}`}
-                    class="ws-ctxchip"
-                    data-ref={`${r.project}/${r.task}`}
-                  >
-                    <span class="ws-mono">{r.task}</span>
-                    <span class="ws-faint">{r.project}</span>
-                    <button
-                      type="button"
-                      class="ws-x"
-                      aria-label={`Take ${r.task} out of the context`}
-                      onClick={() => props.onUnpick(r)}
+            <>
+              <ChipRow attach={attach} pre="ws-new" />
+              {!worker && refs.length > 0 ? (
+                <div class="ws-ctxrow" id="ws-new-refs">
+                  {refs.map((r) => (
+                    <span
+                      key={`${r.project}:${r.task}`}
+                      class="ws-ctxchip"
+                      data-ref={`${r.project}/${r.task}`}
                     >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null
+                      <span class="ws-mono">{r.task}</span>
+                      <span class="ws-faint">{r.project}</span>
+                      <button
+                        type="button"
+                        class="ws-x"
+                        aria-label={`Take ${r.task} out of the context`}
+                        onClick={() => props.onUnpick(r)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </>
           }
         />
       </div>
     </div>
   );
+}
+
+/** A draft's id, made here: 32 hex digits the node keeps the first message's files under. */
+function newDraftId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const DRAFT_ID_KEY = "kodel.composer.draft";
+
+function keepDraftId(id: string): void {
+  try {
+    sessionStorage.setItem(DRAFT_ID_KEY, id);
+  } catch {
+    // no storage: the draft lasts as long as the field
+  }
+}
+
+/** The draft of this tab's field that starts a session; a sent message's files stop waiting in it, so it is reused. */
+function composerDraftId(): string {
+  try {
+    const kept = sessionStorage.getItem(DRAFT_ID_KEY);
+    if (kept !== null && /^[0-9a-f]{32}$/.test(kept)) return kept;
+  } catch {
+    // no storage: a new one
+  }
+  const made = newDraftId();
+  keepDraftId(made);
+  return made;
+}
+
+/** The files of a new session's first message: its draft and their ids. */
+export interface StartFiles {
+  draft: string;
+  attachments: string[];
 }
 
 /** The engine picked last for a worker session, kept on this device. */
@@ -1290,14 +1412,19 @@ export const COMPOSER_DRAFT = "composer";
 export function Home(props: {
   data: NodeData;
   filter: ProjectFilter;
-  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
+  onStartManager: (
+    text: string,
+    refs: readonly ManagerRef[],
+    choice: ManagerStart,
+    files?: StartFiles,
+  ) => void;
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const { data, filter } = props;
   const projects = data.projects
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
-  const [tasks] = useTasks(data, projects);
+  const [tasks, , refreshing] = useTasks(data, projects);
   const startsEmpty = useEmptyBoard(data, filter, tasks);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
@@ -1334,6 +1461,7 @@ export function Home(props: {
       <header class="ws-head" data-tauri-drag-region>
         <h1>New session</h1>
         <span class="ws-faint">{filter.all ? "all projects" : filter.project}</span>
+        <Refreshing on={refreshing} />
         <span class="ws-sp" />
         {canCreate ? (
           <button

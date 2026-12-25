@@ -12,6 +12,13 @@
  * element when this kodel does not know the value: the element is kept with `disabled` saying why. Inside
  * `permissions` an unknown value is always an error: a permission cannot be understood "roughly".
  */
+
+import {
+  SKILL_AGENT_NAME_MAX,
+  SKILL_SOURCE_WORDS,
+  skillAgentName,
+  skillNameProblem,
+} from "../skills";
 import type { TaskAdapterCapabilities } from "../tasks";
 import type { PluginManifest, PluginToolDecl } from "./manifest";
 import { CODE_HOST, isInsidePath, isRecord, stringList } from "./manifest-shared";
@@ -65,7 +72,7 @@ export const MANIFEST_V2_LIMITS = {
   title: 60,
   description: 200,
   version: 64,
-  tools: 32,
+  tools: 64,
   toolDescription: 1_000,
   /** `<id>__<tool>`: what an agent sees before its engine's own prefix, the same for every engine. */
   toolFullName: 48,
@@ -120,7 +127,7 @@ export const SIDECAR_PLATFORMS = [
   "darwin-arm64",
   "win32-x64",
 ] as const;
-export const PLUGIN_CATEGORIES = ["tools", "tasks", "steps", "checks", "ui"] as const;
+export const PLUGIN_CATEGORIES = ["tools", "tasks", "steps", "checks", "ui", "skills"] as const;
 
 /** A sign-in of a plugin (`auth[]`, section 6). */
 export interface PluginAuthDecl {
@@ -159,7 +166,20 @@ export interface PluginStepDecl {
   outcomes: PluginStepOutcome[];
   /** The plugin's own tools the step gives its agent, as `<id>.<tool>`. */
   tools: string[];
+  /** The plugin's own skills the step hands its agent at every attempt, as `<id>.<skill>` (`docs/skills.md`). */
+  skills?: string[];
   disabled?: string;
+}
+
+/** A skill a plugin brings (`skills[]`, `docs/skills.md`): a folder of the plugin with a `SKILL.md`. */
+export interface PluginSkillDecl {
+  /** The skill's name; its frontmatter says the same, the agent sees `<id>-<name>`. */
+  name: string;
+  /** Its folder, relative to the plugin's. */
+  path: string;
+  roles: ("worker" | "manager")[];
+  /** Given only where a pipeline names it, never implicitly. */
+  explicit?: boolean;
 }
 
 /** A kind of check a plugin adds (`checks[]`, section 11): `<id>.<name>` in a pipeline. */
@@ -218,7 +238,39 @@ export interface PluginSidecarDecl {
     docker?: PluginSidecarImage;
     server?: PluginSidecarImage;
   };
+  /**
+   * Whose it is: `session` (one process per agent session, gone with it; the default) or `workspace` (one process per
+   * workspace, shared by its sessions and runs, started and stopped by `lifetime`).
+   */
+  scope?: "session" | "workspace";
+  /** When a workspace's sidecar starts and stops (`scope: "workspace"`); the node clamps it to its limits. */
+  lifetime?: PluginSidecarLifetime;
 }
+
+/** What keeps a workspace's sidecar running, apart from its idle time. */
+export const SIDECAR_KEEPS = ["session", "watched", "held", "asked"] as const;
+export type SidecarKeep = (typeof SIDECAR_KEEPS)[number];
+
+/** The lifetime of a workspace's sidecar. */
+export interface PluginSidecarLifetime {
+  /** `on_call`: at the first call of one of its tools; a person may also start it from the window. */
+  start: "on_call";
+  /** How long it runs with nothing that keeps it. */
+  idle_stop_s: number;
+  /**
+   * What keeps it: a session that is connected, a window that watches its screen, a person that drives it, an agent's
+   * request that waits for the person.
+   */
+  keep_while: SidecarKeep[];
+}
+
+/** A lifetime's bounds, and what a manifest that names none gets. */
+export const SIDECAR_LIFETIME_LIMITS = { idle_min_s: 60, idle_max_s: 7 * 24 * 3600 } as const;
+export const SIDECAR_LIFETIME_DEFAULT: PluginSidecarLifetime = {
+  start: "on_call",
+  idle_stop_s: 30 * 60,
+  keep_while: ["session", "watched", "held", "asked"],
+};
 
 /** For people and the catalog: changes nothing in how the plugin works. */
 export interface PluginMeta {
@@ -242,9 +294,11 @@ const TOP_KEYS = new Set([
   "description",
   "permissions",
   "options",
+  "step_options",
   "auth",
   "tools",
   "dynamic_tools",
+  "skills",
   "tasks",
   "code",
   "steps",
@@ -277,6 +331,7 @@ const SURFACES_V2 = [
   "code",
   "tools",
   "dynamic_tools",
+  "skills",
   "steps",
   "checks",
   "step_cards",
@@ -857,7 +912,73 @@ function readCapabilities(r: Reading, value: unknown): TaskAdapterCapabilities |
 
 // ------------------------------------------------------------------------------------------ steps, checks
 
-function readSteps(r: Reading, value: unknown, tools: PluginToolDecl[]): PluginStepDecl[] {
+/** `skills[]`: each a folder of the plugin, its roles, whether it is given only where named. */
+function readSkills(r: Reading, value: unknown): PluginSkillDecl[] {
+  const out: PluginSkillDecl[] = [];
+  // A pipeline names a skill by its source: a plugin of these ids would take a word of kodel's own.
+  if (r.id !== undefined && (SKILL_SOURCE_WORDS as readonly string[]).includes(r.id)) {
+    r.issues.push(
+      `skills: "${r.id}" names a source of skills of kodel's own; a plugin with skills takes another id`,
+    );
+    return out;
+  }
+  const seen = new Set<string>();
+  list(r, "skills", value, 50).forEach((e, i) => {
+    const at = `skills[${i}]`;
+    if (!isRecord(e)) {
+      r.issues.push(`${at} must be an object`);
+      return;
+    }
+    strictKeys(r, at, e, ["name", "path", "roles", "explicit"]);
+    const name = typeof e.name === "string" ? e.name : "";
+    const bad = skillNameProblem(name);
+    if (bad !== undefined) {
+      r.issues.push(`${at}.name: ${bad}`);
+      return;
+    }
+    if (seen.has(name)) {
+      r.issues.push(`${at}.name: "${name}" is declared twice`);
+      return;
+    }
+    seen.add(name);
+    if (r.id !== undefined && skillAgentName("plugin", name, r.id).length > SKILL_AGENT_NAME_MAX) {
+      r.issues.push(
+        `${at}.name: an agent sees it as ${skillAgentName("plugin", name, r.id)}, longer than ${SKILL_AGENT_NAME_MAX}`,
+      );
+      return;
+    }
+    if (typeof e.path !== "string" || !isInsidePath(e.path)) {
+      r.issues.push(`${at}.path must be a folder inside the plugin's folder`);
+      return;
+    }
+    if (
+      !Array.isArray(e.roles) ||
+      e.roles.length === 0 ||
+      !e.roles.every((x) => x === "worker" || x === "manager")
+    ) {
+      r.issues.push(`${at}.roles must list who is offered it: worker, manager or both`);
+      return;
+    }
+    if (e.explicit !== undefined && typeof e.explicit !== "boolean") {
+      r.issues.push(`${at}.explicit must be true or false`);
+      return;
+    }
+    out.push({
+      name,
+      path: e.path,
+      roles: [...new Set(e.roles as ("worker" | "manager")[])],
+      ...(e.explicit === true ? { explicit: true } : {}),
+    });
+  });
+  return out;
+}
+
+function readSteps(
+  r: Reading,
+  value: unknown,
+  tools: PluginToolDecl[],
+  skills: PluginSkillDecl[] = [],
+): PluginStepDecl[] {
   const out: PluginStepDecl[] = [];
   const seen = new Set<string>();
   list(r, "steps", value, MANIFEST_V2_LIMITS.steps).forEach((e, i) => {
@@ -883,7 +1004,16 @@ function readSteps(r: Reading, value: unknown, tools: PluginToolDecl[]): PluginS
       out.push(step);
       return;
     }
-    strictKeys(r, at, e, ["name", "base", "title", "description", "settings", "outcomes", "tools"]);
+    strictKeys(r, at, e, [
+      "name",
+      "base",
+      "title",
+      "description",
+      "settings",
+      "outcomes",
+      "tools",
+      "skills",
+    ]);
     const settings = schema(r, `${at}.settings`, e.settings, "schema");
     if (settings) step.settings = settings;
     if (e.outcomes !== undefined) {
@@ -927,6 +1057,25 @@ function readSteps(r: Reading, value: unknown, tools: PluginToolDecl[]): PluginS
           r.issues.push(`${at}.tools[${k}]: the plugin declares no tool "${own}"`);
         } else if (!step.tools.includes(`${r.id}.${own}`)) step.tools.push(`${r.id}.${own}`);
       });
+    }
+    if (e.skills !== undefined) {
+      const own: string[] = [];
+      list(r, `${at}.skills`, e.skills, 20).forEach((t, k) => {
+        const m = typeof t === "string" ? /^([a-z][a-z0-9-]*)\.([a-z][a-z0-9-]*)$/.exec(t) : null;
+        const name = m && (m[1] === "self" || m[1] === r.id) ? m[2] : undefined;
+        if (name === undefined) {
+          r.issues.push(
+            `${at}.skills[${k}]: ${JSON.stringify(t)} is not a skill of this plugin (self.<skill>); a pipeline names other skills in its own skills`,
+          );
+        } else if (!skills.some((x) => x.name === name)) {
+          r.issues.push(`${at}.skills[${k}]: the plugin declares no skill "${name}"`);
+        } else if (!skills.some((x) => x.name === name && x.roles.includes("worker"))) {
+          r.issues.push(
+            `${at}.skills[${k}]: the skill "${name}" is not offered to a worker (roles)`,
+          );
+        } else if (!own.includes(`${r.id}.${name}`)) own.push(`${r.id}.${name}`);
+      });
+      if (own.length > 0) step.skills = own;
     }
     out.push(step);
   });
@@ -1107,7 +1256,7 @@ function readSidecar(
     r.issues.push("sidecar must be an object");
     return undefined;
   }
-  strictKeys(r, "sidecar", value, ["entry", "install", "sandbox"]);
+  strictKeys(r, "sidecar", value, ["entry", "install", "sandbox", "scope", "lifetime"]);
   if (permissions?.sidecar !== true) {
     r.issues.push("sidecar runs programs beside the agent: it needs the permission sidecar");
   }
@@ -1149,6 +1298,17 @@ function readSidecar(
       r.issues.push("sidecar.sandbox names no kind of sandbox: the sidecar would run nowhere");
   }
   const out: PluginSidecarDecl = { entry: entry as string, sandbox };
+  if (value.scope !== undefined) {
+    if (value.scope !== "session" && value.scope !== "workspace")
+      r.issues.push('sidecar.scope must be "session" or "workspace"');
+    else out.scope = value.scope;
+  }
+  if (value.lifetime !== undefined) {
+    const life = readLifetime(r, value.lifetime);
+    if (out.scope !== "workspace")
+      r.issues.push('sidecar.lifetime is for a workspace\'s sidecar ("scope": "workspace")');
+    else if (life !== undefined) out.lifetime = life;
+  }
   if (value.install !== undefined) {
     const install = value.install;
     if (!isRecord(install)) {
@@ -1224,6 +1384,44 @@ function readSidecar(
     if (label !== undefined) {
       out.install = { label, command: command as string[], network, outputs };
     }
+  }
+  return out;
+}
+
+function readLifetime(r: Reading, value: unknown): PluginSidecarLifetime | undefined {
+  if (!isRecord(value)) {
+    r.issues.push("sidecar.lifetime must be an object: { start, idle_stop_s, keep_while }");
+    return undefined;
+  }
+  strictKeys(r, "sidecar.lifetime", value, ["start", "idle_stop_s", "keep_while"]);
+  const out: PluginSidecarLifetime = { ...SIDECAR_LIFETIME_DEFAULT };
+  if (value.start !== undefined) {
+    if (value.start !== "on_call") r.issues.push('sidecar.lifetime.start must be "on_call"');
+  }
+  if (value.idle_stop_s !== undefined) {
+    const s = value.idle_stop_s;
+    if (
+      typeof s !== "number" ||
+      !Number.isInteger(s) ||
+      s < SIDECAR_LIFETIME_LIMITS.idle_min_s ||
+      s > SIDECAR_LIFETIME_LIMITS.idle_max_s
+    ) {
+      r.issues.push(
+        `sidecar.lifetime.idle_stop_s must be whole seconds from ${SIDECAR_LIFETIME_LIMITS.idle_min_s} to ${SIDECAR_LIFETIME_LIMITS.idle_max_s}`,
+      );
+    } else out.idle_stop_s = s;
+  }
+  if (value.keep_while !== undefined) {
+    const k = value.keep_while;
+    if (
+      !Array.isArray(k) ||
+      k.some((x) => !(SIDECAR_KEEPS as readonly unknown[]).includes(x)) ||
+      new Set(k).size !== k.length
+    ) {
+      r.issues.push(
+        `sidecar.lifetime.keep_while must list some of ${SIDECAR_KEEPS.join(", ")}, once each`,
+      );
+    } else out.keep_while = k as SidecarKeep[];
   }
   return out;
 }
@@ -1351,6 +1549,9 @@ export function readManifestV2(
   if (title !== undefined) out.title = title;
   if (description !== undefined) out.description = description;
   if (options) out.options = options;
+  // What a pipeline's step may set for the plugin (`plugins: { <id>: … }`): no secret, no scope, only plain values.
+  const stepOptions = schema(r, "step_options", raw.step_options, "schema");
+  if (stepOptions) out.step_options = stepOptions;
   if (raw.permissions !== undefined) {
     // A reference to an option needs the options; with a broken options schema it reads as unknown, which the
     // options' own issues already explain.
@@ -1385,7 +1586,9 @@ export function readManifestV2(
       else out.code = { hosts };
     }
   }
-  if (raw.steps !== undefined) out.steps = readSteps(r, raw.steps, tools);
+  const skills = raw.skills === undefined ? [] : readSkills(r, raw.skills);
+  if (raw.skills !== undefined) out.skills = skills;
+  if (raw.steps !== undefined) out.steps = readSteps(r, raw.steps, tools, skills);
   if (raw.checks !== undefined) out.checks = readChecks(r, raw.checks);
   for (const kind of PLACE_KINDS) {
     if (raw[kind] !== undefined) out[kind] = readPlaces(r, kind, raw[kind], out.permissions);
@@ -1423,7 +1626,8 @@ export function readManifestV2(
         ? ["pages (html)"]
         : []),
     ];
-    if (needs.length > 0 || raw.sidecar === undefined) {
+    // A plugin of skills alone runs nothing: its folders are read, never executed.
+    if (needs.length > 0 || (raw.sidecar === undefined && skills.length === 0)) {
       issues.push(
         `entry is required: the plugin's own process serves ${needs.length > 0 ? needs.join(", ") : "it"}`,
       );

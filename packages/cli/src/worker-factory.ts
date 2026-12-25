@@ -60,7 +60,13 @@ export async function workerServedTools(dataDir: string): Promise<string[]> {
     available: [
       // Attachments included, as the local host keeps them: a worker that could not call their tools
       // could never satisfy an `attachment` check.
-      ...toolsFor({ taskLink: opened?.runLink !== undefined, attachments: true, code: true }),
+      // Skills too: the local host's runs give them, and an issued one is read with `pipeline_skill_read`.
+      ...toolsFor({
+        taskLink: opened?.runLink !== undefined,
+        attachments: true,
+        skills: true,
+        code: true,
+      }),
       ...HISTORY_TOOLS,
       ...MANAGER_TOOLS,
       ...(opened === undefined

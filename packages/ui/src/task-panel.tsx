@@ -6,7 +6,7 @@
  * project is open, and reads it again when the project's runs change.
  */
 import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { TaskAnalysis } from "./analyzer";
 import { ApproveButton } from "./approve";
 import { useClient } from "./context";
@@ -14,6 +14,7 @@ import { Markdown, TitleText } from "./md";
 import { PLAIN_TEXT } from "./prompt";
 import { PublishButton } from "./publish";
 import { ReadAgain } from "./read-again";
+import { Refreshing, useAgainWhile } from "./refreshing";
 import { nameOf } from "./run";
 import { alreadyRun, StartButton } from "./start";
 import { clockOf } from "./task-feed-model";
@@ -84,6 +85,13 @@ export function TaskPanel(props: {
   );
   useEffect(() => () => reader.stop(), [reader]);
   useEffect(() => reader.ask(), [reader, props.sessions, asked]);
+  // The node answered from what it kept and reads the tracker again: ask once more shortly (GH-181).
+  const refreshing = slot.status === "ready" && slot.refreshing === true;
+  useAgainWhile(
+    refreshing,
+    useCallback(() => setAsked((n) => n + 1), []),
+    slot,
+  );
 
   if (slot.status === "loading") return <p class="ws-faint">Loading…</p>;
   if (slot.status === "failed") return <p class="ws-bad">{slot.message}</p>;
@@ -119,6 +127,7 @@ export function TaskPanel(props: {
         <span class={`ws-pill p-task-${card.state}`}>{card.status}</span>
         {card.priority ? <span>{card.priority}</span> : null}
         {project ? <span class="ws-faint">{project}</span> : null}
+        <Refreshing on={refreshing} />
         <span class="ws-sp" />
         {latest !== undefined ? (
           <button

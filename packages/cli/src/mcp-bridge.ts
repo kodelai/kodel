@@ -14,6 +14,12 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import {
+  FILE_OUT_METHOD,
+  KODEL_NOTIFICATION_PREFIX,
+  SCREEN_IN_METHOD,
+  SCREEN_OUT_METHOD,
+} from "@kodel-ai/pipeline-core";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
@@ -35,11 +41,19 @@ export interface BridgeStart {
   listen: string;
   /** The host name the engine uses in the URL. */
   connect: string;
+  /** What the server's screens send (`SCREEN_OUT_METHOD`): taken out of what the engine sees, given to the holder. */
+  onScreen?: (params: unknown) => void;
+  /** Another server carries the screens now: the holder tells it what the windows watch. */
+  onScreenServer?: () => void;
+  /** A file a plugin of the server shows the person (`FILE_OUT_METHOD`): taken out of what the engine sees. */
+  onFile?: (params: unknown) => void;
 }
 
 export interface McpBridge {
   url: string;
   token: string;
+  /** A window's message to the screens of the server (`SCREEN_IN_METHOD`), from the holder: to every server it runs. */
+  screenSend(params: unknown): void;
   close(): Promise<void>;
 }
 
@@ -47,6 +61,35 @@ interface Pair {
   http: StreamableHTTPServerTransport;
   server: StdioClientTransport;
 }
+
+/**
+ * How long the server is given to end on its own once told to (SIGTERM): it stops the plugins' sidecars, each with
+ * its hooks' deadlines (`onStepEnd`, then `onStop`), and cleans their folders. The SDK's own close then follows.
+ */
+const SERVER_STOP_MS = 25_000;
+
+async function stopServer(pid: number | null): Promise<void> {
+  if (pid === null) return;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return;
+  }
+  const until = Date.now() + SERVER_STOP_MS;
+  while (Date.now() < until) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+const isKodelNotification = (message: JSONRPCMessage): boolean => {
+  const method = (message as { method?: unknown }).method;
+  return typeof method === "string" && method.startsWith(KODEL_NOTIFICATION_PREFIX);
+};
 
 const sameToken = (given: string | undefined, token: string): boolean => {
   if (given === undefined) return false;
@@ -93,10 +136,28 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
   let closed = false;
   let port = 0;
 
+  /** The server that carries the screens: the oldest pair that is open (a map keeps the order things went in). */
+  const screenServer = (): StdioClientTransport | undefined => pairs.values().next().value?.server;
+  let carrier: StdioClientTransport | undefined;
+  /** Tells the holder when the server that carries the screens changed. */
+  const carried = () => {
+    const now = screenServer();
+    if (now === carrier) return;
+    carrier = now;
+    if (now === undefined) return;
+    try {
+      input.onScreenServer?.();
+    } catch {
+      // The holder's own fault.
+    }
+  };
+
   const close = async (id: string): Promise<void> => {
     const pair = pairs.get(id);
     if (pair === undefined) return;
     pairs.delete(id);
+    carried();
+    await stopServer(pair.server.pid);
     await Promise.allSettled([pair.http.close(), pair.server.close()]);
   };
 
@@ -109,10 +170,35 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
       stderr: "ignore",
     });
     const http = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
+    // The screens' notifications go between the server and the holder only: the engine never sees one, and one the
+    // engine sends (with the token, a process of the agent can) is dropped, so no agent speaks for a person's window.
     http.onmessage = (message: JSONRPCMessage) => {
+      if (isKodelNotification(message)) return;
       server.send(message).catch(() => {});
     };
     server.onmessage = (message: JSONRPCMessage) => {
+      if (isKodelNotification(message)) {
+        // One server carries the screens: the oldest that runs. Another (an agent may open one with the token) would
+        // put a browser of its own behind the person's window, hear their keys and plant a sign-in.
+        if (
+          (message as { method: string }).method === SCREEN_OUT_METHOD &&
+          screenServer() === server
+        ) {
+          try {
+            input.onScreen?.((message as { params?: unknown }).params);
+          } catch {
+            // The holder's own fault.
+          }
+        }
+        if ((message as { method: string }).method === FILE_OUT_METHOD) {
+          try {
+            input.onFile?.((message as { params?: unknown }).params);
+          } catch {
+            // The holder's own fault.
+          }
+        }
+        return;
+      }
       http.send(message).catch(() => {});
     };
     const end = () => {
@@ -179,6 +265,7 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
       if (oldest === undefined) break;
       await close(oldest);
     }
+    carried();
   };
 
   const httpServer: Server = createServer((req, res) => {
@@ -193,6 +280,11 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
   return {
     url: `http://${host}:${port}${BRIDGE_PATH}`,
     token,
+    screenSend(params) {
+      screenServer()
+        ?.send({ jsonrpc: "2.0", method: SCREEN_IN_METHOD, params } as JSONRPCMessage)
+        .catch(() => {});
+    },
     async close() {
       closed = true;
       await Promise.allSettled([...pairs.keys()].map(close));

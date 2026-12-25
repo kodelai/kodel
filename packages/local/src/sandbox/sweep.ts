@@ -17,7 +17,14 @@ import {
   WORKSPACE_IMAGE_REPO,
 } from "./docker-prepare";
 import { liveLeases } from "./leases";
-import { AREA_MARKER, isInside, PRIVATE_HOMES, privateHomeFor, readPlainFile } from "./policy";
+import {
+  AREA_MARKER,
+  isInside,
+  PRIVATE_HOMES,
+  privateHomeFor,
+  readPlainFile,
+  SIDECAR_AREAS,
+} from "./policy";
 
 /** A home with no marker yet may be one being made right now: left alone while this young. */
 const YOUNG_MS = 60 * 60_000;
@@ -214,8 +221,53 @@ export function sweepWorkspaceImages(
   return removed;
 }
 
+/** The folder of a sidecar's area where each process that holds it leaves a file named by its pid. */
+export const SIDECAR_HOLDERS = ".holders";
+/** A sidecar's area younger than this is left alone: its first holder may be about to mark it. */
+const SIDECAR_YOUNG_MS = 60_000;
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/**
+ * Removes the areas of plugins' sidecars (a browser's profile) that no live process holds: a worker's server that was
+ * killed before it stopped its sidecars leaves them. Returns how many.
+ */
+export function sweepSidecarAreas(stateBase: string, now: number = Date.now()): number {
+  const base = join(stateBase, SIDECAR_AREAS);
+  if (!existsSync(base)) return 0;
+  let removed = 0;
+  for (const name of readdirSync(base)) {
+    const dir = join(base, name);
+    if (!isInside(base, dir)) continue;
+    let holders: string[] = [];
+    try {
+      holders = readdirSync(join(dir, SIDECAR_HOLDERS));
+    } catch {
+      holders = [];
+    }
+    if (holders.some((h) => /^\d+$/.test(h) && alive(Number(h)))) continue;
+    try {
+      if (now - statSync(dir).mtimeMs < SIDECAR_YOUNG_MS) continue;
+    } catch {
+      continue;
+    }
+    rmSync(dir, { recursive: true, force: true });
+    removed++;
+  }
+  return removed;
+}
+
 export interface SweepResult {
   homes: number;
+  /** The areas of sidecars no live process holds. */
+  sidecars: number;
   containers: number;
   envFiles: number;
   /** The images of workspaces that are gone, and the containers of preparations that died (TASK-8K3T). */
@@ -228,6 +280,7 @@ export function sweepSandbox(
   live: (workspaceId: string) => boolean = () => true,
 ): SweepResult {
   return {
+    sidecars: sweepSidecarAreas(stateBase),
     homes: sweepPrivateHomes(stateBase),
     envFiles: sweepDockerEnvFiles(stateBase),
     containers: sweepDockerContainers(stateBase, deps) + sweepPrepContainers(stateBase, deps),

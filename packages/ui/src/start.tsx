@@ -210,6 +210,8 @@ export function useOpenSession(
   onOpened: (worker: WorkerView) => void,
   /** The engine the person picked; the node's default when absent. */
   engine?: string,
+  /** Files of the first message, uploaded to a draft. */
+  files?: { draft: string; attachments: string[] },
 ): { open: () => void; busy: boolean; sheet: ComponentChildren } {
   const api = useClient();
   const [ask, setAsk] = useState<{ flow: number; diffs: EngineDiff[]; id: string } | undefined>();
@@ -224,6 +226,7 @@ export function useOpenSession(
           text,
           ...(taskKey === undefined ? {} : { task: taskKey }),
           ...(engine === undefined ? {} : { engine }),
+          ...(files === undefined ? {} : { draft: files.draft, attachments: files.attachments }),
           request_id: id,
           ...(flow ? { flow: flow.flow } : {}),
         },

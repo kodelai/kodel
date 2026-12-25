@@ -44,6 +44,8 @@ export interface Fake {
   prepared: { wid: string; sharedWith?: string }[];
   discarded: WorkerWorkdir[];
   sends: [string, string][];
+  /** What each send carried besides the text (its files). */
+  sendOpts: unknown[];
   interrupts: string[];
   stops: string[];
   /** What the next `engines()` returns, or throws. */
@@ -72,6 +74,7 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
     prepared: [],
     discarded: [],
     sends: [],
+    sendOpts: [],
     interrupts: [],
     stops: [],
     engines: { found: COMMITTED },
@@ -113,8 +116,9 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
         };
         return row.status;
       },
-      async send(id, text) {
+      async send(id, text, opts) {
         f.sends.push([id, text]);
+        f.sendOpts.push(opts);
         return { bytes: text.length };
       },
       async interrupt(id) {

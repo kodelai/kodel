@@ -458,7 +458,13 @@ export interface WinRef {
     /** A plugin installed on the node (TASK-Y5R7, task 5), by its id: its one record, no project. */
     | "installed-plugin"
     /** A panel of a plugin (TASK-RDET part 3): `<run> <plugin> <name> <args as a query>`, by `panelWinId`. */
-    | "plugin-panel";
+    | "plugin-panel"
+    /** A skill of the project or the node in its form (`docs/skills.md`): `new`, or its ref (`project.x`, `node.x`). */
+    | "skill"
+    /** A skill an agent proposed (`docs/skills.md`, "Proposals"), by its id: the node's, no project. */
+    | "skill-proposal"
+    /** The live screen of a plugin's sidecar (the browser beside an agent), by `screenWinId`. */
+    | "screen";
   id: string;
   project?: string;
 }

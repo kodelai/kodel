@@ -188,6 +188,8 @@ const withoutAttachments = (names: readonly string[]) =>
     (n) =>
       !n.startsWith("pipeline_attachment_") &&
       !n.startsWith("pipeline_ci_") &&
+      // Given by a host whose runs give skills: none outside a project.
+      n !== "pipeline_skill_read" &&
       !n.startsWith("workspace_"),
   );
 /** None of these configs sets `decisions.agent.start_task` or `stop_agent`, so the acting tools are not served. */
@@ -273,6 +275,7 @@ describe("5m9d a server serves exactly its set", () => {
         "pipeline_docs",
         "pipeline_resolve",
         "pipeline_plan",
+        "pipeline_skill_read",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
         "pipeline_ci_logs",
@@ -310,6 +313,7 @@ describe("5m9d a server serves exactly its set", () => {
         expected.filter(
           (name) =>
             name !== "pipeline_plan" &&
+            name !== "pipeline_skill_read" &&
             name !== "pipeline_ci_logs" &&
             name !== "workspace_list_ports",
         ),
@@ -813,6 +817,8 @@ describe("5m9d a server that only reads", () => {
             "manager_gate_changes",
             "pipeline_attachment_list",
             "pipeline_attachment_read",
+            // Reads a skill a run pinned, which this test has none of.
+            "pipeline_skill_read",
             // Asks the code host of a run, which this project has none of.
             "pipeline_ci_logs",
             // Asks the node's workspace of a run.

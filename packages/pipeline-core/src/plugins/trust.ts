@@ -28,7 +28,7 @@ export type PluginFrom =
 export const PLUGIN_VERSION_REF = /^plugin:([a-z][a-z0-9-]{1,30})@v([1-9][0-9]{0,5})$/;
 
 /** The plugins that ship inside kodel, by the name `builtin:<name>` gives. */
-export const BUILTIN_PLUGINS = ["github"] as const;
+export const BUILTIN_PLUGINS = ["github", "browser"] as const;
 
 /**
  * Parse the `from` of a source entry: `builtin:<name>`, `plugin:<id>@v<N>`, `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
@@ -209,6 +209,8 @@ export interface TrustSummary {
   tools?: string[];
   /** Its kinds of steps, with the manifest's title and description of each. */
   steps?: { name: string; title?: string; description?: string }[];
+  /** Its skills (`docs/skills.md`): instructions agents follow, by name, with who is offered each. */
+  skills?: { name: string; roles: ("worker" | "manager")[]; explicit?: boolean }[];
   /** What the tracker can do, as a person reads it. */
   capabilities?: string[];
   /** The hosts of the remotes its code host serves (`github.com`). */
@@ -252,6 +254,12 @@ export function trustSummary(input: {
   if (m.title !== undefined) summary.title = m.title;
   if (m.description !== undefined) summary.description = m.description;
   if (m.tools !== undefined && m.tools.length > 0) summary.tools = m.tools.map((t) => t.name);
+  if (m.skills !== undefined && m.skills.length > 0)
+    summary.skills = m.skills.map((s) => ({
+      name: s.name,
+      roles: s.roles,
+      ...(s.explicit === true ? { explicit: true } : {}),
+    }));
   if (m.steps !== undefined && m.steps.length > 0)
     summary.steps = m.steps.map((s) => ({
       name: s.name,

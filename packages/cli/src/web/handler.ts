@@ -41,6 +41,10 @@ import {
   type RunOverrideView,
   type RunSkipView,
   type RunStopView,
+  type SkillEditView,
+  type SkillProposalView,
+  type SkillSaveBody,
+  type SkillsAnswer,
   type TaskDraftView,
   type WebDiff,
   type WebDiffRow,
@@ -169,14 +173,41 @@ import {
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
+  UPLOAD_ROUTES,
   VOICE_ROUTES,
 } from "./scope";
+import { sidecarStartBody } from "./sidecar-jobs";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
+import type { WorkspaceScreens } from "./workspace-screens";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
 export const COOKIE = "kodel_device";
+/** A person accepts the committed version of a project's skill. */
+const skillAcceptBody = z
+  .object({ name: z.string().min(2).max(41), version: z.string().regex(/^[0-9a-f]{64}$/) })
+  .strict();
+
+/** A person saves a skill they wrote or changed in the form. */
+const skillSaveBody = z
+  .object({
+    scope: z.enum(["project", "node"]),
+    name: z.string().min(1).max(64),
+    description: z.string().max(1024),
+    roles: z
+      .array(z.enum(["worker", "manager"]))
+      .min(1)
+      .max(2),
+    explicit: z.boolean().optional(),
+    body: z.string().max(48 * 1024),
+    version: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+  })
+  .strict();
+
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
 /** Failed pairings an address may make in a window, and in all. */
 const PAIR_LIMIT_PER_IP = 10;
@@ -272,6 +303,12 @@ export interface WebApi {
   /** The project's tasks, as the terminal reads them; absent when the server reads none. */
   tasks?(): Promise<TasksLoad>;
   task?(key: string): Promise<CardSlot>;
+  /**
+   * The same reads past what the node keeps for its windows (GH-181): what the node decides by (the queue, a cancel,
+   * the analyzer) must be the tracker's answer now. Absent where `tasks` and `task` keep nothing.
+   */
+  tasksNow?(): Promise<TasksLoad>;
+  taskNow?(key: string): Promise<CardSlot>;
   addTaskComment?(key: string, text: string): Promise<void>;
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
   /** A person's publish of a task to another task source (`kodel task publish`); absent where nothing is written. */
@@ -409,6 +446,8 @@ export interface WebApi {
    */
   agentSession?: WebAgent["agentSession"];
   agentEvents?: WebAgent["agentEvents"];
+  /** The live screen of a plugin's sidecar beside that agent (served by `server.ts` as a WebSocket). */
+  agentScreen?: WebAgent["agentScreen"];
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
@@ -443,6 +482,8 @@ export interface WebApi {
    * for one the project does not have; absent where the server reads none (the demo).
    */
   workspaces?: WebWorkspaces;
+  /** The browser a workspace's sessions share: listed, started and watched with no session. */
+  workspaceScreens?: WorkspaceScreens;
   /** The repositories of the project (TASK-WS): read, and a person's adding and taking out. Absent: not served here. */
   repositories?: WebRepositories;
   /** The forwarded ports of its workspaces (TASK-WS): read, and the person's links, closing and sharing. */
@@ -452,6 +493,16 @@ export interface WebApi {
    * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
    */
   pipelines?: WebPipelines;
+  /** The project's skills for a role (`docs/skills.md`). Absent where the server reads none (the demo). */
+  skills?: {
+    list(role?: "worker" | "manager"): Promise<SkillsAnswer>;
+    /** A person accepts the committed version of a project's skill. */
+    accept(name: string, version: string): Promise<{ ref: string; hash: string }>;
+    /** A project's or the node's skill as the form edits it; undefined, none or not readable. */
+    editable?(scope: "project" | "node", name: string): Promise<SkillEditView | undefined>;
+    /** A person writes a skill: a new one, or a change of the version they opened. */
+    save?(body: SkillSaveBody): Promise<{ ref: string; commit?: string }>;
+  };
 }
 
 /** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
@@ -498,6 +549,12 @@ export interface HandlerOptions {
   dictation?: NodeDictation;
   /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
   settings?: SettingsService;
+  /** The skills agents proposed (`docs/skills.md`); without it those routes answer 404. */
+  skillProposals?: {
+    list(): Promise<SkillProposalView[]>;
+    accept(id: string): Promise<{ ref: string; commit?: string }>;
+    discard(id: string): Promise<boolean>;
+  };
   /** What was said with the voice of each conversation. */
   talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
@@ -730,6 +787,7 @@ function redactCard(slot: CardSlot, redactText: (text: string) => string): CardS
   const c = slot.card;
   return {
     status: "ready",
+    ...(slot.refreshing === true ? { refreshing: true } : {}),
     card: {
       ...c,
       title: redactText(c.title),
@@ -906,16 +964,29 @@ const managerRefs = z
   .array(z.object({ project: z.string().min(1).max(100), task: z.string().min(1).max(100) }))
   .max(20)
   .optional();
+/** The ids of files uploaded for a message (`docs/attachments.md`): at most five, each an id the node made. */
+const attachmentIds = z
+  .array(z.string().regex(/^[0-9a-f]{32}$/))
+  .max(5)
+  .optional();
+/** The id of a draft the window made for the first message of a new session, and the files uploaded to it. */
+const draftId = z
+  .string()
+  .regex(/^[0-9a-f]{32}$/)
+  .optional();
 const managerStartBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
   refs: managerRefs,
   engine: z.string().min(1).max(100).optional(),
   model: z.string().min(1).max(128).optional(),
   effort: effortSchema.optional(),
+  draft: draftId,
+  attachments: attachmentIds,
 });
 const managerSendBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
   refs: managerRefs,
+  attachments: attachmentIds,
 });
 const startWorkerBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT),
@@ -927,9 +998,15 @@ const startWorkerBody = z.object({
   branch: z.enum(["same", "own"]).optional(),
   flow: z.number().int().min(1).optional(),
   request_id: z.string().min(1).max(64).optional(),
+  draft: draftId,
+  attachments: attachmentIds,
 });
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
+const workerSendBody = z.object({
+  text: z.string().max(AGENT_TEXT_LIMIT),
+  attachments: attachmentIds,
+});
 const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
 /** The person's settings of the node's manager conversations: a key left out stays as it is. */
 const managerSettingsBody = z
@@ -1287,7 +1364,7 @@ const placeCallBody = z
 /** The page may load only what this server serves, and nothing may frame it. */
 const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-frame-options": "DENY",
@@ -1495,6 +1572,67 @@ type ProjectRoute = (
   params: Record<string, string>,
 ) => Promise<WebResponse>;
 
+/** The answer of a route of attached files: the codes a client tells apart. */
+/**
+ * A picture of a chat as the window shows it: the bytes of the node's original, an image by its bytes and its record.
+ * The answer cannot be run as a page (`nosniff`, a policy that allows nothing) and is the device's only.
+ */
+/** `filename*` of a `content-disposition`: the name as RFC 5987 spells it, so no quote or byte of it is read as syntax. */
+const dispositionName = (name: string): string =>
+  `UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+
+function contentAnswer(
+  done:
+    | { ok: true; mime: string; name: string; bytes: Buffer }
+    | { ok: false; code: string; reason: string },
+  redact: (text: string) => string,
+): WebResponse {
+  if (!done.ok) return attachAnswer(done, redact);
+  const image = done.mime.startsWith("image/");
+  return {
+    status: 200,
+    headers: {
+      "content-type": done.mime,
+      // a file that is not a picture is only ever saved, never shown by the browser at the node's address
+      "content-disposition": `${image ? "inline" : "attachment"}; filename*=${dispositionName(redact(done.name))}`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cache-control": "private, max-age=3600",
+    },
+    body: new Uint8Array(done.bytes),
+  };
+}
+
+function attachAnswer(
+  done: { ok: true; [key: string]: unknown } | { ok: false; code: string; reason: string },
+  redact: (text: string) => string,
+): WebResponse {
+  if (done.ok) {
+    // A name is the person's text: what the window is given has been through the redaction, like an error's.
+    const named = (value: unknown): unknown =>
+      typeof value === "object" &&
+      value !== null &&
+      typeof (value as { name?: unknown }).name === "string"
+        ? { ...value, name: redact((value as { name: string }).name) }
+        : value;
+    const { attachment, attachments, ...rest } = done;
+    return json(200, {
+      ...rest,
+      ...(attachment === undefined ? {} : { attachment: named(attachment) }),
+      ...(Array.isArray(attachments) ? { attachments: attachments.map(named) } : {}),
+    });
+  }
+  const status =
+    done.code === "too_large"
+      ? 413
+      : done.code === "not_found"
+        ? 404
+        : done.code === "bad_name" || done.code === "aborted"
+          ? 400
+          : 409;
+  return fail(status, done.code, redact(done.reason));
+}
+
 /**
  * The routes of one project, with the state a two-step action keeps (a check, then its decision): each
  * project has its own, so a flow of one project never decides in another.
@@ -1607,15 +1745,31 @@ function projectRoutes(
       );
     }
     if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+    const ids = body.attachments ?? [];
+    if (ids.length > 0 && body.draft === undefined) {
+      return fail(400, "bad_request", "Files of a first message come with their draft.");
+    }
     const input = {
       text: body.text,
       ...(body.task === undefined ? {} : { task: body.task }),
       ...(body.engine === undefined ? {} : { engine: body.engine }),
       branch: body.branch ?? ("own" as const),
+      ...(body.draft === undefined || ids.length === 0
+        ? {}
+        : { files: { project: id, draft: body.draft, ids } }),
     };
     // What was asked for, without the `flow` that confirms it and the id that repeats it.
     const hash = createHash("sha256")
-      .update(JSON.stringify([input.text, input.task ?? null, input.engine ?? null, input.branch]))
+      .update(
+        JSON.stringify([
+          input.text,
+          input.task ?? null,
+          input.engine ?? null,
+          input.branch,
+          body.draft ?? null,
+          ids,
+        ]),
+      )
       .digest("hex");
     const stale = () =>
       fail(409, "flow_stale", "Nothing was asked for this start, or it is too old; look again.");
@@ -1670,7 +1824,7 @@ function projectRoutes(
       }
       // The words stay out of the log: who, which session, for which task, and how long.
       audit(
-        `device ${device.id} started the session ${result.worker.name}${input.task === undefined ? "" : ` for task ${input.task}`} (${input.text.length} characters)`,
+        `device ${device.id} started the session ${result.worker.name}${input.task === undefined ? "" : ` for task ${input.task}`} (${input.text.length} characters${ids.length === 0 ? "" : `, ${ids.length} files`})`,
       );
       return {
         response: json(200, { ok: true, worker: redactAll(result.worker, redact) }),
@@ -2919,6 +3073,31 @@ function projectRoutes(
         audit(`${whoOf(device)} removed ${what}`);
         return json(200, { ok: true, removed: true });
       }
+      case "GET /v1/projects/{id}/workspaces/{ws}/screens": {
+        const screens = api.workspaceScreens;
+        if (screens === undefined) return json(200, { ok: true, screens: [] });
+        return json(200, {
+          ok: true,
+          screens: redactAll(await screens.list(params.ws ?? ""), redact),
+        });
+      }
+      case "POST /v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start": {
+        const screens = api.workspaceScreens;
+        if (screens === undefined) return fail(404, "not_found", "No screen is started here.");
+        const plugin = params.plugin ?? "";
+        if (!/^[a-z][a-z0-9-]{0,63}$/.test(plugin))
+          return fail(404, "not_found", "No such plugin.");
+        const started = await screens.start(params.ws ?? "", plugin);
+        if (!started.ok) {
+          return fail(
+            started.code === "unknown" ? 404 : 502,
+            started.code,
+            redact(started.message),
+          );
+        }
+        audit(`${whoOf(device)} started the ${plugin} of workspace ${params.ws ?? ""}`);
+        return json(200, { ok: true });
+      }
       case "GET /v1/projects/{id}/workspaces/{ws}":
       case "GET /v1/projects/{id}/workspaces/{ws}/tree":
       case "GET /v1/projects/{id}/workspaces/{ws}/view":
@@ -2940,7 +3119,7 @@ function projectRoutes(
       }
       case "POST /v1/projects/{id}/workers/{wid}/send": {
         if (!api.workers) return fail(403, "read_only", "Messages cannot be sent here.");
-        const body = parse(agentSendBody, request.body);
+        const body = parse(workerSendBody, request.body);
         if (!body) {
           return fail(
             400,
@@ -2948,14 +3127,37 @@ function projectRoutes(
             `The message is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
           );
         }
-        if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
-        const done = await api.workers.send(wid, body.text);
+        const ids = body.attachments ?? [];
+        // Files may be sent with no words; nothing at all is no message.
+        if (body.text.trim() === "" && ids.length === 0) {
+          return fail(400, "bad_request", "The message is empty.");
+        }
+        const done = await api.workers.send(
+          wid,
+          body.text,
+          ids.length === 0 ? undefined : { project: id, ids },
+        );
         if (!done.ok)
           return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
         audit(
-          `device ${device.id} sent a message to the session ${wid} (${body.text.length} characters)`,
+          `device ${device.id} sent a message to the session ${wid} (${body.text.length} characters${ids.length === 0 ? "" : `, ${ids.length} files`})`,
         );
         return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/workers/{wid}/attachments": {
+        if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
+        const done = await api.workers.attach(id).list(wid);
+        return attachAnswer(done, redact);
+      }
+      case "GET /v1/projects/{id}/workers/{wid}/attachments/{att}/content": {
+        if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
+        return contentAnswer(await api.workers.attach(id).content(wid, params.att ?? ""), redact);
+      }
+      case "DELETE /v1/projects/{id}/workers/{wid}/attachments/{att}": {
+        if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
+        const done = await api.workers.attach(id).remove(wid, params.att ?? "");
+        if (done.ok) audit(`device ${device.id} took back a file waiting for the session ${wid}`);
+        return attachAnswer(done, redact);
       }
       case "POST /v1/projects/{id}/workers/{wid}/model": {
         if (!api.workers) return fail(403, "read_only", "The model cannot be changed here.");
@@ -2982,6 +3184,62 @@ function projectRoutes(
           return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
         audit(`device ${device.id} stopped the session ${wid}`);
         return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/skills": {
+        if (!api.skills) return json(200, { ok: true, skills: [], shadowed: [], problems: [] });
+        const role = request.query.get("role");
+        if (role !== null && role !== "worker" && role !== "manager") {
+          return fail(400, "bad_request", "role is worker or manager.");
+        }
+        const listed = await api.skills.list(role ?? undefined);
+        return json(200, { ok: true, ...redactDeep(listed, redact) });
+      }
+      case "POST /v1/projects/{id}/skills/accept": {
+        if (!api.skills) return fail(404, "not_found", "This project gives no skills here.");
+        const body = parse(skillAcceptBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        try {
+          const done = await api.skills.accept(body.name, body.version);
+          audit(
+            `device ${device.id} accepted the committed skill ${done.ref} ${done.hash.slice(0, 12)}`,
+          );
+          return json(200, { ok: true, ...done });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(409, "refused", redact(error.message));
+          throw error;
+        }
+      }
+      case "GET /v1/projects/{id}/skills/edit": {
+        if (!api.skills?.editable) return fail(404, "not_found", "Skills are not written here.");
+        const scope = request.query.get("scope");
+        const name = request.query.get("name") ?? "";
+        if (scope !== "project" && scope !== "node") {
+          return fail(400, "bad_request", "scope is project or node.");
+        }
+        try {
+          const skill = await api.skills.editable(scope, name);
+          if (skill === undefined)
+            return fail(404, "not_found", "There is no such skill to change.");
+          return json(200, { ok: true, skill: redactDeep(skill, redact) });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(400, "bad_request", redact(error.message));
+          throw error;
+        }
+      }
+      case "POST /v1/projects/{id}/skills/save": {
+        if (!api.skills?.save) return fail(404, "not_found", "Skills are not written here.");
+        const body = parse(skillSaveBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        try {
+          const done = await api.skills.save(body);
+          audit(
+            `device ${device.id} ${body.version === undefined ? "wrote" : "changed"} the skill ${done.ref}`,
+          );
+          return json(200, { ok: true, ...done });
+        } catch (error) {
+          if (error instanceof KodelError) return fail(409, "refused", redact(error.message));
+          throw error;
+        }
       }
       case "GET /v1/projects/{id}/pipelines": {
         if (!api.pipelines) return noPipelines();
@@ -3284,7 +3542,7 @@ function projectRoutes(
         if (run.taskKey !== undefined && api.task) {
           // A tracker slow to answer does not hold the dialog: past about two seconds it says nothing either way.
           const slot = await Promise.race([
-            api.task(run.taskKey).catch(() => undefined),
+            (api.taskNow ?? api.task)(run.taskKey).catch(() => undefined),
             new Promise<undefined>((done) => {
               setTimeout(done, CANCEL_TASK_READ_MS);
             }),
@@ -3341,7 +3599,11 @@ function projectRoutes(
 export const HANDLED: ReadonlySet<RouteKey> = new Set(
   SCOPE.map(routeKey).filter(
     (k) =>
-      !STREAM_ROUTES.has(k) && !isMcpRoute(k) && !TUNNEL_ROUTES.has(k) && !UPGRADE_ROUTES.has(k),
+      !STREAM_ROUTES.has(k) &&
+      !isMcpRoute(k) &&
+      !TUNNEL_ROUTES.has(k) &&
+      !UPGRADE_ROUTES.has(k) &&
+      !UPLOAD_ROUTES.has(k),
   ),
 );
 
@@ -3369,6 +3631,15 @@ export interface Handler {
    * JSON of a write, the device, the project. The event streams pass through it too.
    */
   gate(request: WebRequest): Promise<Gate>;
+  /**
+   * A file uploaded for a message. The gate and the session's support are asked first, and `body` is read only after
+   * (it is a stream, never held whole); `signal` ends the upload.
+   */
+  upload(
+    request: WebRequest,
+    body: AsyncIterable<Uint8Array>,
+    opts: { declared?: number; signal?: AbortSignal },
+  ): Promise<WebResponse>;
   /** The device a request comes from, or nothing: what the event stream checks too. */
   authenticate(headers: WebRequest["headers"], local?: boolean): Promise<Device | undefined>;
   /** Drops what a project's routes keep (checks asked for): its runtime was rebuilt or removed. */
@@ -3629,7 +3900,12 @@ export function createHandler(options: HandlerOptions): Handler {
     device: Device,
     params: Record<string, string>,
   ): Promise<WebResponse | undefined> => {
-    if (!key.includes(" /v1/managers") && !key.endsWith(" /v1/node/manager")) return undefined;
+    if (
+      !key.includes(" /v1/managers") &&
+      !key.includes(" /v1/drafts/") &&
+      !key.endsWith(" /v1/node/manager")
+    )
+      return undefined;
     const service: ManagerService | undefined = source.managers?.();
     const id = params.manager ?? "";
     const clean = <T>(value: T): T => redactAll(value, redactText);
@@ -3648,6 +3924,10 @@ export function createHandler(options: HandlerOptions): Handler {
       switch (key) {
         case "GET /v1/managers/engines":
           return json(200, { ok: true, engines: await service.engines() });
+        case "GET /v1/managers/skills": {
+          const listed = (await service.skills?.()) ?? { skills: [], shadowed: [], problems: [] };
+          return json(200, { ok: true, ...redactDeep(listed, (t) => redactText(t)) });
+        }
         case "GET /v1/node/manager": {
           if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
           return json(200, { ok: true, settings: await service.settings() });
@@ -3657,15 +3937,22 @@ export function createHandler(options: HandlerOptions): Handler {
         case "POST /v1/managers": {
           const body = parse(managerStartBody, request.body);
           if (!body) return fail(400, "bad_request", "The request is not understood.");
+          const files = body.attachments ?? [];
+          if (files.length > 0 && body.draft === undefined) {
+            return fail(400, "bad_request", "Files of a first message come with their draft.");
+          }
           const manager = await service.start({
             text: body.text,
             ...(body.refs === undefined ? {} : { refs: body.refs }),
             ...(body.engine === undefined ? {} : { engine: body.engine }),
             ...(body.model === undefined ? {} : { model: body.model }),
             ...(body.effort === undefined ? {} : { effort: body.effort }),
+            ...(body.draft === undefined || files.length === 0
+              ? {}
+              : { draft: { id: body.draft, attachments: files } }),
           });
           options.audit(
-            `device ${device.id} started a conversation with a manager (${body.text.length} characters)`,
+            `device ${device.id} started a conversation with a manager (${body.text.length} characters${files.length === 0 ? "" : `, ${files.length} files`})`,
           );
           return json(200, { ok: true, manager: clean(manager) });
         }
@@ -3674,14 +3961,33 @@ export function createHandler(options: HandlerOptions): Handler {
         case "POST /v1/managers/{manager}/send": {
           const body = parse(managerSendBody, request.body);
           if (!body) return fail(400, "bad_request", "The request is not understood.");
+          const ids = body.attachments ?? [];
           await service.send(id, {
             text: body.text,
             ...(body.refs === undefined ? {} : { refs: body.refs }),
+            ...(ids.length === 0 ? {} : { attachments: ids }),
           });
           options.audit(
-            `device ${device.id} sent a message to the manager ${id} (${body.text.length} characters)`,
+            `device ${device.id} sent a message to the manager ${id} (${body.text.length} characters${ids.length === 0 ? "" : `, ${ids.length} files`})`,
           );
           return json(200, { ok: true });
+        }
+        case "GET /v1/drafts/{draft}/attachments":
+          return attachAnswer(await service.drafts.list(params.draft ?? ""), redactText);
+        case "DELETE /v1/drafts/{draft}/attachments/{att}":
+          return attachAnswer(
+            await service.drafts.remove(params.draft ?? "", params.att ?? ""),
+            redactText,
+          );
+        case "GET /v1/managers/{manager}/attachments":
+          return attachAnswer(await service.attach.list(id), redactText);
+        case "GET /v1/managers/{manager}/attachments/{att}/content":
+          return contentAnswer(await service.attach.content(id, params.att ?? ""), redactText);
+        case "DELETE /v1/managers/{manager}/attachments/{att}": {
+          const done = await service.attach.remove(id, params.att ?? "");
+          if (done.ok)
+            options.audit(`device ${device.id} took back a file waiting for the manager ${id}`);
+          return attachAnswer(done, redactText);
         }
         case "POST /v1/managers/{manager}/options": {
           const body = parse(managerOptionsBody, request.body);
@@ -3806,7 +4112,25 @@ export function createHandler(options: HandlerOptions): Handler {
       // A DELETE may say what goes by its address alone (a project, a plugin): with no body there is nothing to be
       // JSON, and no form of another site can send one.
       const bodyless = route.method === "DELETE" && (request.body ?? "") === "";
-      if (!bodyless && !(request.headers["content-type"] ?? "").startsWith("application/json")) {
+      if (UPLOAD_ROUTES.has(key)) {
+        // The one exception: a file's bytes. A form of another site cannot send this type with a header of its own,
+        // and the Origin was checked above, so the exception is no wider than JSON's.
+        if (!(request.headers["content-type"] ?? "").startsWith("application/octet-stream")) {
+          return {
+            ok: false,
+            response: fail(415, "not_binary", "A file is sent as application/octet-stream."),
+          };
+        }
+        if ((request.headers["x-kodel-filename"] ?? "") === "") {
+          return {
+            ok: false,
+            response: fail(400, "bad_name", "A file is sent with its name in X-Kodel-Filename."),
+          };
+        }
+      } else if (
+        !bodyless &&
+        !(request.headers["content-type"] ?? "").startsWith("application/json")
+      ) {
         return { ok: false, response: fail(415, "not_json", "Requests are sent as JSON.") };
       }
     }
@@ -4426,6 +4750,17 @@ export function createHandler(options: HandlerOptions): Handler {
           `updated plugin ${plugin} (code ${body.shown.tree.slice(0, 12)})`,
         );
       }
+      case "GET /v1/node/plugins/installed/{plugin}/sidecar":
+        return answer(await installed.sidecar(plugin));
+      case "POST /v1/node/plugins/installed/{plugin}/sidecar": {
+        const body = parseStrict(sidecarStartBody, request.body);
+        if (!body) return bad();
+        // the install says itself in the journal as it starts and ends, with who started it
+        return answer(await installed.sidecarStart(plugin, body, caller));
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/sidecar/cancel":
+        // the install says in the journal that it was cancelled, once it has stopped
+        return answer(await installed.sidecarCancel(plugin));
       case "POST /v1/node/plugins/installed/{plugin}/projects/{project}": {
         const body = parseStrict(installedEnableBody, request.body);
         if (!body) return bad();
@@ -4789,6 +5124,45 @@ export function createHandler(options: HandlerOptions): Handler {
    * proposal accepted (with the person's edits) or discarded from its card. A credential's value comes in a body and
    * goes to its store; no audit line, answer or note carries it.
    */
+  /** The skills agents proposed (`docs/skills.md`, "Proposals"): only a person accepts or drops one, here. */
+  const skillProposalRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const proposals = options.skillProposals;
+    if (!proposals) return fail(404, "not_found", "This node keeps no proposals of skills.");
+    const who = callerOf(device, request);
+    try {
+      switch (key) {
+        case "GET /v1/skills/proposals":
+          // `current` is read from the folders as they are (a repository's working copy): redacted like every read.
+          return json(200, {
+            ok: true,
+            proposals: redactDeep(await proposals.list(), (t) => redactText(t)),
+          });
+        case "POST /v1/skills/proposals/{proposal}/accept": {
+          const done = await proposals.accept(params.proposal ?? "");
+          options.audit(`${who} accepted the skill proposal ${params.proposal ?? ""}: ${done.ref}`);
+          return json(200, { ok: true, ...done });
+        }
+        case "POST /v1/skills/proposals/{proposal}/discard": {
+          if (!(await proposals.discard(params.proposal ?? ""))) {
+            return fail(404, "not_found", "There is no such skill proposal.");
+          }
+          options.audit(`${who} dropped the skill proposal ${params.proposal ?? ""}`);
+          return json(200, { ok: true });
+        }
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      if (error instanceof KodelError) return fail(409, "refused", redactText(error.message));
+      throw error;
+    }
+  };
+
   const settingsRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -5421,6 +5795,9 @@ export function createHandler(options: HandlerOptions): Handler {
       if (SANDBOX_ROUTES.has(key)) return await sandboxRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
+      if (key.startsWith("GET /v1/skills/") || key.startsWith("POST /v1/skills/")) {
+        return await skillProposalRoute(key, request, device, params);
+      }
       if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
@@ -5437,9 +5814,63 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  const upload = async (
+    request: WebRequest,
+    body: AsyncIterable<Uint8Array>,
+    opts: { declared?: number; signal?: AbortSignal },
+  ): Promise<WebResponse> => {
+    let own: ((text: string) => string) | undefined;
+    try {
+      const passed = await gate(request);
+      if (!passed.ok) return passed.response;
+      const { key, params, device, project } = passed;
+      if (!UPLOAD_ROUTES.has(key) || !device) return fail(404, "not_found", "No such thing.");
+      const name = request.headers["x-kodel-filename"] ?? "";
+      const shown = (text: string) => redactText(text).slice(0, 100);
+      if (key === "POST /v1/drafts/{draft}/attachments") {
+        const service: ManagerService | undefined = source.managers?.();
+        if (service === undefined) return fail(404, "not_found", "No such thing.");
+        const done = await service.drafts.upload(params.draft ?? "", name, body, opts);
+        if (done.ok) {
+          options.audit(
+            `device ${device.id} attached a file to a new session's first message (${shown(done.attachment.name)}, ${done.attachment.size} bytes)`,
+          );
+        }
+        return attachAnswer(done, redactText);
+      }
+      if (key === "POST /v1/managers/{manager}/attachments") {
+        const service: ManagerService | undefined = source.managers?.();
+        if (service === undefined) return fail(404, "not_found", "No such thing.");
+        const done = await service.attach.upload(params.manager ?? "", name, body, opts);
+        if (done.ok) {
+          options.audit(
+            `device ${device.id} attached a file to the manager ${params.manager} (${shown(done.attachment.name)}, ${done.attachment.size} bytes)`,
+          );
+        }
+        return attachAnswer(done, redactText);
+      }
+      if (!project) return fail(404, "unknown_project", "No project is served under this id.");
+      own = project.redact;
+      const workers = project.api.workers;
+      if (!workers) return fail(403, "read_only", "Files cannot be attached here.");
+      const done = await workers.attach(project.id).upload(params.wid ?? "", name, body, opts);
+      if (done.ok) {
+        options.audit(
+          `device ${device.id} attached a file to the session ${params.wid} (${shown(done.attachment.name)}, ${done.attachment.size} bytes)`,
+          project.id,
+        );
+      }
+      return attachAnswer(done, own);
+    } catch (error) {
+      const text = messageOf(error);
+      return fail(500, "failed", redactText(own === undefined ? text : own(text)));
+    }
+  };
+
   return {
     handle,
     gate,
+    upload,
     authenticate,
     forget: (projectId) => {
       routes.delete(projectId);

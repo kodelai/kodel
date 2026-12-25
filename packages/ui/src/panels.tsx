@@ -265,6 +265,10 @@ export function Panels(props: {
               <div class="ws-pswitch" role="tablist" aria-label="Panels of this column">
                 {c.panels.map((p) => {
                   const w = props.words(hereOf(p));
+                  // A phone names a panel by its kind (two of one kind by their titles as well); a wider screen by its title.
+                  const twin = c.panels.some(
+                    (o) => o !== p && props.words(hereOf(o)).kind === w.kind,
+                  );
                   return (
                     <button
                       type="button"
@@ -275,7 +279,7 @@ export function Panels(props: {
                       title={w.tip}
                       onClick={() => set(showPanel(layout, p.id))}
                     >
-                      {w.title}
+                      {!props.phone ? w.title : twin ? `${w.kind} · ${w.title}` : w.kind}
                     </button>
                   );
                 })}
