@@ -2319,6 +2319,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           workspaceTerminals: workspaceTerminals({
             sessions,
             folder: async (ws) => (await places.place(ws)).root,
+            checkout: root,
             sandbox: async (area) => {
               const node = await local.sandboxSettingsOf(base, environment);
               return {

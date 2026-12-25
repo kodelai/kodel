@@ -151,9 +151,9 @@ pub fn terminal_path_ok(path: &str) -> bool {
     };
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
-        // The project's checkout (`main`) has a shell too: the Workspace window of the checkout offers one.
+        // Not the project's checkout (`main`): no shell opens there (the node refuses one in it by any name).
         [project, "workspaces", ws, "terminals", term, "io"] => {
-            id_ok(project) && (*ws == "main" || workspace_ok(ws)) && id_ok(term)
+            id_ok(project) && workspace_ok(ws) && id_ok(term)
         }
         _ => false,
     }
@@ -733,7 +733,7 @@ mod tests {
             "/v1/projects/etude/workspaces/run%3Ar_0mx6bhhdd_2nvi/terminals/a_0mxirvoth_xrah/io"
         ));
         assert!(terminal_path_ok(
-            "/v1/projects/etude/workspaces/main/terminals/a_0mxirvoth_xrah/io?cols=80&rows=24"
+            "/v1/projects/etude/workspaces/session%3Aw1/terminals/a_0mxirvoth_xrah/io?cols=80&rows=24"
         ));
         assert!(terminal_path_ok(
             "/v1/projects/etude/workspaces/ws%3A1a99276a-6d83-44e9-b114-3cf42d3139ef/terminals/a_0mxirvoth_xrah/io?cols=120&rows=40"
@@ -746,6 +746,8 @@ mod tests {
             "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1",
             "/v1/projects/etude/workspaces/run%3Ar1/terminals/../io",
             "/v1/projects/etude/workspaces/run:r1/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/main/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/main/terminals/a_1/io?cols=80&rows=24",
             "/v1/projects/etude/workspaces/mainx/terminals/a_1/io",
             "/v1/projects/etude/workspaces/run%3Ar1/terminals/a%2Fb/io",
             "/v1/projects//workspaces/run%3Ar1/terminals/a_1/io",

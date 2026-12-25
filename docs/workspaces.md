@@ -404,7 +404,12 @@ Workspace window opens one where none runs, and the Terminal window shows the wo
   holds the area of its sandbox while it lives (a container lives as long as its last holder). It ends with `exit`, with
   × (stopped, and its records removed), when its workspace's folder goes (the run ended, the workspace was removed:
   removing a workspace closes its shells), and after 7 days at most. A workspace has 8 shells open at most, the node 32.
-  The project's checkout (`main`) has its Terminal too.
+- **Not in the project's checkout.** No shell opens in the project's own checkout, whatever names it: `main`, or a run
+  or a session that works in it with no copy of its own (`409 not_here`; the Workspace window of the checkout has no
+  Terminal, and the desktop app does not open the path of `main`). It is the person's working copy, which they reach on
+  the node's machine: a shell from another device would commit, switch branches or reset under them, and with the
+  sandbox `none` reach the whole machine. The shells are for the copies of the agents: a workspace, a run's or a
+  session's worktree.
 - **What is kept.** Nothing of it reaches a run's history: the output goes to the window as it is (the person's own
   terminal, not redacted, as with `kodel agent attach`), and the session's tail file is redacted as every terminal
   session's. Changes made in the shell are the workspace's changes: a gate shows them with the agent's.

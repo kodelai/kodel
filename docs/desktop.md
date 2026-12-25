@@ -593,7 +593,8 @@ without a screen knowing it runs in the app.
   window uses: the voice of a manager conversation (`docs/voice.md`, "In the desktop app"), the live screen of a
   plugin's sidecar, and a person's shell in a workspace (`docs/workspaces.md`, "Terminal"). Rust opens the node's
   WebSocket on `/v1/voice`, `/v1/managers/{manager}/voice`, a screen's path or a shell's
-  (`…/workspaces/{ws}/terminals/{term}/io`, with at most `?cols=<n>&rows=<n>`) only, over the socket or with the remote
+  (`…/workspaces/{ws}/terminals/{term}/io` of a run, a session or a workspace, never of `main`, with at most
+  `?cols=<n>&rows=<n>`) only, over the socket or with the remote
   node's credential, and carries it: the node's messages come on the channel (text, base64 bytes, one `closed` last), the
   window's go with `send` (at most 256 KiB). Eight at most per window; a page that loads again ends them
   (`src/node/voice.rs`, `src/node/voice-socket.ts`).

@@ -50,7 +50,13 @@ export interface WorkspaceTerminal {
 
 export type TerminalRefusal = {
   ok: false;
-  code: "unknown_workspace" | "terminal_off" | "too_many" | "not_started" | "unknown_terminal";
+  code:
+    | "unknown_workspace"
+    | "not_here"
+    | "terminal_off"
+    | "too_many"
+    | "not_started"
+    | "unknown_terminal";
   message: string;
 };
 
@@ -81,6 +87,12 @@ export interface WorkspaceTerminalsDeps {
   };
   /** The folder of a workspace (`run:<id>`, `session:<wid>`, `ws:<uuid>`); throws for one the node has not. */
   folder(ws: string): Promise<string>;
+  /**
+   * The project's own checkout: no shell opens there, whatever names it (`main`, a run or a session working in it).
+   * It is the person's working copy, which they reach on the node's machine; a shell from another device would commit,
+   * switch branches or reset under them, and with no sandbox reach the whole machine.
+   */
+  checkout: string;
   /** The sandbox the workspace's agents get, with the node's override applied (`KODEL_SANDBOX`). */
   sandbox(area: string): Promise<NonNullable<SessionSpec["sandbox"]>>;
   /** The node's switch (`terminal` of the registry): off, no shell opens. */
@@ -170,6 +182,8 @@ export function workspaceTerminals(deps: WorkspaceTerminalsDeps): WorkspaceTermi
       return undefined;
     }
   };
+  const checkout = realOr(deps.checkout);
+  const isCheckout = (folder: string): boolean => realOr(folder) === checkout;
   const unknownWorkspace = (ws: string): TerminalRefusal => ({
     ok: false,
     code: "unknown_workspace",
@@ -180,7 +194,7 @@ export function workspaceTerminals(deps: WorkspaceTerminalsDeps): WorkspaceTermi
   return {
     async list(ws) {
       const folder = await folderOf(ws);
-      if (folder === undefined) return [];
+      if (folder === undefined || isCheckout(folder)) return [];
       // In the order they were opened (a session's id begins with its start), so a tab keeps its place and its name.
       return (await shellsIn(folder))
         .map(viewOf)
@@ -209,7 +223,7 @@ export function workspaceTerminals(deps: WorkspaceTerminalsDeps): WorkspaceTermi
       // Off is off for the shells that run too: no window reaches one until the person turns it on again.
       if (!(await deps.enabled())) return undefined;
       const folder = await folderOf(ws);
-      if (folder === undefined) return undefined;
+      if (folder === undefined || isCheckout(folder)) return undefined;
       const found = (await shellsIn(folder)).find((e) => e.id === id);
       if (found === undefined || found.status.state !== "running") return undefined;
       return deps.sessions.attach(id).catch(() => undefined);
@@ -241,6 +255,14 @@ export function workspaceTerminals(deps: WorkspaceTerminalsDeps): WorkspaceTermi
     }
     const folder = await folderOf(ws);
     if (folder === undefined || !existsSync(folder)) return unknownWorkspace(ws);
+    if (isCheckout(folder)) {
+      return {
+        ok: false,
+        code: "not_here",
+        message:
+          "A shell opens in a workspace, not in the project's own checkout: open a terminal there on the node's machine.",
+      };
+    }
     const live = (await shellsIn(folder)).filter(
       (e) => e.status.state === "running" || e.status.state === "starting",
     );

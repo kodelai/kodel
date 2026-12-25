@@ -23,13 +23,16 @@ import {
 let root: string;
 let folder: string;
 let other: string;
+let checkout: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "kodel-7gge-"));
   folder = join(root, "ws-a");
   other = join(root, "ws-b");
+  checkout = join(root, "proj");
   mkdirSync(folder);
   mkdirSync(other);
+  mkdirSync(checkout);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -101,8 +104,11 @@ const service = (
     folder: async (ws) => {
       if (ws === "run:r_0mx6bhhdd_2nvi") return folder;
       if (ws === "session:w1") return other;
+      // The project's checkout, as itself and as a run that works in it with no worktree of its own.
+      if (ws === "main" || ws === "run:r_in_checkout") return checkout;
       throw new Error("unknown_workspace");
     },
+    checkout,
     sandbox: async (area) => ({
       settings: { mode: "docker", read_paths: [], write_paths: [] },
       stateBase: join(root, "state"),
@@ -118,6 +124,29 @@ const service = (
 const by = { by: "person" as const, via: "web" as const };
 
 describe("t7gge a person's shell in a workspace", () => {
+  test("t7gge_no_shell_opens_in_the_project_s_own_checkout_whatever_names_it", async () => {
+    const s = fakeSessions();
+    const terminals = service(s);
+    for (const ws of ["main", "run:r_in_checkout"]) {
+      const refused = await terminals.open(ws, { by });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.code).toBe("not_here");
+      expect(await terminals.list(ws)).toEqual([]);
+    }
+    expect(s.specs).toEqual([]);
+    // A shell a node of an older build left there is neither listed nor reached.
+    s.rows.push({
+      id: "a_old",
+      name: "kt-0000abcd",
+      mode: "pty",
+      origin: "cli",
+      cwd: checkout,
+      status: { state: "running" },
+    } as SessionListEntry);
+    expect(await terminals.list("main")).toEqual([]);
+    expect(await terminals.link("main", "a_old")).toBeUndefined();
+  });
+
   test("t7gge_a_shell_is_a_terminal_session_of_the_person_in_the_workspace_s_folder_and_sandbox", async () => {
     const s = fakeSessions();
     const opened = await service(s).open("run:r_0mx6bhhdd_2nvi", {

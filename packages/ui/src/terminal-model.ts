@@ -32,6 +32,8 @@ export function terminalErrorWords(error: { code?: string; message?: string }): 
   switch (error.code) {
     case "terminal_off":
       return "The terminal is off on this node. Turn it on in Settings › Sandbox › Terminal in workspaces.";
+    case "not_here":
+      return "No shell opens in the project's own checkout: open one in a workspace.";
     case "unknown_workspace":
       return "This workspace has no folder on the node any more: its run ended, or it was removed.";
     case "too_many":

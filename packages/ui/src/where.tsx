@@ -288,7 +288,10 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
               </span>
             </button>
           ) : null}
-          <TerminalTile project={props.project} ws={props.ws} />
+          {/* No shell in the project's own checkout: it is the person's, reached on the node's machine. */}
+          {place.machine.kind === "checkout" ? null : (
+            <TerminalTile project={props.project} ws={props.ws} />
+          )}
           <BrowserTiles project={props.project} ws={props.ws} />
         </div>
       ) : (
