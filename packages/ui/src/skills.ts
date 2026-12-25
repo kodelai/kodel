@@ -25,7 +25,8 @@ function read(api: NodeClient, of: SkillsOf): Promise<readonly SkillView[]> {
   let found = kept !== undefined && Date.now() - kept.at < KEEP_MS ? kept.list : undefined;
   if (found === undefined) {
     // A node without the route (an older kodel) has no menu: nothing is shown, nothing breaks.
-    found = (of.kind === "manager" ? api.managerSkills() : api.projectSkills("worker", of.project))
+    found = Promise.resolve()
+      .then(() => (of.kind === "manager" ? api.managerSkills() : api.projectSkills("worker", of.project)))
       .then((r) => r.skills ?? [])
       .catch(() => {
         cache.delete(key);
