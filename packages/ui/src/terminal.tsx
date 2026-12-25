@@ -458,7 +458,7 @@ function ShellView(props: {
             <button
               key={k.key}
               type="button"
-              class={k.key === "ctrl" && ctrl ? "tm-key on" : "tm-key"}
+              class={k.key === "ctrl" ? (ctrl ? "tm-key ctrl on" : "tm-key ctrl") : "tm-key"}
               title={k.title}
               aria-pressed={k.key === "ctrl" ? ctrl : undefined}
               // The keyboard stays open: the press does not take the focus from the terminal.

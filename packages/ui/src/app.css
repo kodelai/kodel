@@ -14943,20 +14943,18 @@ span.ct-shot {
   font-size: 13px;
   color: var(--ws-muted);
 }
-/* The keys a phone lacks, under the screen: one row that scrolls sideways where it does not fit. */
+/* The keys a phone lacks, under the screen: two rows of six that share the width, nothing hidden past an edge. */
 .tm-keys {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
-  overflow-x: auto;
   /* Above the home bar of a phone that has one. */
   padding-bottom: max(2px, env(safe-area-inset-bottom));
-  scrollbar-width: none;
 }
 .tm-key {
-  flex: 0 0 auto;
-  min-width: 40px;
-  height: 36px;
-  padding: 0 10px;
+  min-width: 0;
+  height: 38px;
+  padding: 0;
   border: 1px solid var(--ws-line-2);
   border-radius: 8px;
   background: var(--ws-sunk);
@@ -14965,6 +14963,10 @@ span.ct-shot {
   font-size: 14px;
   touch-action: manipulation;
   user-select: none;
+}
+/* Ctrl takes two cells: the row under the six has one key fewer, and it is the one held. */
+.tm-key.ctrl {
+  grid-column: span 2;
 }
 .tm-key.on {
   background: var(--ws-ink);

@@ -63,18 +63,22 @@ export type ExtraKey =
   | "/"
   | "-";
 
+/**
+ * In the order of the bar's two rows of six, the arrows as an inverted T on the right, as on a keyboard:
+ * `Esc | ~ / ↑ -` over `Tab Ctrl(two cells) ← ↓ →`.
+ */
 export const EXTRA_KEYS: { key: ExtraKey; label: string; title: string }[] = [
   { key: "esc", label: "Esc", title: "Escape" },
-  { key: "tab", label: "Tab", title: "Tab" },
-  { key: "ctrl", label: "Ctrl", title: "Ctrl with the next key" },
-  { key: "left", label: "←", title: "Left" },
-  { key: "up", label: "↑", title: "Up" },
-  { key: "down", label: "↓", title: "Down" },
-  { key: "right", label: "→", title: "Right" },
   { key: "|", label: "|", title: "|" },
   { key: "~", label: "~", title: "~" },
   { key: "/", label: "/", title: "/" },
+  { key: "up", label: "↑", title: "Up" },
   { key: "-", label: "-", title: "-" },
+  { key: "tab", label: "Tab", title: "Tab" },
+  { key: "ctrl", label: "Ctrl", title: "Ctrl with the next key" },
+  { key: "left", label: "←", title: "Left" },
+  { key: "down", label: "↓", title: "Down" },
+  { key: "right", label: "→", title: "Right" },
 ];
 
 const ARROW: Record<"up" | "down" | "right" | "left", string> = {
