@@ -7,14 +7,20 @@
  */
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import type { JournalRecord, NodeSpec, PipelineSpec, RunState, SessionEvent } from "@kodel-ai/pipeline-core";
+import type {
+  JournalRecord,
+  NodeSpec,
+  PipelineSpec,
+  RunState,
+  SessionEvent,
+} from "@kodel-ai/pipeline-core";
 import {
   buildFeedView,
   EMPTY_FEED,
   type FeedEntry,
+  type FeedView,
   feedActionsOfAnswer,
   feedReducer,
-  type FeedView,
 } from "@kodel-ai/run-feed";
 import { buildRunFeed, type FeedRecord, namedStep, type RunFeedInput } from "../src/web/run-feed";
 
@@ -176,7 +182,10 @@ describe("psjr: a person's words stay where they were said", () => {
   test("psjr_a_refused_call_is_a_line_of_the_step_marked_denied", () => {
     const view = viewOf(IMPL_OPEN, [
       [500, { type: "turn.started", turn: 1, origin: "start" }],
-      [2_000, { type: "permission.denied", turn: 1, name: "Bash", by: "holder", detail: "rm -rf /" }],
+      [
+        2_000,
+        { type: "permission.denied", turn: 1, name: "Bash", by: "holder", detail: "rm -rf /" },
+      ],
       [3_000, { type: "turn.completed", turn: 1, status: "ok" }],
     ]);
     const call = view.stepLogs[`${RUN}:impl`]?.[0]?.find((e) => e.kind === "tool_call");
@@ -247,7 +256,13 @@ describe("psjr: a fork, its steps and its workers", () => {
       [2_250, { type: "message.completed", turn: 1, text: "Starting two workers." }],
       [
         2_300,
-        { type: "subagent.started", turn: 1, id: "task1", title: "review-code", prompt: "Take it." },
+        {
+          type: "subagent.started",
+          turn: 1,
+          id: "task1",
+          title: "review-code",
+          prompt: "Take it.",
+        },
       ],
       [
         2_400,
@@ -267,7 +282,10 @@ describe("psjr: a fork, its steps and its workers", () => {
         { type: "tool.started", turn: 1, tool: "t3", name: "Bash", parent: "task1", input: "{}" },
       ],
       [2_800, { type: "tool.completed", turn: 1, tool: "t3", ok: true, parent: "task1" }],
-      [2_900, { type: "subagent.completed", turn: 1, id: "task1", status: "completed", result: "LGTM" }],
+      [
+        2_900,
+        { type: "subagent.completed", turn: 1, id: "task1", status: "completed", result: "LGTM" },
+      ],
       [3_000, { type: "turn.completed", turn: 1, status: "ok" }],
     ]);
     const card = view.stepLogs[`${RUN}:review-code`]?.[0];

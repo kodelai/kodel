@@ -246,6 +246,101 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
   return [...top, ...rest];
 }
 
+/** Where a step's card stands among the others of its step (TASK-PSJR). */
+export interface CardPlace {
+  /** The attempt goes on the span of the attempt just before it: why it was entered again. */
+  cont?: string;
+  /** The step's latest attempt in the feed: a plugin's pages of the step stand only there. */
+  latest: boolean;
+}
+
+type CardItem = Extract<FeedItem, { kind: "card" }>;
+
+/** A block of the feed: an item, or the steps of a fork that ran side by side. */
+export type FeedBlock =
+  | { kind: "item"; item: FeedItem; place?: CardPlace }
+  | { kind: "fork"; id: string; cards: Array<{ item: CardItem; place: CardPlace }> };
+
+/** Why an attempt was entered again, from the attempt before it. */
+function againWhy(prev: RunStep): string {
+  const failed = (prev.checks ?? []).find((c) => c.status === "failed");
+  if (failed) return `after failed check: ${failed.label}`;
+  if (prev.status === "skipped") return "after a skip";
+  if (prev.error?.message) return `after: ${prev.error.message.split("\n")[0]?.slice(0, 80)}`;
+  if (prev.status === "failed") return "after a failed attempt";
+  return "again";
+}
+
+const endOf = (s: RunStep): number =>
+  ACTIVE.has(s.status) || s.endedAt === undefined ? Number.POSITIVE_INFINITY : parseTs(s.endedAt);
+
+/**
+ * The feed in blocks. An attempt that follows an attempt of the same step goes on its span (`cont`); the steps that
+ * ran at the same time (a fork: each began before the others ended) stand together as one block.
+ */
+export function feedBlocks(items: readonly FeedItem[]): FeedBlock[] {
+  const lastOf = new Map<string, number>();
+  items.forEach((it, i) => {
+    if (it.kind === "card") lastOf.set(it.card.step.slug, i);
+  });
+  const placeOf = (i: number, prev: FeedItem | undefined): CardPlace => {
+    const it = items[i] as CardItem;
+    const step = it.card.step;
+    const latest = lastOf.get(step.slug) === i;
+    if (
+      prev?.kind === "card" &&
+      prev.card.step.slug === step.slug &&
+      step.holder?.kind !== "human"
+    ) {
+      return { cont: againWhy(prev.card.step), latest };
+    }
+    return { latest };
+  };
+  const out: FeedBlock[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const it = items[i] as FeedItem;
+    if (it.kind !== "card" || it.card.step.holder?.kind === "human") {
+      out.push(
+        it.kind === "card"
+          ? { kind: "item", item: it, place: placeOf(i, items[i - 1]) }
+          : { kind: "item", item: it },
+      );
+      i++;
+      continue;
+    }
+    // A fork: the next cards began before every card of the group so far ended, each of another step.
+    const group: number[] = [i];
+    let end = endOf(it.card.step);
+    let j = i + 1;
+    while (j < items.length) {
+      const next = items[j] as FeedItem;
+      if (next.kind !== "card" || next.card.step.holder?.kind === "human") break;
+      const start = parseTs(next.card.step.startedAt);
+      const slugs = group.map((g) => (items[g] as CardItem).card.step.slug);
+      if (!(start < end) || slugs.includes(next.card.step.slug)) break;
+      group.push(j);
+      end = Math.max(end, endOf(next.card.step));
+      j++;
+    }
+    if (group.length === 1) {
+      out.push({ kind: "item", item: it, place: placeOf(i, items[i - 1]) });
+      i++;
+      continue;
+    }
+    out.push({
+      kind: "fork",
+      id: `fork:${it.card.entry.id}`,
+      cards: group.map((g) => ({
+        item: items[g] as CardItem,
+        place: { latest: lastOf.get((items[g] as CardItem).card.step.slug) === g },
+      })),
+    });
+    i = j;
+  }
+  return out;
+}
+
 // Words and numbers.
 
 /** Tools of the engines whose names say nothing to a person, by their raw name. */
