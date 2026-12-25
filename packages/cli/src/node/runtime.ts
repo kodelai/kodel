@@ -78,6 +78,8 @@ export interface BuiltWeb {
   api: WebApi;
   work: WorkHandle;
   redact: (text: string) => string;
+  /** What the node kept of the project's tasks for its windows goes (GH-181). */
+  dropTasks?: (key?: string) => void;
 }
 
 export interface OpenRuntimeInput<S extends RuntimeScope> {
@@ -190,9 +192,10 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     id: entry.id,
     api: built.api,
     redact: built.redact,
-    // A task written through the node (its pages, its MCP) is read by the next inbox and the next serve cycle.
+    // A task written through the node (its pages, its MCP) is read by the next inbox, window and serve cycle.
     tasksChanged: () => {
       reads.tasksChanged?.();
+      built.dropTasks?.();
       paced?.drop();
     },
     inbox: async (): Promise<InboxItem[]> => {

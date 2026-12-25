@@ -303,6 +303,12 @@ export interface WebApi {
   /** The project's tasks, as the terminal reads them; absent when the server reads none. */
   tasks?(): Promise<TasksLoad>;
   task?(key: string): Promise<CardSlot>;
+  /**
+   * The same reads past what the node keeps for its windows (GH-181): what the node decides by (the queue, a cancel,
+   * the analyzer) must be the tracker's answer now. Absent where `tasks` and `task` keep nothing.
+   */
+  tasksNow?(): Promise<TasksLoad>;
+  taskNow?(key: string): Promise<CardSlot>;
   addTaskComment?(key: string, text: string): Promise<void>;
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
   /** A person's publish of a task to another task source (`kodel task publish`); absent where nothing is written. */
@@ -781,6 +787,7 @@ function redactCard(slot: CardSlot, redactText: (text: string) => string): CardS
   const c = slot.card;
   return {
     status: "ready",
+    ...(slot.refreshing === true ? { refreshing: true } : {}),
     card: {
       ...c,
       title: redactText(c.title),
@@ -3535,7 +3542,7 @@ function projectRoutes(
         if (run.taskKey !== undefined && api.task) {
           // A tracker slow to answer does not hold the dialog: past about two seconds it says nothing either way.
           const slot = await Promise.race([
-            api.task(run.taskKey).catch(() => undefined),
+            (api.taskNow ?? api.task)(run.taskKey).catch(() => undefined),
             new Promise<undefined>((done) => {
               setTimeout(done, CANCEL_TASK_READ_MS);
             }),

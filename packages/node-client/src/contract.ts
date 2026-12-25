@@ -719,12 +719,19 @@ export type TasksLoad =
       todo: TaskRow[];
       /** There are more unstarted tasks than were read. */
       todoCut: boolean;
+      /** The node answered from what it kept and is reading the trackers again: ask once more shortly. */
+      refreshing?: boolean;
     }
   | { status: "error"; message: string };
 
 export type CardSlot =
   | { status: "loading" }
-  | { status: "ready"; card: TaskCardData }
+  | {
+      status: "ready";
+      card: TaskCardData;
+      /** The node answered from what it kept and is reading the tracker again: ask once more shortly. */
+      refreshing?: boolean;
+    }
   | { status: "failed"; message: string };
 
 /** What the form of a new task sends: the fields `TaskService.create` takes from a person here. */

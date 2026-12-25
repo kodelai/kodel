@@ -1964,6 +1964,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     api: import("./web/handler").WebApi;
     work: import("./tui/decide").WorkHandle;
     redact: (text: string) => string;
+    dropTasks?: (key?: string) => void;
   }> {
     const { projectApi } = await import("./web/command");
     const { createDecisionTools } = await import("./tui/decide");
@@ -1986,10 +1987,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const { sharedTaskService } = await import("./node/shared-tasks");
     const openTasks = () =>
       sharedTaskService(scope, { storeRoot: dataDir, root, env: env.environment ?? process.env });
+    // The windows of the node share one cache of the project's tasks (GH-181): the tracker is asked by the clock.
+    const { warmTasks } = await import("./tui/tasks-open");
     const taskReaders = tuiTaskOptions(
       await openTasksForTui(dataDir, openTasks, env.environment ?? process.env),
+      Date.now(),
+      Date.now,
     );
+    // The first window finds the tasks read already; a failure is the window's to show.
+    warmTasks(taskReaders);
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
+    if (taskReaders.loadTasksNow !== undefined && taskReaders.loadTaskNow !== undefined) {
+      api = { ...api, tasksNow: taskReaders.loadTasksNow, taskNow: taskReaders.loadTaskNow };
+    }
     // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
     api.runViews = async (runId) => {
       const { loadPluginSteps, loadScreenPlugins, runPluginViews } = await import(
@@ -2222,6 +2232,24 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
       }),
     };
+    // A start changes the task in the tracker (its status, its runs): what the node kept of it goes.
+    if (api.startTask !== undefined && taskReaders.dropTasks !== undefined) {
+      const started = api.startTask;
+      const drop = taskReaders.dropTasks;
+      api = {
+        ...api,
+        startTask: {
+          check: started.check,
+          start: async (input) => {
+            try {
+              return await started.start(input);
+            } finally {
+              drop(input.key);
+            }
+          },
+        },
+      };
+    }
     // The pipelines: read, checked by the engine, saved by the person, proposals accepted or dropped.
     {
       const { webPipelines } = await import("./web/pipelines");
@@ -2531,6 +2559,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       api,
       work: tools.work,
       redact: (text) => h.historyRedact(text),
+      ...(taskReaders.dropTasks === undefined ? {} : { dropTasks: taskReaders.dropTasks }),
     };
   }
 
@@ -3906,7 +3935,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   isOpen: async (key: string) => {
                     const web = webs.get(view.id);
                     if (web?.api.task === undefined) return undefined;
-                    const slot = await web.api.task(key).catch(() => undefined);
+                    // What the queue takes is decided by the tracker now, not by what the windows were shown.
+                    const slot = await (web.api.taskNow ?? web.api.task)(key).catch(
+                      () => undefined,
+                    );
                     if (slot === undefined || slot.status === "loading") return undefined;
                     // A task the project cannot read is not one of its open tasks.
                     if (slot.status === "failed") return false;

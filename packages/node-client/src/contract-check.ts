@@ -192,6 +192,7 @@ const tasksSchema = z.discriminatedUnion("status", [
     problems: z.number(),
     todo: z.array(taskRowSchema),
     todoCut: z.boolean(),
+    refreshing: z.boolean().optional(),
   }),
   z.object({ status: z.literal("error"), message: z.string() }),
 ]);
