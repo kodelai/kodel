@@ -22,7 +22,7 @@ bun test
 bun run build && node scripts/check-artifact.mjs
 ```
 
-These are the commands CI runs on Linux, macOS and Windows. On your own machine `bun run test` does the
+These are the commands CI runs on Linux (and on macOS, on a push to `alpha`). On your own machine `bun run test` does the
 same as `bun test` in several processes at once (`KODEL_TEST_JOBS` sets how many) and is much faster; it
 looks only at `packages/` and `tests/`, so copies of the repository in other folders are not run again.
 
