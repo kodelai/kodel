@@ -187,10 +187,15 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         text: `${e.text}${e.truncated ? "\n\n[the message was cut]" : ""}`,
       });
     case "message.delta": {
+      // A subagent's words are its own, not the agent's: they show once complete, marked as the subagent's.
+      if (e.parent !== undefined) return state;
       const live = state.live?.turn === e.turn ? state.live.text : "";
       return { ...state, live: { turn: e.turn, text: live + e.text } };
     }
     case "message.completed": {
+      if (e.parent !== undefined) {
+        return add({ key, kind: "note", text: `Subagent: ${short(e.text)}` });
+      }
       const { live: _gone, ...rest } = state;
       return {
         ...rest,

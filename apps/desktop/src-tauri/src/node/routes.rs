@@ -236,6 +236,7 @@ pub const ROUTES: &[Route] = &[
     // stream.
     json("GET", "/v1/projects/{id}/runs/{run}/feed"),
     stream("/v1/projects/{id}/runs/{run}/feed/events"),
+    json("GET", "/v1/projects/{id}/runs/{run}/calls/{body}"),
     json(
         "GET",
         "/v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output",

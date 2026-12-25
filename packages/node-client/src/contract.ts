@@ -310,6 +310,20 @@ export interface CheckOutputView {
   truncated: boolean;
 }
 
+/**
+ * `GET /v1/projects/{id}/runs/{run}/calls/{body}`: one call of an agent of the run, whole (`tool.completed.body` of its
+ * session's feed): its input as JSON text (credential fields masked) and what it returned, both redacted. `truncated`:
+ * a text was longer than the node keeps of one call (1 MiB).
+ */
+export interface CallBodyView {
+  /** The engine's id of the call (`tool` of its events) and its name. */
+  tool: string;
+  name: string;
+  input?: string;
+  output?: string;
+  truncated: boolean;
+}
+
 /** What the engine itself found out, as opposed to what the agent says. */
 export interface CheckLine {
   node: string;

@@ -14,6 +14,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
   readSync,
@@ -28,17 +29,24 @@ import {
   type AttachStream,
   attachedLine,
   type ByeMessage,
+  CALL_BODIES_DIR,
+  CALL_BODIES_TOTAL_LIMIT,
+  CALL_TEXT_LIMIT,
   CARD_NOTE_BATCH_MS,
   type CardNote,
   type CardShow,
+  callBody,
+  callInputText,
   capEventsLog,
   cardNotesText,
   createFrameDecoder,
+  cutCallText,
   decodeEvents,
   decodeRecord,
   type Effort,
   EVENTS_LOG_LIMIT,
   encodeBye,
+  encodeCallBody,
   encodeEventFrame,
   encodeNative,
   encodeNoted,
@@ -65,6 +73,7 @@ import {
   type RedactRule,
   redactCompleted,
   redactNativeEvent,
+  redactText,
   type ScreenIn,
   type ScreenOut,
   SDK_TERMINAL_HELLO_BYE,
@@ -117,13 +126,19 @@ type Bare<E> = E extends unknown ? Omit<E, "v" | "id" | "seq" | "ts" | "turn"> :
  * `log.truncated`, `native`). `permission.denied` here is the engine's own refusal (`by: "engine"`).
  */
 export type EngineEvent =
+  /** `input`: the call's input as the engine gave it; the holder masks, redacts and cuts it (and keeps the body). */
+  | (Omit<Bare<SessionEventOf<"tool.started">>, "input" | "truncated"> & { input?: unknown })
+  /** `output`: all the call returned, as text; the holder keeps its tail in the event and the whole in the body. */
+  | (Omit<Bare<SessionEventOf<"tool.completed">>, "output" | "truncated" | "body"> & {
+      output?: string;
+    })
   | Bare<
       | SessionEventOf<"message.delta">
       | SessionEventOf<"message.completed">
-      | SessionEventOf<"tool.started">
       | SessionEventOf<"tool.output.delta">
-      | SessionEventOf<"tool.completed">
       | SessionEventOf<"permission.denied">
+      | SessionEventOf<"subagent.started">
+      | SessionEventOf<"subagent.completed">
       | SessionEventOf<"turn.completed">
       | SessionEventOf<"usage.limits">
       | SessionEventOf<"task.started">
@@ -467,7 +482,9 @@ const UNKNOWN_LINES = 20;
 /** A delta is sent in pieces of at most this many characters: a frame holds 64 KiB. */
 const DELTA_PIECE = 8 * 1024;
 const LABEL_BYTES = 512;
-const TURN_TYPES = new Set(["turn.", "message.", "tool.", "permission."]);
+const TURN_TYPES = new Set(["turn.", "message.", "tool.", "permission.", "subagent."]);
+/** The calls whose input is kept until they complete (for their body); past it the oldest is forgotten. */
+const OPEN_CALLS = 64;
 const isTurnEvent = (type: string): boolean =>
   [...TURN_TYPES].some((prefix) => type.startsWith(prefix));
 const SECRET_NAME = /token|secret|password|passwd|key|auth|credential/i;
@@ -866,6 +883,8 @@ export interface SdkHolderParts {
   killGraceMs?: number;
   /** The most the feed file holds (`EVENTS_LOG_LIMIT`). */
   eventsLimit?: number;
+  /** The most the bodies of the session's calls take (`CALL_BODIES_TOTAL_LIMIT`). */
+  bodiesLimit?: number;
   /** The watcher's process and clock. */
   watch?: { spawn?: WatchSpawner; timers?: WatchTimers };
   /** The process groups of the engine's descendants (`descendantGroupsOf`); a test gives its own. */
@@ -955,6 +974,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       type: "message.delta" | "tool.output.delta";
       turn: number;
       tool?: string;
+      /** The subagent whose words a message stream is. */
+      parent?: string;
       released: string;
     }
   >();
@@ -1055,6 +1076,50 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   const done = (text: string) => redactCompleted(text, rules);
   const label = (text: string) => redactCompleted(text, rules, LABEL_BYTES).text;
 
+  // ── the bodies of the calls (TASK-PSJR): the whole input, kept from the start until the call completes
+  const calls = new Map<string, { name: string; input?: string }>();
+  const bodiesLimit = parts.bodiesLimit ?? CALL_BODIES_TOTAL_LIMIT;
+  let bodiesBytes = 0;
+  /** Writes the body of a completed call; its id, or nothing when the cap is reached or the write failed. */
+  const writeBody = (tool: string, output: string | undefined): string | undefined => {
+    const call = calls.get(tool);
+    calls.delete(tool);
+    if (call === undefined || (call.input === undefined && output === undefined)) return undefined;
+    if (bodiesBytes >= bodiesLimit) return undefined;
+    const id = newUuid(now());
+    let text: string;
+    try {
+      text = encodeCallBody(
+        callBody({
+          id,
+          tool,
+          name: call.name,
+          ...(call.input === undefined ? {} : { input: call.input }),
+          ...(output === undefined ? {} : { output }),
+        }),
+      );
+    } catch {
+      return undefined;
+    }
+    const size = Buffer.byteLength(text);
+    if (bodiesBytes + size > bodiesLimit) {
+      bodiesBytes = bodiesLimit;
+      return undefined;
+    }
+    try {
+      const dir = join(input.dir, CALL_BODIES_DIR);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(dir, `${id}.tmp`), text, { mode: 0o600 });
+      renameSync(join(dir, `${id}.tmp`), join(dir, `${id}.json`));
+    } catch {
+      return undefined;
+    }
+    bodiesBytes += size;
+    return id;
+  };
+  const parentOf = (parent: string | undefined) =>
+    parent === undefined ? {} : { parent: label(parent) };
+
   const closeStream = (key: string): void => {
     const stream = streams.get(key);
     if (!stream) return;
@@ -1064,7 +1129,13 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     for (const piece of pieces(rest)) {
       out(
         stream.type === "message.delta"
-          ? { ...head(), type: "message.delta", turn: stream.turn, text: piece }
+          ? {
+              ...head(),
+              type: "message.delta",
+              turn: stream.turn,
+              text: piece,
+              ...(stream.parent === undefined ? {} : { parent: stream.parent }),
+            }
           : {
               ...head(),
               type: "tool.output.delta",
@@ -1080,6 +1151,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     key: string,
     text: string,
     tool?: string,
+    parent?: string,
   ): void => {
     let stream = streams.get(key);
     if (!stream) {
@@ -1088,6 +1160,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         type,
         turn,
         ...(tool !== undefined ? { tool } : {}),
+        ...(parent !== undefined ? { parent } : {}),
         released: "",
       };
       streams.set(key, stream);
@@ -1098,27 +1171,39 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     for (const piece of pieces(released)) {
       out(
         type === "message.delta"
-          ? { ...head(), type, turn, text: piece }
+          ? { ...head(), type, turn, text: piece, ...(parent === undefined ? {} : { parent }) }
           : { ...head(), type, turn, tool: tool ?? "", text: piece },
       );
     }
   };
+  /** The key of a message's stream: the agent's own, or a subagent's. */
+  const messageKey = (parent: string | undefined) =>
+    parent === undefined ? `m:${turn}` : `m:${turn}:${parent}`;
 
   /** An event of the engine, redacted by the rule of its kind. */
   const release = (event: EngineEvent): void => {
     switch (event.type) {
-      case "message.delta":
-        delta("message.delta", `m:${turn}`, event.text);
+      case "message.delta": {
+        const parent = event.parent === undefined ? undefined : label(event.parent);
+        delta("message.delta", messageKey(parent), event.text, undefined, parent);
         return;
+      }
       case "tool.output.delta": {
         const tool = label(event.tool);
         delta("tool.output.delta", `t:${tool}`, event.text, tool);
         return;
       }
       case "message.completed": {
-        closeStream(`m:${turn}`);
+        const parent = event.parent === undefined ? undefined : label(event.parent);
+        closeStream(messageKey(parent));
         const text = done(event.text);
-        out({ ...head(), type: "message.completed", turn, ...text });
+        out({
+          ...head(),
+          type: "message.completed",
+          turn,
+          ...text,
+          ...(parent === undefined ? {} : { parent }),
+        });
         return;
       }
       case "tool.started": {
@@ -1126,19 +1211,37 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           lastCall = now();
           if (inTurn) inTurn.calledKodel = true;
         }
+        const tool = label(event.tool);
+        const name = label(event.name);
+        const whole = callInputText(event.input, rules);
+        if (calls.size >= OPEN_CALLS) {
+          const oldest = calls.keys().next().value;
+          if (oldest !== undefined) calls.delete(oldest);
+        }
+        calls.set(tool, { name, ...(whole === undefined ? {} : { input: whole }) });
+        const shown = whole === undefined ? undefined : cutCallText(whole, CALL_TEXT_LIMIT, "head");
         out({
           ...head(),
           type: "tool.started",
           turn,
-          tool: label(event.tool),
-          name: label(event.name),
+          tool,
+          name,
           ...(event.summary !== undefined ? { summary: done(event.summary).text } : {}),
+          ...parentOf(event.parent),
+          ...(shown === undefined ? {} : { input: shown.text }),
+          ...(shown?.truncated ? { truncated: true as const } : {}),
         });
         return;
       }
       case "tool.completed": {
         const tool = label(event.tool);
         closeStream(`t:${tool}`);
+        const whole = event.output === undefined ? undefined : redactText(event.output, rules);
+        const shown =
+          whole === undefined || whole === ""
+            ? undefined
+            : cutCallText(whole, CALL_TEXT_LIMIT, "tail");
+        const body = writeBody(tool, whole === "" ? undefined : whole);
         out({
           ...head(),
           type: "tool.completed",
@@ -1146,9 +1249,34 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           tool,
           ok: event.ok,
           ...(event.summary !== undefined ? { summary: done(event.summary).text } : {}),
+          ...parentOf(event.parent),
+          ...(shown === undefined ? {} : { output: shown.text }),
+          ...(shown?.truncated ? { truncated: true as const } : {}),
+          ...(body === undefined ? {} : { body }),
         });
         return;
       }
+      case "subagent.started":
+        out({
+          ...head(),
+          type: "subagent.started",
+          turn,
+          subagent: label(event.subagent),
+          title: done(event.title).text,
+          ...(event.prompt !== undefined ? { prompt: done(event.prompt).text } : {}),
+          ...parentOf(event.parent),
+        });
+        return;
+      case "subagent.completed":
+        out({
+          ...head(),
+          type: "subagent.completed",
+          turn,
+          subagent: label(event.subagent),
+          status: event.status,
+          ...(event.result !== undefined ? { result: done(event.result).text } : {}),
+        });
+        return;
       case "permission.denied":
         out({
           ...head(),
@@ -1408,7 +1536,13 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         for (const piece of pieces(stream.released)) {
           open.push(
             stream.type === "message.delta"
-              ? { ...headAt(seq), type: "message.delta", turn: stream.turn, text: piece }
+              ? {
+                  ...headAt(seq),
+                  type: "message.delta",
+                  turn: stream.turn,
+                  text: piece,
+                  ...(stream.parent === undefined ? {} : { parent: stream.parent }),
+                }
               : {
                   ...headAt(seq),
                   type: "tool.output.delta",

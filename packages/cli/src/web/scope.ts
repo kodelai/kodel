@@ -220,6 +220,8 @@ export const SCOPE = [
   // The run's feed (`@kodel-ai/run-feed`): its rail and every agent session of it, and its stream. Reading only.
   { method: "GET", path: `${R}/feed`, auth: "device" },
   { method: "GET", path: `${R}/feed/events`, auth: "device" },
+  // One call of an agent of the run, whole (`tool.completed.body`, TASK-PSJR). Reading only.
+  { method: "GET", path: `${R}/calls/{body}`, auth: "device" },
   // All one check of a step printed: the card of the check shows its tail. Reading only.
   { method: "GET", path: `${R}/checks/{node}/{attempt}/{index}/output`, auth: "device" },
   { method: "GET", path: `${R}/ask`, auth: "device" },

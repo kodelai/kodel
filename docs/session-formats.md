@@ -12,6 +12,7 @@ The state base is `KODEL_STATE_DIR` or `~/.kodel`. A session folder holds:
 | `stop.json` | whoever asks for the stop: `agent stop` (a person, `by: "stop"`), or kodel ending the session of a run that is over (`by: "finish"`) | before the child is signalled; a person's record is never replaced, and it replaces a `finish` |
 | `tail.txt`, `stdout.txt`, `stderr.txt` | the holder | redacted output tails (interleaved, and each stream alone), replaced while output arrives; `kodel agent logs <id> [--stdout\|--stderr]` prints them. A terminal session (`mode: pty`) and an sdk session (`mode: sdk`) have `tail.txt` only: they have one stream, and `--stdout` and `--stderr` answer `UNSUPPORTED` |
 | `events.jsonl` | the holder of an sdk session (`mode: sdk`) | the feed: one completed event per line, appended as it is released, replaced whole when it is cut (see "Sessions driven over a protocol" below) |
+| `bodies/<id>.json` | the holder of an sdk session | once per call, when the call completes: the call's whole input and output (see "The bodies of the calls" below) |
 | `boot.txt` | the holder | the boot report: `ready` or `HOLDER_BOOT_FAILED:<why>` |
 | `in.fifo` | the holder | only for a session started with `input` |
 
@@ -441,7 +442,19 @@ last call to the model, and the model's window; claude: `usage.iterations` and `
   counts the turns before it too. The pieces of a message or a tool's output (`*.delta`) and the engine's raw events (`native`)
   go to live readers of the socket only, never to a file. Every text is redacted whole before it is written, then
   cut to 32 KiB (`truncated: true`).
-  - **Its cap.** Past 4 MiB the older half goes: the file is replaced atomically by one whose first line is
+  - **Calls and subagents** (TASK-PSJR). `tool.started` may carry the call's `input` (its JSON as text, every field
+    named for a credential, `claim_token` among them, masked as `•••`, redacted whole, cut to its first 4 KiB) and
+    `tool.completed` its `output` (redacted whole, cut to its last 4 KiB); `truncated: true` says the text was cut,
+    and `body` names the whole call kept beside the feed. `subagent.started` (`subagent`: the engine's id of it,
+    `title`, `prompt`, and the subagent that started it as `parent`) and `subagent.completed` (`subagent`, `status`:
+    `completed`, `failed` or `stopped`, `result`) frame the work of a subagent: claude's `Task`/`Agent` call (by the
+    call's id; one that ran in the background ends with its task), a codex sub-agent's thread, an opencode child
+    session. Its words (`message.completed`, `message.delta`) and its calls carry the same id as `parent`; before,
+    a subagent's words were not kept and its calls were written as the agent's own. Every field is optional and no
+    type changed, so the feed stays **version 2**: a build from before reads the calls as it did (an unknown key is
+    dropped) and skips the lines of the two new types, counted as skipped. A subagent's words it then shows as the
+    agent's.
+  - **Its cap.** Past 16 MiB (4 MiB before calls carried their input and output) the older half goes: the file is replaced atomically by one whose first line is
     `log.truncated` with the count of events dropped since the session began; `seq` is never reset, so a reader's
     cursor (`from`) that points into the dropped part starts at that line. A reader that kept the old file open
     opens the new one and loses no new line.
@@ -484,9 +497,26 @@ build's `agent rm` refuses it (`STILL_RUNNING`, "still runs; stop it first"), it
 name is not freed; its `kodel daemon` counts the run's place as taken. Once the session is over, the person removes
 it with this build. The feed is a file such a build never opens.
 
+**The bodies of the calls** (TASK-PSJR). The feed keeps of a call only the head of its input and the tail of its
+output; the holder keeps the whole call, when it completes, as `bodies/<id>.json` in the session's folder, and puts
+the id in `body` of its `tool.completed` (only there: the body exists from the call's end). A body is
+`{"v":1,"id","tool","name","input"?,"output"?,"truncated"?}`: `id` a uuid (the file's name), `tool` and `name` the
+call's, `input` its JSON as text masked like the event's, `output` all it returned, both redacted whole; one body
+keeps at most 1 MiB (the input at most half, `truncated: true` when cut). Past 32 MiB of bodies a session writes no
+more, and its calls have no `body`. It is a family of its own, read and written through one codec
+(`decodeCallBody`, `encodeCallBody` in `packages/pipeline-core/src/sessions/bodies.ts`): a `v` above 1 is refused with
+`this call was written by a newer kodel; upgrade kodel`, an unknown key of version 1 is dropped, `encode` writes
+every field or refuses, and a credential (a field named for one, a text that has the shape of one) is never
+written. The node gives one body to the window by `GET /v1/projects/{id}/runs/{run}/calls/{body}`, looked for in the
+sessions of that run only, with the access of the run's feed. `agent rm` and `prune` remove them with the folder;
+a build from before never opens them. Golden files: `fixtures/session-formats/bodies/v1/`, written by hand in the
+shape the holder writes (`call-bodies.test.ts`).
+
 **Golden files** (taken from a real holder with a scripted engine adapter, `fixtures/session-formats/README.md`):
 `session-sdk.json`, `status-running-sdk.json` (with `sock`), `status-exited-sdk.json`, `status-stopped-sdk.json`,
-`events-sdk.jsonl`, and `agent-observed.json` for the one replacement of `agent.json`. The tests open each one,
+`events-sdk.jsonl`, and `agent-observed.json` for the one replacement of `agent.json`. `events-calls-sdk.jsonl` holds
+the calls and the subagent of one turn with the fields of TASK-PSJR; it was written by hand in the shape the holder
+writes. The tests open each one,
 write it back byte for byte, refuse a newer `v` (`fhxb_sdk_record_and_events_round_trip`), and check that the
 golden files of the other modes are unchanged (`fhxb_older_session_goldens_are_unchanged`).
 

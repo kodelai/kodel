@@ -221,11 +221,60 @@ const shapes = {
       .min(1)
       .max(5),
   },
-  "message.delta": { turn, text },
-  "message.completed": { turn, text, truncated: z.literal(true).optional() },
-  "tool.started": { turn, tool: label, name: label, summary: text.optional() },
+  /** `parent`: the subagent (`subagent` of `subagent.started`) whose words these are; absent for the agent's own. */
+  "message.delta": { turn, text, parent: label.optional() },
+  "message.completed": {
+    turn,
+    text,
+    truncated: z.literal(true).optional(),
+    parent: label.optional(),
+  },
+  /**
+   * `input`: the call's input as JSON text, redacted, credential fields masked, cut to `CALL_TEXT_LIMIT`
+   * (`truncated`). `parent`: the subagent the call is made in. The whole call is a body (`body` of `tool.completed`).
+   */
+  "tool.started": {
+    turn,
+    tool: label,
+    name: label,
+    summary: text.optional(),
+    parent: label.optional(),
+    input: text.optional(),
+    truncated: z.literal(true).optional(),
+  },
   "tool.output.delta": { turn, tool: label, text },
-  "tool.completed": { turn, tool: label, ok: z.boolean(), summary: text.optional() },
+  /**
+   * `output`: the tail of what the call returned, redacted, cut to `CALL_TEXT_LIMIT` (`truncated`). `body`: the id of
+   * the call's whole input and output kept beside the feed (`bodies/<body>.json`, `sessions/bodies.ts`).
+   */
+  "tool.completed": {
+    turn,
+    tool: label,
+    ok: z.boolean(),
+    summary: text.optional(),
+    parent: label.optional(),
+    output: text.optional(),
+    truncated: z.literal(true).optional(),
+    body: z.string().regex(UUID_PATTERN).optional(),
+  },
+  /**
+   * A subagent the agent started, by the engine's id (`subagent`; claude: its `Task`/`Agent` call's id, codex: its
+   * thread, opencode: its child session): its words and calls carry that id as their `parent`. `parent` here: the
+   * subagent that started this one. `prompt` and `result` are cut like every completed text.
+   */
+  "subagent.started": {
+    turn,
+    subagent: label,
+    title: text,
+    prompt: text.optional(),
+    parent: label.optional(),
+  },
+  "subagent.completed": {
+    turn,
+    subagent: label,
+    status: z.enum(["completed", "failed", "stopped"]),
+    result: text.optional(),
+  },
   "permission.denied": {
     turn,
     name: label,
@@ -453,8 +502,15 @@ export function encodeEvent(event: SessionEvent): string {
 /** One line of the feed file. */
 export const eventLine = (event: SessionEvent): string => `${encodeEvent(event)}\n`;
 
-/** The most a feed file holds; past it the older half goes (`capEventsLog`). */
-export const EVENTS_LOG_LIMIT = 4 * 1024 * 1024;
+/**
+ * The most a feed file holds; past it the older half goes (`capEventsLog`). 16 MiB since a call carries its input and
+ * the tail of its output (each at most `CALL_TEXT_LIMIT`): a call is then up to ~10 KiB, and a long run keeps some
+ * thousands of them. The whole bodies are kept apart (`bodies/`), under a cap of their own.
+ */
+export const EVENTS_LOG_LIMIT = 16 * 1024 * 1024;
+
+/** The most of a call's input (`tool.started`) and of its output's tail (`tool.completed`) an event carries. */
+export const CALL_TEXT_LIMIT = 4 * 1024;
 
 const utf8 = new TextEncoder();
 
@@ -524,7 +580,7 @@ export function eventText(event: SessionEvent): string | undefined {
     case "files.shared":
       return `[${event.from}] ${event.files.map((f) => f.name).join(", ")}${event.text ? `: ${oneLine(event.text)}` : ""}`;
     case "message.completed":
-      return `${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
+      return `${event.parent === undefined ? "" : "[subagent] "}${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
     case "tool.started":
       return `[tool] ${event.name}${event.summary ? `: ${oneLine(event.summary)}` : ""}`;
     case "tool.completed":
@@ -539,6 +595,10 @@ export function eventText(event: SessionEvent): string | undefined {
       return `[background] ${event.kind} started${event.description ? `: ${oneLine(event.description)}` : ""}`;
     case "task.completed":
       return `[background] ${event.status}`;
+    case "subagent.started":
+      return `[subagent] ${oneLine(event.title)} started`;
+    case "subagent.completed":
+      return `[subagent] ${event.status}${event.result ? `: ${oneLine(event.result)}` : ""}`;
     case "error":
       return `[error] ${oneLine(event.message, 1000)}`;
     case "log.truncated":

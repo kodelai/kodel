@@ -11,6 +11,7 @@ import { ENGINE_PROFILE_NAME } from "./registry";
 import type { SandboxSettings } from "./sandbox";
 import type { AttachStream, ByeMessage, SdkWelcome, SessionAttachment } from "./session-frames";
 import { isTerminalSize, parseAttachments } from "./session-frames";
+import type { CallBody } from "./sessions/bodies";
 import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
 export const SESSION_FORMAT_VERSION = 2;
@@ -868,6 +869,11 @@ export interface SessionAdapter {
   subscribe?(id: string, opts?: { from?: number; native?: boolean }): Promise<SdkSubscription>;
   /** Only with `capabilities().sdk`, for an sdk session: the events its feed kept after `from` (what a reader gets after the session ended). */
   feed?(id: string, from?: number): Promise<SessionEvent[]>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session: the whole body of one call its feed names (`tool.completed.body`,
+   * `sessions/bodies.ts`); `undefined` when it keeps none by that id. A body of a newer kodel is `NEWER_FORMAT`.
+   */
+  callBody?(id: string, body: string): Promise<CallBody | undefined>;
   /**
    * Only with `capabilities().sdk`, for an sdk session of an engine whose `nativeAttach` is live: how a person's own
    * program of the engine joins it beside the holder (`NativeLaunch`); `NOT_ATTACHABLE` when the holder refuses.

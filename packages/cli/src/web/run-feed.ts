@@ -530,6 +530,15 @@ const fieldText = (e: SessionEvent, key: string): string | undefined => {
 /** A call of one of kodel's pipeline tools, under whatever name the agent's MCP config gave kodel's server. */
 const KODEL_TOOL = /^mcp__kodel[a-z0-9-]*__pipeline_[a-z_]+$/;
 
+/** A subagent's report as a person reads it: without the engine's own tags around it (claude's tool list). */
+function cleanResult(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const clean = text
+    .replace(/<tools-used-before-summary>[\s\S]*?<\/tools-used-before-summary>\s*/g, "")
+    .trim();
+  return clean === "" ? undefined : clean;
+}
+
 /** The step a call of kodel's names in its input or its answer: `node_slug`, or the `node` it handed out. */
 export function namedStep(text: string | undefined): string | undefined {
   if (text === undefined) return undefined;
@@ -593,6 +602,19 @@ function translateSession(
   // The step each subagent started in, by its id: where its events go when it named no step of its own.
   const subagentAt = new Map<string, Window | undefined>();
   const kodelCalls = new Set<string>();
+  const toolNames = new Map<string, string>();
+  // The calls that started a subagent (its id is the call's): the subagent's card stands for them.
+  const subagentIds = new Set<string>();
+  for (const e of events) {
+    const id = (e.type as string) === "subagent.started" ? fieldText(e, "subagent") : undefined;
+    if (id !== undefined) subagentIds.add(id);
+  }
+  const quietTasks = new Set<string>();
+  // What each background task was, for the line that says it ended.
+  const taskWords = new Map<string, string>();
+  // The calls of the open turn that failed, by tool name: an engine that refused one reports it again at the end
+  // of the turn (`permission.denied`), and that marks the call, not a second line.
+  let failedCalls = new Map<string, { callId: string; parent: Record<string, unknown> }>();
 
   const emit = (
     e: SessionEvent,
@@ -661,7 +683,8 @@ function translateSession(
     // `subagent.*` are named by a newer holder; this build's union may not list them yet.
     const type: string = e.type;
     if (type === "subagent.started" || type === "subagent.completed") {
-      const id = fieldText(e, "id");
+      // The subagent is named by `subagent`, the same string as `parent` on its own events.
+      const id = fieldText(e, "subagent");
       if (id === undefined) continue;
       if (type === "subagent.started") {
         const at = open?.step ?? workedAt(e.ts);
@@ -683,7 +706,7 @@ function translateSession(
         );
       } else {
         const status = fieldText(e, "status");
-        const result = fieldText(e, "result");
+        const result = cleanResult(fieldText(e, "result"));
         emit(
           e,
           1,
@@ -705,6 +728,7 @@ function translateSession(
         const person = e.origin === "person";
         const step = workedAt(e.ts);
         open = { turn: e.turn, base, msg: base, person, ...(step ? { step } : {}) };
+        failedCalls = new Map();
         turns.set(e.turn, {
           id: base,
           turn_index: 0,
@@ -754,6 +778,7 @@ function translateSession(
         break;
       }
       case "tool.started": {
+        if (subagentIds.has(e.tool)) break;
         if (KODEL_TOOL.test(e.name)) {
           kodelCalls.add(e.tool);
           if (fieldText(e, "parent") === undefined) {
@@ -763,6 +788,7 @@ function translateSession(
         }
         const step = stepFor(e);
         const body = fieldText(e, "body");
+        toolNames.set(e.tool, e.name);
         emit(
           e,
           1,
@@ -780,6 +806,7 @@ function translateSession(
         break;
       }
       case "tool.completed": {
+        if (subagentIds.has(e.tool)) break;
         const output = fieldText(e, "output") ?? e.summary ?? "";
         if (kodelCalls.has(e.tool) && fieldText(e, "parent") === undefined) {
           const slug = namedStep(output);
@@ -787,6 +814,12 @@ function translateSession(
         }
         const step = stepFor(e);
         const body = fieldText(e, "body");
+        if (!e.ok) {
+          const name = toolNames.get(e.tool);
+          if (name !== undefined) {
+            failedCalls.set(name, { callId: `${record.id}:${e.tool}`, parent: parentOf(e) });
+          }
+        }
         emit(
           e,
           1,
@@ -804,6 +837,25 @@ function translateSession(
       }
       case "permission.denied": {
         const step = stepFor(e);
+        const failed = failedCalls.get(e.name);
+        if (failed !== undefined) {
+          // The call that was refused already has its line: the refusal marks it.
+          failedCalls.delete(e.name);
+          emit(
+            e,
+            2,
+            "approval.resolved",
+            {
+              call_id: failed.callId,
+              decision: "deny",
+              via: "policy",
+              policy: e.by,
+              ...failed.parent,
+            },
+            step,
+          );
+          break;
+        }
         const callId = `${record.id}:denied:${e.seq}`;
         emit(
           e,
@@ -822,6 +874,12 @@ function translateSession(
         break;
       }
       case "task.started":
+        // A subagent left at work in the background has its card; a note is for other work (a command).
+        if (subagentIds.has(e.task) || /agent/i.test(e.kind)) {
+          quietTasks.add(e.task);
+          break;
+        }
+        taskWords.set(e.task, e.description ?? e.kind);
         emit(
           e,
           1,
@@ -831,11 +889,12 @@ function translateSession(
         );
         break;
       case "task.completed":
+        if (quietTasks.has(e.task)) break;
         emit(
           e,
           1,
           "note",
-          { note: `background_${e.status}`, text: "", task: e.task },
+          { note: `background_${e.status}`, text: taskWords.get(e.task) ?? "", task: e.task },
           open?.step ?? workedAt(e.ts),
         );
         break;
@@ -1687,6 +1746,8 @@ export async function openRunFeedStream(
         subs.set(id, sub);
         sub.onEvent((event) => {
           if (event.type !== "message.delta" || event.text === "") return;
+          // A subagent's words are its own: they show in its card when they are complete, not as the agent's.
+          if (event.parent !== undefined) return;
           const messageId = last.liveMessage.get(id) ?? `${id}:${event.turn}`;
           send({ event: "delta", data: { messageId, text: event.text } });
         });

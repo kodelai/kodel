@@ -108,8 +108,15 @@ export type ClaudeItem =
       models?: ModelChoice[];
     }
   /** Work claude left running in the background (a subagent, a command), and its end; `ambient` work is left out. */
-  | { kind: "task"; task: string; taskKind: string; description?: string }
-  | { kind: "task_end"; task: string; status: "completed" | "failed" | "stopped" }
+  /** `toolUseId`: the call that started the work (a subagent's `Agent` call); `summary`: what it reported at its end. */
+  | { kind: "task"; task: string; taskKind: string; description?: string; toolUseId?: string }
+  | {
+      kind: "task_end";
+      task: string;
+      status: "completed" | "failed" | "stopped";
+      toolUseId?: string;
+      summary?: string;
+    }
   | { kind: "quiet" }
   | { kind: "unknown"; why: string };
 
@@ -263,6 +270,7 @@ export function parseClaudeEvent(event: Record<string, unknown>): ClaudeItem {
           task,
           taskKind: typeof event.task_type === "string" ? event.task_type : "task",
           ...(typeof event.description === "string" ? { description: event.description } : {}),
+          ...(typeof event.tool_use_id === "string" ? { toolUseId: event.tool_use_id } : {}),
         };
       }
       if (event.subtype === "task_notification") {
@@ -273,6 +281,8 @@ export function parseClaudeEvent(event: Record<string, unknown>): ClaudeItem {
           kind: "task_end",
           task,
           status: status === "failed" || status === "stopped" ? status : "completed",
+          ...(typeof event.tool_use_id === "string" ? { toolUseId: event.tool_use_id } : {}),
+          ...(typeof event.summary === "string" ? { summary: event.summary } : {}),
         };
       }
       if (event.subtype !== "init") return { kind: "quiet" };

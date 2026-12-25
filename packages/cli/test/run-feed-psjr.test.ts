@@ -259,7 +259,7 @@ describe("psjr: a fork, its steps and its workers", () => {
         {
           type: "subagent.started",
           turn: 1,
-          id: "task1",
+          subagent: "task1",
           title: "review-code",
           prompt: "Take it.",
         },
@@ -284,7 +284,7 @@ describe("psjr: a fork, its steps and its workers", () => {
       [2_800, { type: "tool.completed", turn: 1, tool: "t3", ok: true, parent: "task1" }],
       [
         2_900,
-        { type: "subagent.completed", turn: 1, id: "task1", status: "completed", result: "LGTM" },
+        { type: "subagent.completed", turn: 1, subagent: "task1", status: "completed", result: "LGTM" },
       ],
       [3_000, { type: "turn.completed", turn: 1, status: "ok" }],
     ]);

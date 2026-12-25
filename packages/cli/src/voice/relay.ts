@@ -401,7 +401,8 @@ export async function askManager(
         return;
       }
       if (target === undefined || turn !== target) return;
-      if (event.type === "message.completed") answer = event.text;
+      // a subagent's words (`parent`) are not the manager's answer
+      if (event.type === "message.completed" && event.parent === undefined) answer = event.text;
       else if (event.type === "turn.completed") {
         finish(
           event.status === "ok"
