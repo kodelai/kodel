@@ -11,7 +11,14 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import { validateSpec } from "@kodel-ai/pipeline-core";
 import { terminalOf } from "@kodel-ai/pipeline-core/node";
-import { shellStateWords, shellTitle, terminalErrorWords } from "../../ui/src/terminal-model";
+import {
+  EXTRA_KEYS,
+  extraKeyBytes,
+  shellStateWords,
+  shellTitle,
+  terminalErrorWords,
+  withCtrl,
+} from "../../ui/src/terminal-model";
 import {
   MAX_TERMINALS,
   shellArgv,
@@ -125,6 +132,25 @@ const service = (
 const by = { by: "person" as const, via: "web" as const };
 
 describe("t7gge a person's shell in a workspace", () => {
+  test("t7gge_the_phone_s_key_bar_sends_what_a_keyboard_would", () => {
+    const normal = { applicationCursor: false };
+    expect(extraKeyBytes("esc", normal)).toBe("\x1b");
+    expect(extraKeyBytes("tab", normal)).toBe("\t");
+    expect(extraKeyBytes("ctrl", normal)).toBe("");
+    expect(extraKeyBytes("up", normal)).toBe("\x1b[A");
+    expect(extraKeyBytes("left", normal)).toBe("\x1b[D");
+    // vim and less ask for application cursor keys: the arrows follow.
+    expect(extraKeyBytes("down", { applicationCursor: true })).toBe("\x1bOB");
+    expect(extraKeyBytes("|", normal)).toBe("|");
+    expect(withCtrl("c")).toBe("\x03");
+    expect(withCtrl("C")).toBe("\x03");
+    expect(withCtrl("[")).toBe("\x1b");
+    expect(withCtrl(" ")).toBe("\x00");
+    expect(withCtrl("1")).toBe("1");
+    expect(withCtrl("ab")).toBe("ab");
+    expect(new Set(EXTRA_KEYS.map((k) => k.key)).size).toBe(EXTRA_KEYS.length);
+  });
+
   test("t7gge_a_shell_gets_a_utf8_locale_where_the_node_has_none", async () => {
     expect(withUtf8({ PATH: "/bin" }, "darwin")).toEqual({ PATH: "/bin", LC_CTYPE: "UTF-8" });
     expect(withUtf8({ PATH: "/bin" }, "linux")).toEqual({ PATH: "/bin", LANG: "C.UTF-8" });

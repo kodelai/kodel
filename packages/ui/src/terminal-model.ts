@@ -44,3 +44,74 @@ export function terminalErrorWords(error: { code?: string; message?: string }): 
       return error.message ?? "The shell did not start.";
   }
 }
+
+/**
+ * The keys a phone's keyboard does not have, in the bar under the screen of a shell (phones only). Ctrl is held for
+ * the next key typed on the keyboard; the arrows follow the mode the program asked for (`vim`, `less`: application
+ * cursor keys).
+ */
+export type ExtraKey =
+  | "esc"
+  | "tab"
+  | "ctrl"
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "|"
+  | "~"
+  | "/"
+  | "-";
+
+export const EXTRA_KEYS: { key: ExtraKey; label: string; title: string }[] = [
+  { key: "esc", label: "Esc", title: "Escape" },
+  { key: "tab", label: "Tab", title: "Tab" },
+  { key: "ctrl", label: "Ctrl", title: "Ctrl with the next key" },
+  { key: "left", label: "←", title: "Left" },
+  { key: "up", label: "↑", title: "Up" },
+  { key: "down", label: "↓", title: "Down" },
+  { key: "right", label: "→", title: "Right" },
+  { key: "|", label: "|", title: "|" },
+  { key: "~", label: "~", title: "~" },
+  { key: "/", label: "/", title: "/" },
+  { key: "-", label: "-", title: "-" },
+];
+
+const ARROW: Record<"up" | "down" | "right" | "left", string> = {
+  up: "A",
+  down: "B",
+  right: "C",
+  left: "D",
+};
+
+/** What a key of the bar sends to the shell; Ctrl sends nothing, it is held instead. */
+export function extraKeyBytes(key: ExtraKey, o: { applicationCursor: boolean }): string {
+  switch (key) {
+    case "esc":
+      return "\x1b";
+    case "tab":
+      return "\t";
+    case "ctrl":
+      return "";
+    case "up":
+    case "down":
+    case "right":
+    case "left":
+      return `${o.applicationCursor ? "\x1bO" : "\x1b["}${ARROW[key]}`;
+    default:
+      return key;
+  }
+}
+
+/**
+ * A key typed while Ctrl is held: a letter and `@[\]^_` (and `?`, space) become their control code, as a keyboard's
+ * Ctrl makes them (Ctrl+C is 0x03). Anything else goes as it is.
+ */
+export function withCtrl(data: string): string {
+  if (data.length !== 1) return data;
+  const c = data.toUpperCase().charCodeAt(0);
+  if (c >= 0x40 && c <= 0x5f) return String.fromCharCode(c & 0x1f);
+  if (data === " ") return "\x00";
+  if (data === "?") return "\x7f";
+  return data;
+}

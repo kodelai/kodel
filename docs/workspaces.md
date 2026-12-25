@@ -424,7 +424,10 @@ Workspace window opens one where none runs, and the Terminal window shows the wo
 The routes are `GET`, `POST /v1/projects/{id}/workspaces/{ws}/terminals`, `DELETE …/terminals/{term}` and the WebSocket
 `GET …/terminals/{term}/io` (`docs/web.md`). On the WebSocket the window sends the keys as binary messages and a resize
 as `{"t":"resize","cols":…,"rows":…}`; the node sends the terminal's bytes as binary messages and, at the end,
-`{"t":"end","reason":…,"exit_code"?:…}`. The window renders it with xterm.js (WebGL, which needs no inline style the
+`{"t":"end","reason":…,"exit_code"?:…}`. The screen takes the whole height of its window and shrinks with it when a
+phone's keyboard opens. On a phone a bar under the screen has the keys its keyboard lacks: Esc, Tab, Ctrl (held for the
+next key typed: Ctrl then `c` is Ctrl+C), the arrows (in the mode the program asked for, as `vim` and `less` do) and
+`| ~ / -`; a press leaves the keyboard open. The window renders it with xterm.js (WebGL, which needs no inline style the
 page's policy refuses). The desktop app opens the same WebSocket through Rust (`voice_open`), which takes only this path
 of a shell, with at most `?cols=<n>&rows=<n>` (`terminal_path_ok`).
 

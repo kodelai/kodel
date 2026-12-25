@@ -13,11 +13,16 @@ import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
 import type { VoiceSocket } from "./platform";
 import {
+  EXTRA_KEYS,
+  type ExtraKey,
+  extraKeyBytes,
   shellStateWords,
   shellTitle,
   TERMINAL_REFRESH_MS,
   terminalErrorWords,
+  withCtrl,
 } from "./terminal-model";
+import { useWide } from "./wide";
 
 type Listed = WorkspaceTerminalView[] | { error: string } | undefined;
 
@@ -232,7 +237,15 @@ function ShellView(props: {
   const live = shownLive.current;
 
   /** The terminal of this shell: made once and kept through every reconnect, so an outage leaves its screen. */
-  const termRef = useRef<{ term: Terminal; fit: FitAddon } | undefined>(undefined);
+  const termRef = useRef<
+    { term: Terminal; fit: FitAddon; send: (bytes: Uint8Array) => void } | undefined
+  >(undefined);
+  /** A phone has no Esc, Tab, Ctrl or arrows: a bar of them under the screen. */
+  const phone = !useWide();
+  /** Ctrl of the bar, held for the next key typed on the keyboard. */
+  const [ctrl, setCtrl] = useState(false);
+  const ctrlRef = useRef(false);
+  ctrlRef.current = ctrl;
   /** The socket of this connection; keys and resizes go to whichever is open. */
   const socketRef = useRef<VoiceSocket | undefined>(undefined);
 
@@ -286,7 +299,6 @@ function ShellView(props: {
     } catch {
       // a hidden panel has no size yet: the observer fits it once it has one
     }
-    termRef.current = { term, fit };
     const encoder = new TextEncoder();
     const send = (bytes: Uint8Array) => {
       const ws = socketRef.current;
@@ -296,7 +308,16 @@ function ShellView(props: {
         ws.send(bytes.slice(at, at + SEND_PIECE).buffer);
       }
     };
-    const typed = term.onData((data) => send(encoder.encode(data)));
+    termRef.current = { term, fit, send };
+    const typed = term.onData((data) => {
+      if (!ctrlRef.current) {
+        send(encoder.encode(data));
+        return;
+      }
+      ctrlRef.current = false;
+      setCtrl(false);
+      send(encoder.encode(withCtrl(data)));
+    });
     const binary = term.onBinary((data) => {
       const bytes = new Uint8Array(data.length);
       for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xff;
@@ -431,6 +452,41 @@ function ShellView(props: {
         </div>
       ) : null}
       <div class="tm-screen" ref={host} />
+      {phone && conn === "open" ? (
+        <div class="tm-keys" role="toolbar" aria-label="Keys a phone's keyboard lacks">
+          {EXTRA_KEYS.map((k) => (
+            <button
+              key={k.key}
+              type="button"
+              class={k.key === "ctrl" && ctrl ? "tm-key on" : "tm-key"}
+              title={k.title}
+              aria-pressed={k.key === "ctrl" ? ctrl : undefined}
+              // The keyboard stays open: the press does not take the focus from the terminal.
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pressKey(k.key)}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
+
+  function pressKey(key: ExtraKey) {
+    if (key === "ctrl") {
+      setCtrl((on) => !on);
+      return;
+    }
+    const held = termRef.current;
+    if (held === undefined) return;
+    const bytes = extraKeyBytes(key, {
+      applicationCursor: held.term.modes.applicationCursorKeysMode,
+    });
+    // Ctrl held and a key of the bar: Ctrl applies to it as to a typed one (Ctrl+/ is a control code too).
+    const sent = ctrlRef.current ? withCtrl(bytes) : bytes;
+    if (ctrlRef.current) setCtrl(false);
+    held.send(new TextEncoder().encode(sent));
+  }
 }

@@ -14943,6 +14943,34 @@ span.ct-shot {
   font-size: 13px;
   color: var(--ws-muted);
 }
+/* The keys a phone lacks, under the screen: one row that scrolls sideways where it does not fit. */
+.tm-keys {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  /* Above the home bar of a phone that has one. */
+  padding-bottom: max(2px, env(safe-area-inset-bottom));
+  scrollbar-width: none;
+}
+.tm-key {
+  flex: 0 0 auto;
+  min-width: 40px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 14px;
+  touch-action: manipulation;
+  user-select: none;
+}
+.tm-key.on {
+  background: var(--ws-ink);
+  color: var(--ws-bg, #111);
+  border-color: var(--ws-ink);
+}
 .tm-screen {
   flex: 1;
   min-height: 240px;
