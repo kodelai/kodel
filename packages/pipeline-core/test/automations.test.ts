@@ -228,6 +228,8 @@ describe("auto1 the pause", () => {
     const last = n;
     expect(failuresInARow(starts, 0)).toBe(2);
     expect(failuresInARow([...starts, start("nothing")], 0)).toBe(0);
+    // one a person started changes nothing, however it ended
+    expect(failuresInARow([...starts, start("done", { by: { kind: "person" } })], 0)).toBe(2);
     // turned on again after them
     expect(failuresInARow(starts, last)).toBe(1);
     expect(failuresInARow([...starts, start("failed", { counted: undefined })], 0)).toBe(2);

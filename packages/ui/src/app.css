@@ -11791,8 +11791,10 @@ button.au-made:hover {
   white-space: nowrap;
 }
 .au-fin {
-  max-width: 700px;
-  margin: 0 auto 8px;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: min(700px, calc(100% - 40px));
+  margin: 8px auto;
   padding: 10px 14px;
   border: 1px solid var(--ws-line-2);
   border-radius: 10px;

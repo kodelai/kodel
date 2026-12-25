@@ -14,9 +14,11 @@ a person accepts each proposal. Use only the tools of the `kodel` MCP server.
    `manager_projects` lists.
 2. In an automation, read the report of the start before this one first (`artifact_list`, then
    `artifact_read`): you will say what changed since, and you will not report the same thing as new.
-3. Numbers. Call `history_stats` for the period, and for the same length before it when the history
-   reaches that far. Then `history_runs` for the runs themselves. Count only what the tools return;
-   write "unknown" for a number you do not have, never an estimate.
+3. Numbers. Page through `history_runs` until it reaches runs older than the period and the same
+   length before it; keep those of each. Then call `history_stats` for every pipeline they name, with
+   a `limit` that covers the period: it counts the newest runs of one pipeline, not days, so say in
+   the report how many runs a figure is over. Count only what the tools return; write "unknown" for a
+   number you do not have, never an estimate.
 4. Look closer, at most at ten runs: the failed ones, those with the most returned steps, the
    longest and the dearest. `manager_run_report` says where the time went and what was redone,
    `history_run_details` why a check failed, `history_agent_log` what the agent met. Look for what

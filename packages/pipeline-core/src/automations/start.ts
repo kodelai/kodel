@@ -195,6 +195,7 @@ export function failuresInARow(starts: readonly AutomationStart[], since: number
     .sort((a, b) => (b.closed_at ?? 0) - (a.closed_at ?? 0) || (a.id < b.id ? 1 : -1));
   let count = 0;
   for (const start of closed) {
+    if (start.by.kind === "person") continue;
     if (start.outcome === "done" || start.outcome === "nothing") break;
     if (start.counted === true) count++;
   }

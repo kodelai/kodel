@@ -8,6 +8,7 @@ import type {
   AutomationStartView,
   AutomationView,
 } from "@kodel-ai/node-client";
+import { isTextKind } from "@kodel-ai/pipeline-core/automations";
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { savingWords, useSaveArtifact } from "./artifact-screen";
 import { sizeText } from "./attachments";
