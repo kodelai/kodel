@@ -977,10 +977,31 @@ function journalEvents(
 ): SourcedEvent[] {
   const out: SourcedEvent[] = [];
   const current = new Map<string, number>();
+  const asked = new Map<string, unknown>();
   for (const r of journal) {
     if (typeof r.node !== "string") continue;
     const attempt = num(r.attempt) ?? current.get(r.node);
     if (r.event === "node_entered" && attempt !== undefined) current.set(r.node, attempt);
+    if (r.event === "question_opened" && typeof r.question === "string") {
+      asked.set(r.question, r.questions);
+    }
+    const note = journalNote(r, asked);
+    if (note !== undefined) {
+      out.push({
+        source: "j",
+        pos: r.seq,
+        event: {
+          seq: feedSeq(r.ts, 0, r.seq),
+          ts: iso(r.ts),
+          type: "note",
+          task_id: taskId,
+          run_id: runId,
+          node_slug: r.node,
+          payload: { note: note.note, text: note.text },
+        },
+      });
+      continue;
+    }
     let status: string | undefined;
     if (r.event === "node_entered") status = "running";
     else if (r.event === "gate_waiting") status = "waiting";
@@ -1008,6 +1029,37 @@ function journalEvents(
     });
   }
   return out;
+}
+
+type Fields = Record<string, unknown>;
+const fields = (v: unknown): Fields => (typeof v === "object" && v !== null ? (v as Fields) : {});
+const list = (v: unknown): Fields[] => (Array.isArray(v) ? v.map(fields) : []);
+
+/**
+ * What the journal says happened to a step besides its status, as a line of the step's log: the answer to its
+ * question, a pause and the resume. The texts were redacted when the journal was written.
+ */
+function journalNote(
+  r: JournalRecord,
+  asked: ReadonlyMap<string, unknown>,
+): { note: string; text: string } | undefined {
+  if (r.event === "question_answered") {
+    const items = list(asked.get(String(r.question)));
+    const lines = list(r.answers).map((a) => {
+      const item = items.find((i) => i.id === a.question);
+      const label = list(item?.options).find((o) => o.id === a.option)?.label;
+      const said = text(a.other) ?? text(label) ?? text(a.option) ?? "";
+      const asks = text(item?.question) ?? String(a.question ?? "");
+      return `${asks} — ${said}${a.by === "default" ? " (recommended)" : ""}`;
+    });
+    const reply = text(r.reply);
+    if (reply !== undefined) lines.push(reply);
+    const note = r.decided_by === "agent" ? "question_answered_agent" : "question_answered";
+    return { note, text: lines.join("\n") };
+  }
+  if (r.event === "run_paused") return { note: "run_paused", text: text(r.reason) ?? "" };
+  if (r.event === "run_resumed") return { note: "run_resumed", text: "" };
+  return undefined;
 }
 
 // ── the rail ────────────────────────────────────────────────────────────────

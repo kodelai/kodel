@@ -144,6 +144,7 @@ import {
 } from "./task-feed-model";
 import { WhereLine } from "./where";
 import { runWorkspace } from "./where-model";
+import { useWide } from "./wide";
 import { type FileRef, fileWinId, pipelineHash, runTitleOf, workHash } from "./workspace-model";
 import { WorkspacePrepCard } from "./workspace-prep";
 
@@ -1111,7 +1112,9 @@ function CardView(props: {
       <span class="tf-name">{stepLabel(step)}</span>
       <PluginHeader view={step.plugin} />
       <span class="tf-holder">{label}</span>
-      {showAttempt(step) ? <span class="tf-att">#{step.attempt}</span> : null}
+      {showAttempt(lastAttempt ?? step) ? (
+        <span class="tf-att">#{(lastAttempt ?? step).attempt}</span>
+      ) : null}
       {props.waiting !== undefined ? <span class="tf-waitb">Waiting for you</span> : null}
       <span class="tf-meta">
         {meta.map((p) => (
@@ -3355,6 +3358,7 @@ export function TaskFeedScreen(props: {
   // The waits above the composer: what the person folded or opened, and what each was given when it first came.
   const [dockOpen, setDockOpen] = useState<ReadonlyMap<string, boolean>>(new Map());
   const autoOpen = useRef(new Map<string, boolean>());
+  const wide = useWide();
   const blocks = useMemo(() => feedBlocks(items), [items]);
   // The waits whose card in the feed is on screen: the same card above the composer folds while it is.
   const [inView, setInView] = useState<ReadonlySet<string>>(new Set());
@@ -3900,7 +3904,8 @@ export function TaskFeedScreen(props: {
                     pin={p}
                     open={
                       dockOpen.get(p.key) ??
-                      (!inView.has(p.key) && (autoOpen.current.get(p.key) ?? i === 0))
+                      // A phone keeps them folded: an open card would take the feed's whole screen.
+                      (wide && !inView.has(p.key) && (autoOpen.current.get(p.key) ?? i === 0))
                     }
                     onToggle={(open) => setDockOpen((old) => new Map(old).set(p.key, open))}
                     onGo={() => goToWait(p)}

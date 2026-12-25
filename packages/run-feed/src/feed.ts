@@ -272,6 +272,9 @@ function permissionOf(
  * The host's message that a step closed (`Step "X" closed: …`). Older runs also carry the result of a check in the
  * same form (`Check "X" passed|failed. …`).
  */
+/** The node's turn for a step its agent left open (`stepTurnText` of `serve/drive.ts`, `again`). */
+const STILL_OPEN_RE = /^Kodel run \S+: step ".*" \(attempt \d+\) is still open\./;
+
 const STEP_CLOSED_RE =
   /^(?:Step ".*" (?:closed: |could not be closed: )|Check ".*" (?:passed|failed)\. |Check ".*" could not be closed: )/;
 
@@ -405,6 +408,10 @@ export function buildFeedView(
               ...(repeat ? { repeat: true } : {}),
             });
           }
+          // The node woke the agent again on a step it left open: a mark in the step's log, so the person sees why it
+          // went on.
+        } else if (e.run_id && e.node_slug && STILL_OPEN_RE.test(currentPrompt)) {
+          entries.push({ ...baseEntry(id, "note", e.ts), decision: "step_reminded" });
           // A step's instruction is not a person's message (the node's author and the platform wrote it): it goes
           // to `stepPrompts`, and the step's panel shows it.
         } else if (e.run_id && e.node_slug && !again) {

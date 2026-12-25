@@ -203,6 +203,18 @@ const NOTE_WORDS: Record<string, string> = {
   background_failed: "Background work failed",
   background_stopped: "Background work stopped",
   agent_restarted: "Agent restarted",
+  question_answered_agent: "The agent answered for you",
+  step_reminded: "Kodel reminded the agent: the step is still open",
+};
+
+/** Why the run paused (the engine's `reason`), in a person's words. */
+const PAUSE_WORDS: Record<string, string> = {
+  consecutive: "failed too many times in a row",
+  total: "out of attempts",
+  restarts: "the agent restarted too often",
+  stop: "stopped as asked",
+  check_broken: "a check is broken",
+  environment: "the environment failed",
 };
 
 /** One line of a log: the person's words, the agent's, a call, a subagent, a mark. */
@@ -262,6 +274,30 @@ export function Line(props: {
       );
     }
     case "note":
+      if (e.decision === "question_answered") {
+        // The person's answer to the step's question: their words, where the question was asked.
+        return (
+          <div class="tf-msg you tf-answer" data-entry={e.id}>
+            <span class="tf-answer-h">Your answer</span>
+            {(e.text ?? "").split("\n").map((l, i) => (
+              <span key={i} class="tf-answer-l">
+                {l}
+              </span>
+            ))}
+          </div>
+        );
+      }
+      if (e.decision === "run_paused" || e.decision === "run_resumed") {
+        const why = e.decision === "run_paused" ? PAUSE_WORDS[e.text ?? ""] : undefined;
+        return (
+          <div class="tf-sys" data-entry={e.id}>
+            <span>
+              {e.decision === "run_paused" ? "Run paused" : "Run resumed"}
+              {why ? ` · ${why}` : ""}
+            </span>
+          </div>
+        );
+      }
       return e.decision === "agent_restarted" ? (
         <div class="tf-sys tf-restart" data-entry={e.id}>
           <span>{NOTE_WORDS[e.decision]}</span>

@@ -42,6 +42,7 @@ import {
   usedWidth,
 } from "./panels-model";
 import {
+  PIPELINE_CHANGE_DONE_EVENT,
   PIPELINE_CHANGE_WINDOW_EVENT,
   PipelineChangePanel,
   type PipelineChangeWindowDetail,
@@ -1333,7 +1334,18 @@ export function Workspace(props: {
       openRef({ kind: "pipeline-change", id: d.id, project: d.project });
     };
     window.addEventListener(PIPELINE_CHANGE_WINDOW_EVENT, onChange);
-    return () => window.removeEventListener(PIPELINE_CHANGE_WINDOW_EVENT, onChange);
+    // Once decided, the change is gone: its panel closes rather than say so.
+    const onDone = (e: Event) => {
+      const d = (e as CustomEvent<{ project: string | undefined; id: string }>).detail;
+      if (!d) return;
+      const project = d.project ?? dataRef.current?.project;
+      setLayout((l) => closeRef(l, { kind: "pipeline-change", id: d.id, project }));
+    };
+    window.addEventListener(PIPELINE_CHANGE_DONE_EVENT, onDone);
+    return () => {
+      window.removeEventListener(PIPELINE_CHANGE_WINDOW_EVENT, onChange);
+      window.removeEventListener(PIPELINE_CHANGE_DONE_EVENT, onDone);
+    };
   }, []);
 
   // A plugin of the catalog opens in a panel, by where it was clicked (TASK-Y5R7).

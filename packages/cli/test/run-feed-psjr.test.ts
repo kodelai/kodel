@@ -415,6 +415,85 @@ describe("psjr: a fork, its steps and its workers", () => {
     expect(view.stepPrompts[`${RUN}:impl`] ?? []).not.toContain("Also update the docs.");
   });
 
+  test("psjr_the_answer_to_a_steps_question_and_a_pause_are_lines_of_the_step", () => {
+    const view = viewOf(
+      [
+        ...IMPL_OPEN,
+        [
+          2_500,
+          "question_opened",
+          {
+            node: "impl",
+            attempt: 1,
+            question: "q1",
+            from: "agent",
+            questions: [
+              {
+                id: "db",
+                question: "Which database?",
+                options: [
+                  { id: "pg", label: "Postgres" },
+                  { id: "sq", label: "SQLite" },
+                ],
+                recommendation: "pg",
+              },
+              { id: "name", question: "Table name?", options: [], recommendation: "runs" },
+            ],
+          },
+        ],
+        [
+          4_000,
+          "question_answered",
+          {
+            node: "impl",
+            attempt: 1,
+            question: "q1",
+            from: "agent",
+            answers: [
+              { question: "db", option: "sq", by: "person" },
+              { question: "name", other: "jobs", by: "person" },
+            ],
+            reply: "Keep it small.",
+          },
+        ],
+        [6_000, "run_paused", { reason: "consecutive", node: "impl" }],
+        [7_000, "run_resumed", { reason: "consecutive", node: "impl" }],
+      ],
+      [
+        [1_500, { type: "turn.started", turn: 1, origin: "start" }],
+        [2_000, { type: "message.completed", turn: 1, text: "Asking." }],
+        [3_000, { type: "turn.completed", turn: 1, status: "ok" }],
+      ],
+    );
+    const notes = (view.stepLogs[`${RUN}:impl`]?.[0] ?? [])
+      .filter((e) => e.kind === "note")
+      .map((e) => [e.decision, e.text]);
+    expect(notes).toEqual([
+      ["question_answered", "Which database? — SQLite\nTable name? — jobs\nKeep it small."],
+      ["run_paused", "consecutive"],
+      ["run_resumed", ""],
+    ]);
+  });
+
+  test("psjr_the_nodes_turn_on_a_step_left_open_is_a_mark_and_not_the_instruction", () => {
+    const again = `Kodel run ${RUN}: step "impl" (attempt 1) is still open. Call pipeline_next_step with run_id ${RUN}.`;
+    const view = viewOf(IMPL_OPEN, [
+      [1_500, { type: "turn.started", turn: 1, origin: "start" }],
+      [1_500, { type: "message.person", turn: 1, text: "Do the step." }],
+      [2_000, { type: "message.completed", turn: 1, text: "Done, I think." }],
+      [3_000, { type: "turn.completed", turn: 1, status: "ok" }],
+      [4_000, { type: "turn.started", turn: 2, origin: "wake" }],
+      [4_000, { type: "message.person", turn: 2, text: again }],
+      [5_000, { type: "message.completed", turn: 2, text: "Handing it in." }],
+      [6_000, { type: "turn.completed", turn: 2, status: "ok" }],
+    ]);
+    const log = view.stepLogs[`${RUN}:impl`]?.[0] ?? [];
+    expect(
+      log.map((e) => (e.kind === "note" ? `note:${e.decision}` : `${e.kind}:${e.text}`)),
+    ).toEqual(["response:Done, I think.", "note:step_reminded", "response:Handing it in."]);
+    expect(view.stepPrompts[`${RUN}:impl`] ?? []).not.toContain(again);
+  });
+
   test("psjr_named_step_reads_a_node_slug_or_the_node_an_answer_handed_out", () => {
     expect(namedStep(`{"run_id":"r","node_slug":"docs"}`)).toBe("docs");
     expect(namedStep(`{"node":{"slug":"review-code","attempt":2}}`)).toBe("review-code");

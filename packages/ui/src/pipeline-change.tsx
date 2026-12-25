@@ -30,6 +30,9 @@ export function openPipelineChangeWindow(project: string, runId: string): void {
   );
 }
 
+/** A change was accepted or dropped: the panel that shows it has nothing left to show and closes. */
+export const PIPELINE_CHANGE_DONE_EVENT = "kodel:pipeline-change-done";
+
 /** Tells the pins and panels of a run that its change was decided, so that each reads it again. */
 export const CHANGE_POLL_MS = 4000;
 const CHANGE_DECIDED_EVENT = "kodel:pipeline-change-decided";
@@ -163,6 +166,11 @@ function Decide(props: {
           true,
         );
       }
+      window.dispatchEvent(
+        new CustomEvent<{ project: string | undefined; id: string }>(PIPELINE_CHANGE_DONE_EVENT, {
+          detail: { project: props.project, id: pipelineChangeWinId(props.runId) },
+        }),
+      );
     } catch (e) {
       props.notify(
         e instanceof ApiError && e.code === "modified"
