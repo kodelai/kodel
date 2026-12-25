@@ -24,6 +24,7 @@ import {
   type AttachmentWriteInput,
   type AttachmentWritten,
   attachmentAnswer,
+  attachmentCap,
   attachmentHistory,
   attachmentInfoOf,
   attachmentLimitProblem,
@@ -106,12 +107,14 @@ import {
   type OutputRef,
   type OverridePin,
   onlyForeignInVisit,
+  openAgentSteps,
   outdatedMarkOf,
   outdatedResults,
   overridePinOf,
   overrideReason,
   overrideTargets,
   type PendingChange,
+  type PinnedSkill,
   type PipelineChange,
   type PipelineSpec,
   type PortForward,
@@ -148,6 +151,7 @@ import {
   redactText,
   renderContextOf,
   renderDeep,
+  renderSkillText,
   renderTemplate,
   requestedModelOf,
   rerunnableCheck,
@@ -159,18 +163,23 @@ import {
   type SessionAdapter,
   SessionError,
   type SessionStatus,
+  SKILL_FILE,
   type SkipDependents,
   type SnapshotKey,
   START_ERROR_OUTCOME,
+  STEP_SKILLS_INSTRUCTION,
   type StartWorkspace,
   type StepResult,
   type SubagentsDeclaration,
+  skillPathProblem,
+  skillsOfStep,
   skipDependents,
   skipReason,
   skipTargets,
   stableJson,
   staleOverride,
   standingOf,
+  stepSkillsFromPinned,
   summarizeRun,
   type TakeOutcome,
   type TaskSourcePolicy,
@@ -187,6 +196,7 @@ import {
   withAttachmentKinds,
 } from "@kodel-ai/pipeline-core";
 import {
+  agentToolName,
   type CallEffects,
   isAction,
   journaledPullRequests,
@@ -253,6 +263,7 @@ import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import type { RunRepoBinding } from "./plugins/run-access";
 import { callRun, type RunBinding } from "./plugins/run-access";
+import { type LocalSkills, skillMainText } from "./skills";
 
 /** A plugin's status of a step is written at most once in this long (TASK-RDET part 4). */
 const STATUS_EVERY_MS = 5_000;
@@ -504,6 +515,11 @@ const ADD_REPO_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
 export interface HostOptions {
   /** The working directory commands run in; usually the repository root. */
   root: string;
+  /**
+   * The skills of the project (`docs/skills.md`): a new run pins what its steps may be given, and every answer of a
+   * step hands them out from the store. Without it no run pins or gives a skill.
+   */
+  skills?: LocalSkills;
   /** Where runs are kept; defaults to `<root>/.kodel`. */
   storeRoot?: string;
   /**
@@ -785,6 +801,8 @@ export const processOwnerId = (): string => `${hostname()}:${process.pid}`;
 export function servedPart(
   step: AgentStep,
   change?: PipelineChange,
+  /** For the record of what was shown: the skills by version, without their texts (the store has them). */
+  record = false,
 ): AgentStep & { pipeline_change?: PipelineChange } {
   const out: AgentStep & { pipeline_change?: PipelineChange } = {
     slug: step.slug,
@@ -800,6 +818,13 @@ export function servedPart(
   if (step.execution !== undefined) out.execution = { instruction: step.execution.instruction };
   if (step.outcomes !== undefined) out.outcomes = step.outcomes;
   if (step.workdir !== undefined) out.workdir = step.workdir;
+  // What skills the step was given, by version: the texts are in the store under these hashes.
+  if (step.skills !== undefined) {
+    out.skills = record ? step.skills.map(({ text: _text, ...rest }) => rest) : step.skills;
+    if (!record && step.skills_instruction !== undefined) {
+      out.skills_instruction = step.skills_instruction;
+    }
+  }
   return out;
 }
 
@@ -1454,6 +1479,8 @@ export class LocalHost {
       surface?: ServedSurface;
       /** How the run is started, as the path of the call sets it; written to `run_started` as it is, bounded and redacted. */
       origin?: RunOrigin;
+      /** The skills the run may give, pinned by the caller (`RunState.skills`). */
+      skills?: PinnedSkill[];
     } = {},
   ): Promise<{ run: LocalRun; reused: boolean; terminal: boolean; workdir?: Workdir }> {
     const registry = this.engine.registry ?? defaultRegistry();
@@ -1695,6 +1722,9 @@ export class LocalHost {
             ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
             ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
             ...(workdir?.earlierMerged === true ? { earlierMerged: true } : {}),
+            ...(options.skills === undefined || options.skills.length === 0
+              ? {}
+              : { skills: options.skills }),
           });
           if (!result.ok) throw result.error;
           return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
@@ -5601,6 +5631,7 @@ export class LocalRun {
     }
     await this.withQuestionTexts(step);
     await this.withPluginPrompts(step, state);
+    await this.withSkills(step, state);
     if ("waiting" in step && step.waiting.reason === "gate") {
       const notes = reviewNotes(await this.host.store.readJournal(this.runId));
       if (notes.length > 0) {
@@ -5652,7 +5683,7 @@ export class LocalRun {
         if (only !== undefined && handed.slug !== only) continue;
         // The directory is the run's (its `meta.json` has it), not the step's: an absolute path of
         // this machine is kept out of the record of what the agent was shown.
-        const { workdir: _where, ...own } = servedPart(handed, step.node.pipeline_change);
+        const { workdir: _where, ...own } = servedPart(handed, step.node.pipeline_change, true);
         await this.recordServed(own, options.serve.caller, state);
       }
     }
@@ -7303,17 +7334,28 @@ export class LocalRun {
     }
     const type = attachmentTypeOfName(name);
     if (type === undefined) throw refuse(`"${name}" has no type`);
-    if ((input.content === undefined) === (input.path === undefined)) {
+    const given = [input.content, input.path, input.bytes].filter((v) => v !== undefined).length;
+    if (given !== 1) {
       throw refuse("give exactly one of `content` and `path`");
+    }
+    if (type === "file" && input.bytes === undefined) {
+      throw refuse(
+        `"${name}": a file of this type is kept only by a plugin, for the person; an agent keeps text and images`,
+      );
     }
     // Before any file is read or written: a format with no place for the event, a step that is not open.
     const before = await this.state();
     if (!capabilitiesOf(before.v).attachments) {
       throw cannotHoldError(before.v, "an attachment", this.runId);
     }
-    const cap = type === "text" ? ATTACHMENT_LIMITS.textBytes : ATTACHMENT_LIMITS.imageBytes;
+    const cap = attachmentCap(type);
     let raw: Uint8Array;
-    if (input.content !== undefined) {
+    if (input.bytes !== undefined) {
+      raw = input.bytes;
+      if (raw.length > cap) {
+        throw refuse(`"${name}" is at most ${cap} bytes (this one is ${raw.length})`);
+      }
+    } else if (input.content !== undefined) {
       if (type !== "text") {
         throw refuse(
           "an image is given by `path` (a file in the run's working directory), not by `content`",
@@ -7440,6 +7482,100 @@ export class LocalRun {
       return { attachment: attachmentInfoOf(written, "ok") };
     });
     return step;
+  }
+
+  /**
+   * A skill the run pinned, read by the agent of a step that is open now and is given it (`pipeline_skill_read`): the
+   * text of `SKILL.md` as the agent sees it, or one of its files. Only from the store, by the pinned version.
+   */
+  async readSkill(input: { name: string; file?: string }): Promise<{
+    name: string;
+    agent_name: string;
+    hash: string;
+    path: string;
+    text: string;
+    files: string[];
+  }> {
+    await this.assertOurs();
+    const state = await this.state();
+    const pinned = state.skills ?? [];
+    const skill = pinned.find((p) => p.ref === input.name || p.agent_name === input.name);
+    const refuse = (why: string) => new KodelError("INVALID_ARGUMENTS", why);
+    if (skill === undefined) {
+      throw refuse(
+        pinned.length === 0
+          ? "this run gives no skills"
+          : `this run gives no skill "${input.name}"; the step's answer lists its skills in \`skills\``,
+      );
+    }
+    const spec = await this.currentSpec(state);
+    const registry = this.host.engine.registry ?? defaultRegistry();
+    const open = openAgentSteps(spec, state.nodes, registry);
+    const given = open.some((slug) =>
+      stepSkillsFromPinned(skillsOfStep(spec, slug, registry), pinned).skills.some(
+        (s) => s.name === skill.ref,
+      ),
+    );
+    if (!given)
+      throw refuse(`no step of this run that is open now is given the skill "${skill.ref}"`);
+    const files = await this.host.options.skills?.store.get(skill.hash);
+    if (files === undefined) {
+      throw new KodelError(
+        "SKILL_UNAVAILABLE",
+        `the version of "${skill.ref}" this run pinned is not kept on this machine`,
+      );
+    }
+    const path = input.file ?? SKILL_FILE;
+    const bad = skillPathProblem(path);
+    if (bad !== undefined) throw refuse(bad);
+    const file = files.find((f) => f.path === path);
+    if (file === undefined) throw refuse(`the skill "${skill.ref}" has no file "${path}"`);
+    const text =
+      path === SKILL_FILE
+        ? renderSkillText(file.text, skill.agent_name, (tool) =>
+            skill.plugin === undefined
+              ? undefined
+              : agentToolName(state.driverEngine, skill.plugin, tool),
+          )
+        : file.text;
+    return {
+      name: skill.ref,
+      agent_name: skill.agent_name,
+      hash: skill.hash,
+      path,
+      text,
+      files: files.map((f) => f.path).sort(),
+    };
+  }
+
+  /**
+   * The skills of every agent step the answer hands out (`docs/skills.md`), from what the run pinned at its start: an
+   * invoked skill with the text of its pinned version, an issued one by name. A version the store lacks is left out
+   * with a note; the step goes on without it.
+   */
+  private async withSkills(step: NextStep, state: RunState): Promise<void> {
+    const pinned = state.skills;
+    if (pinned === undefined || pinned.length === 0 || !("node" in step)) return;
+    const spec = await this.currentSpec(state);
+    const registry = this.host.engine.registry ?? defaultRegistry();
+    const steps: AgentStep[] = [step.node, ...((step.node as { steps?: AgentStep[] }).steps ?? [])];
+    for (const s of steps) {
+      if (s.slug === "" || spec.nodes.every((n) => n.slug !== s.slug)) continue;
+      const { skills } = stepSkillsFromPinned(skillsOfStep(spec, s.slug, registry), pinned);
+      if (skills.length === 0) continue;
+      for (const skill of skills) {
+        if (!skill.invoked) continue;
+        const files = await this.host.options.skills?.store.get(skill.hash);
+        const main = files === undefined ? undefined : skillMainText(files);
+        if (main === undefined) continue;
+        const of = pinned.find((p) => p.ref === skill.name);
+        skill.text = renderSkillText(main, skill.agent_name, (tool) =>
+          of?.plugin === undefined ? undefined : agentToolName(state.driverEngine, of.plugin, tool),
+        );
+      }
+      s.skills = skills;
+      s.skills_instruction = STEP_SKILLS_INSTRUCTION;
+    }
   }
 
   /**

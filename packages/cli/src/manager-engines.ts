@@ -3,13 +3,16 @@
  * engine is listed only when its profile says `managerReady` (a manager closure and a recorded real run exist for
  * it, `docs/engines.md`), its program is on the PATH of the node, and its sign-in is not known to be missing.
  */
+import { join } from "node:path";
 import {
+  ChatFileStore,
   ensureManagerHome,
   nodeProjectFolder,
   openTaskService,
   type PipesSessionAdapter,
   setManagerSettings,
   startManagerSession,
+  sweepCopies,
 } from "@kodel-ai/local";
 import {
   ENGINE_EFFORTS,
@@ -56,6 +59,7 @@ import {
 } from "./manager-service";
 import { opencodeModel } from "./opencode-worker";
 import { sessionIdleStopMs } from "./session-idle";
+import { projectSkills } from "./skills";
 import { findOnPath } from "./worker-launcher-session";
 
 /** The variables a manager's MCP server passes on to the agents it starts: not keys, not tokens. */
@@ -216,6 +220,7 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(await managerSkills(deps)),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           ...(settings?.wake === false
             ? {}
@@ -297,6 +302,7 @@ export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef 
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(await managerSkills(deps)),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           ...(settings?.wake === false
@@ -398,6 +404,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           // an idle conversation frees its process; the next message continues it
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(await managerSkills(deps)),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4),
@@ -424,8 +431,20 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
   const claude = claudeManagerEngine(deps);
   const codex = codexManagerEngine(deps);
   const opencode = opencodeManagerEngine(deps);
+  const chatFiles = new ChatFileStore({ root: join(deps.base, "chat-files") });
+  // At the node's start and then every hour: files that waited past their hour, and sent originals past their week,
+  // go, whether their session is still there or not.
+  // The copies in the manager's own folder go with the originals' week: no session's end takes that folder away.
+  const sweepFiles = () =>
+    void chatFiles
+      .sweep()
+      .then(() => sweepCopies(home, Date.now()))
+      .catch(() => undefined);
+  sweepFiles();
+  setInterval(sweepFiles, 60 * 60 * 1000).unref();
   const service = createManagerService({
     sessions: deps.sessions,
+    chatFiles,
     home,
     engines: [claude, codex, opencode],
     startNew: (sessions, spec) => startManagerSession(sessions, spec),
@@ -472,6 +491,13 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
     return settings();
   };
   const sleep = managerTestSleepFrom(deps.environment);
+  // The manager's `/` menu: the skills of the node and of kodel offered to a manager (`docs/skills.md`).
+  service.skills = async () => {
+    const skills = projectSkills({ env: { ...deps.environment, KODEL_STATE_DIR: deps.base } });
+    if (skills === undefined) return { skills: [], shadowed: [], problems: [] };
+    const { skillsAnswer } = await import("./web/skills");
+    return skillsAnswer(skills, "manager");
+  };
   return sleep === undefined ? service : withTestSleep(service, sleep);
 }
 
@@ -512,5 +538,29 @@ export async function managerConnectorTools(
     return names;
   } catch {
     return [];
+  }
+}
+
+/**
+ * The skills of the node's manager (`docs/skills.md`, "Sessions"): the manager's catalog of the node and of kodel, in
+ * a folder of its own in the manager's home, made at every start.
+ */
+async function managerSkills(
+  deps: Pick<NodeManagersDeps, "base" | "environment">,
+): Promise<{ skills?: { dir: string; personal: boolean; record?: string } }> {
+  const skills = projectSkills({ env: { ...deps.environment, KODEL_STATE_DIR: deps.base } });
+  if (skills === undefined) return {};
+  try {
+    const { dir, record } = await skills.writeSessionCatalog(
+      ensureManagerHome(deps.base),
+      "manager",
+      "manager",
+      undefined,
+      true,
+    );
+    // The person's own settings of claude stay as they were for the manager (its sign-in may come from them).
+    return { skills: { dir, personal: true, ...(record === undefined ? {} : { record }) } };
+  } catch {
+    return {};
   }
 }

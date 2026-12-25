@@ -159,6 +159,8 @@ export interface NodeHandler {
   implicitChecks?(params: Record<string, unknown>): CheckSpecOfKind[];
   /** Tools the kind gives the agent of its nodes besides the pipeline's (`<plugin>.<tool>`, a plugin's step). */
   tools?(params: Record<string, unknown>): string[];
+  /** Skills the kind hands the agent of its nodes at every attempt (`<plugin>.<skill>`, a plugin's step). */
+  skills?(params: Record<string, unknown>): string[];
   /**
    * The engine may run the node's work again at a gate, on the files as they are then (TASK-S8RK, D-15, D-16): a
    * command the host runs. Absent: not.

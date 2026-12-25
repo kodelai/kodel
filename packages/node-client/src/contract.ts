@@ -719,12 +719,19 @@ export type TasksLoad =
       todo: TaskRow[];
       /** There are more unstarted tasks than were read. */
       todoCut: boolean;
+      /** The node answered from what it kept and is reading the trackers again: ask once more shortly. */
+      refreshing?: boolean;
     }
   | { status: "error"; message: string };
 
 export type CardSlot =
   | { status: "loading" }
-  | { status: "ready"; card: TaskCardData }
+  | {
+      status: "ready";
+      card: TaskCardData;
+      /** The node answered from what it kept and is reading the tracker again: ask once more shortly. */
+      refreshing?: boolean;
+    }
   | { status: "failed"; message: string };
 
 /** What the form of a new task sends: the fields `TaskService.create` takes from a person here. */
@@ -753,6 +760,21 @@ export interface AgentView {
    * no longer runs, and one whose record names no build.
    */
   outdated?: string;
+  /**
+   * The chat takes files with a message (the engine reads them and this node keeps them): said by the node from the
+   * session's record, so a sleeping session has it too. Absent: it does not.
+   */
+  attachments?: boolean;
+}
+
+/** A file a person attached to a message, as the node keeps it until the message is sent. */
+export interface ChatFileView {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: "image" | "file";
+  created_at?: number;
 }
 
 // A session a person started by hand, with no run (the web UI's Worker mode).
@@ -774,6 +796,11 @@ export interface WorkerView extends AgentView {
   started_at: number;
   /** When the session last did anything: the time of its last output, else of its last state. */
   last_at: number;
+  /**
+   * The screens of plugins' sidecars beside it (`live_screen`, the browser), by plugin: the window opens each as a
+   * WebSocket (`/workers/<wid>/screen/<plugin>`). Only on the view of one session.
+   */
+  screens?: { plugin: string; title: string }[];
 }
 
 /**
@@ -799,6 +826,82 @@ export interface EngineFactsView {
   signed_in: "yes" | "no" | "unknown";
   /** The command that signs it in for what `signed_in` checked: `kodel agent login <engine>` or the engine's own. */
   login?: string;
+}
+
+/** A skill an agent of a role may call (`docs/skills.md`): the `/` menu of a session lists them. */
+export interface SkillView {
+  /** How a pipeline and the window name it: `project.migrations`, `kodel.design`. */
+  ref: string;
+  /** What the agent calls: `/<agent_name>`. */
+  agent_name: string;
+  source: "project" | "node" | "kodel" | "plugin";
+  plugin?: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit?: boolean;
+  /** The first 12 characters of the version's hash. */
+  version: string;
+  /** What it takes after its name, where kodel's own skill says. */
+  args?: string;
+  /** The label of a skill of kodel's own. */
+  title?: string;
+}
+
+/** A project's or the node's skill as the window's form edits it (`docs/skills.md`, "Writing a skill"). */
+export interface SkillEditView {
+  ref: string;
+  scope: "project" | "node";
+  name: string;
+  /** The version the form changes; a save refuses once another one is there. */
+  version: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit: boolean;
+  /** The text of `SKILL.md` after its frontmatter. */
+  body: string;
+  /** The other files of its folder, kept as they are. */
+  files: { path: string; text: string }[];
+}
+
+/** What a person saves in the form: a new skill (no `version`) or a change of the version it opened. */
+export interface SkillSaveBody {
+  scope: "project" | "node";
+  name: string;
+  description: string;
+  roles: ("worker" | "manager")[];
+  explicit?: boolean;
+  body: string;
+  version?: string;
+}
+
+/** A skill an agent proposed (`docs/skills.md`, "Proposals"), waiting for the person. */
+export interface SkillProposalView {
+  id: string;
+  scope: "project" | "node";
+  project?: string;
+  name: string;
+  /** A change of a skill that exists; a new skill otherwise. */
+  change: boolean;
+  why: string;
+  files: { path: string; text: string }[];
+  /** For a change: the files of the skill as it is now, to show the difference; absent when it is gone. */
+  current?: { path: string; text: string }[];
+  /** Who proposed it: the node's manager or the agent of a run. */
+  by: "manager" | "worker";
+  proposed_at: string;
+}
+
+/** The skills of a role, with the ones another source shadows and the folders that break a rule. */
+export interface SkillsAnswer {
+  skills: SkillView[];
+  shadowed: { ref: string; by: string }[];
+  /** `pending`: a version committed in the repository that waits for the person, with its files to read. */
+  problems: {
+    ref: string;
+    problems: string[];
+    pending?: string;
+    files?: { path: string; text: string }[];
+  }[];
 }
 
 /**
@@ -835,6 +938,9 @@ export interface StartWorkerBody {
   flow?: number;
   /** Makes a repeat of the request return the same session. */
   request_id?: string;
+  /** The draft the first message's files were uploaded to (`draftAttach`), and their ids. */
+  draft?: string;
+  attachments?: string[];
 }
 
 /** The session, or the confirmation the person must give first (the settings that would be used, against the commit). */
@@ -1645,6 +1751,36 @@ export interface InstalledProjectView {
   config: string;
   /** Its settings here pin hosts other than the node's: shown before a part is turned on. */
   own_network: boolean;
+}
+
+/** What the install of a plugin's sidecar does on the node, as the person reads it before Download. */
+export type SidecarPlanView =
+  | {
+      kind: "install";
+      plugin: string;
+      label: string;
+      command: string[];
+      hosts: string[];
+      platform: string;
+      files: number;
+      code: string;
+    }
+  | { kind: "pull"; plugin: string; image: string };
+
+export interface SidecarSetupView {
+  plan: SidecarPlanView;
+  installed: boolean;
+  problem?: string;
+}
+
+/** A Download the window started: its state and last lines. */
+export interface SidecarJobView {
+  state: "running" | "done" | "failed" | "cancelled";
+  started_at: string;
+  ended_at?: string;
+  by: string;
+  lines: string[];
+  message?: string;
 }
 
 /** A plugin installed on the node, its one record (`GET /v1/node/plugins/installed`, TASK-Y5R7). */

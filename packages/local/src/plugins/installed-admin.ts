@@ -65,7 +65,9 @@ export function manifestParts(m: PluginManifest): PluginPart[] {
   const out: PluginPart[] = [];
   if (m.tasks !== undefined) out.push("tasks");
   if (m.tools !== undefined || m.dynamic_tools === true) out.push("tools");
-  if ((m.steps?.length ?? 0) > 0 || (m.checks?.length ?? 0) > 0) out.push("steps");
+  // A plugin's skills come with its steps' part: what it gives a project's runs (`docs/skills.md`).
+  if ((m.steps?.length ?? 0) > 0 || (m.checks?.length ?? 0) > 0 || (m.skills?.length ?? 0) > 0)
+    out.push("steps");
   if ((m.code?.hosts.length ?? 0) > 0) out.push("code");
   return out;
 }

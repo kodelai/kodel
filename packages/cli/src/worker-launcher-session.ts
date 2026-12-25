@@ -19,6 +19,7 @@ import {
   engineSignedIn,
   engineStartEnv,
   OPENCODE_EFFORT_NEEDS_MODEL,
+  privateHomeFor,
   ruleEngineProblem,
   terminalEffort,
   type UnattendedEngines,
@@ -30,6 +31,7 @@ import type {
   Effort,
   SandboxSettings,
   SessionAdapter,
+  SessionAttachment,
   SessionListEntry,
   SessionState,
   SessionWorker,
@@ -47,6 +49,7 @@ import {
   SessionError,
   stoppedByPerson,
 } from "@kodel-ai/pipeline-core";
+import { agentToolName } from "@kodel-ai/pipeline-core/plugins";
 import { ENDED_BY_SIGNAL, HOST_DRIVES_NOTE } from "@kodel-ai/pipeline-core/serve";
 import { stateLabel } from "./agent-commands";
 import {
@@ -65,6 +68,7 @@ import { type Exec, type WorkerRecord, workerWatchArgv, workerWatchEnv } from ".
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
 import { sessionIdleStopMs } from "./session-idle";
+import { projectSkills } from "./skills";
 import {
   type AskInput,
   type ContinueSessionInput,
@@ -675,6 +679,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     personFirst?: boolean;
     /** What the feed shows of that first message, when the prompt wraps the person's words. */
     personText?: string;
+    /** The person's files of that first message (a continued conversation), given as they are with any message. */
+    files?: SessionAttachment[];
     worker?: SessionWorker;
     /** The finished session whose name this one takes (a continued conversation). */
     takeName?: string;
@@ -751,6 +757,11 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         ? undefined
         : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox, deps.environment);
     const boxed = sandbox !== undefined && sandbox.mode !== "none";
+    // A session with no run gets the project's skills its engine's way (`docs/skills.md`, "Sessions"); a run's agent
+    // gets its step's skills with each step instead. The folder is in the session's private home, which its sandbox
+    // opens, and is filled again at every start.
+    const skills =
+      sdk && input.runId === undefined ? await sessionSkills(deps, input, p.name) : undefined;
     if (boxed && !sdk) {
       throw new Error(
         `the agent's command was not started: the sandbox (executor.sandbox.mode: ${sandbox.mode}) runs sdk agents only, and this start asks for a ${mechanism} one; set the engine's worker to sdk, or the sandbox mode to none`,
@@ -801,8 +812,22 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                     : { session: id }),
                 ...(input.personFirst === true ? { person_first: true } : {}),
                 ...(input.personText === undefined ? {} : { personText: input.personText }),
+                ...(input.files === undefined || input.files.length === 0
+                  ? {}
+                  : { files: input.files }),
                 // kodel's server runs in the holder, outside the engine and its sandbox (TASK-M4CA).
                 mcp: workerMcpServerOf(mcpConfig),
+                ...(skills === undefined ? {} : { skills }),
+                // A session started by hand has a chat: what its plugins show the person is kept with it.
+                ...(input.runId === undefined &&
+                /^kx-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.name)
+                  ? {
+                      agent_files: {
+                        root: join(deps.stateBase, "chat-files"),
+                        wid: input.name.slice(3),
+                      },
+                    }
+                  : {}),
                 // A session with no run waits for a person: idle, it frees its process, and a message continues it.
                 ...(input.runId === undefined
                   ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }
@@ -1065,6 +1090,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       name: workerSessionNameOf(input.wid),
       workdir: input.workdir,
       prompt: input.text,
+      ...(input.files === undefined ? {} : { files: input.files }),
       mechanism,
       settings: input.settings,
       allowed,
@@ -1108,6 +1134,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       name: workerSessionNameOf(input.wid),
       workdir: input.workdir,
       prompt: input.text,
+      ...(input.shown === undefined ? {} : { personText: input.shown }),
+      ...(input.files === undefined ? {} : { files: input.files }),
       mechanism: "sdk",
       settings:
         input.model === undefined ? found.settings : { ...found.settings, model: input.model },
@@ -1456,4 +1484,32 @@ export async function sdkVersionProblem(
     printed === undefined ? undefined : /\d+\.\d+(?:\.\d+)?/.exec(printed.stdout)?.[0];
   if (version === undefined || versionOlder(version, min.version) !== true) return undefined;
   return `${profile.name} ${version} is older than ${min.version}, which a background agent (worker: sdk) needs: run \`${min.update}\` on the node`;
+}
+
+/** The skills of a worker session with no run: the worker's catalog of the project, in the session's own folder. */
+async function sessionSkills(
+  deps: { root: string; stateBase: string; environment: Record<string, string | undefined> },
+  input: { workdir: string; name: string },
+  engine: string,
+): Promise<{ dir: string; personal: boolean; record?: string } | undefined> {
+  const skills = projectSkills({ root: deps.root, env: deps.environment });
+  if (skills === undefined) return undefined;
+  try {
+    const { dir, record } = await skills.writeSessionCatalog(
+      privateHomeFor(deps.stateBase, input.workdir),
+      input.name,
+      "worker",
+      (plugin, tool) => agentToolName(engine, plugin, tool),
+      false,
+      engine,
+    );
+    return {
+      dir,
+      personal: (await skills.settings()).personal,
+      ...(record === undefined ? {} : { record }),
+    };
+  } catch {
+    // A session starts without kodel's skills rather than not at all; its own engine's are still there.
+    return undefined;
+  }
 }

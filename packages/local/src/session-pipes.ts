@@ -58,6 +58,7 @@ import {
   type SdkSubscription,
   SESSION_FORMAT_VERSION,
   type SessionAdapter,
+  type SessionAttachment,
   type SessionCapabilities,
   SessionError,
   type SessionEvent,
@@ -946,7 +947,12 @@ export class PipesSessionAdapter implements SessionAdapter {
   async send(
     id: string,
     text: string,
-    opts: { submit?: boolean; host?: boolean; shown?: string } = {},
+    opts: {
+      submit?: boolean;
+      host?: boolean;
+      shown?: string;
+      attachments?: SessionAttachment[];
+    } = {},
   ): Promise<{ bytes: number }> {
     const dir = sessionDirOf(this.place, id);
     const status = this.settle(id);
@@ -954,10 +960,16 @@ export class PipesSessionAdapter implements SessionAdapter {
       throw new SessionError("NOT_RUNNING", `session ${id} is ${status.state}`);
     const record = readSession(dir);
     if (typeof record !== "string" && record.mode === "pty") {
+      if (opts.attachments !== undefined && opts.attachments.length > 0) {
+        throw new SessionError("UNSUPPORTED", `session ${id} takes no attached files`);
+      }
       return this.sendToTerminal(id, text, opts.submit !== false);
     }
     if (typeof record !== "string" && record.mode === "sdk") {
-      return this.sendToSdk(id, text, opts.host === true, opts.shown);
+      return this.sendToSdk(id, text, opts.host === true, opts.shown, opts.attachments);
+    }
+    if (opts.attachments !== undefined && opts.attachments.length > 0) {
+      throw new SessionError("UNSUPPORTED", `session ${id} takes no attached files`);
     }
     if (opts.host === true) {
       throw new SessionError(
@@ -1030,25 +1042,56 @@ export class PipesSessionAdapter implements SessionAdapter {
     text: string,
     host = false,
     shown?: string,
+    attachments?: SessionAttachment[],
   ): Promise<{ bytes: number }> {
+    const files = attachments !== undefined && attachments.length > 0 ? attachments : undefined;
     let frame: Uint8Array;
     try {
       frame = encodeSend({
         text,
         ...(host ? { host: true } : {}),
         ...(shown === undefined ? {} : { shown }),
+        ...(files === undefined ? {} : { attachments: files }),
       });
     } catch {
       throw new SessionError("SPEC_INVALID", "the text is longer than one frame holds");
     }
     // `from` past every event: the client wants no replay, only the answer.
-    return this.exchange(
+    if (files === undefined) {
+      return this.exchange(
+        id,
+        "sdk",
+        encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+        [frame],
+        (answer) => (answer.type === FRAME.SENT ? parseSent(answer.payload) : undefined),
+      );
+    }
+    // Files: the frame goes only once the welcome says this holder takes them (an older one would drop them
+    // and say it took the message).
+    let sent = false;
+    const done = await this.exchange<{ bytes: number } | "refused">(
       id,
       "sdk",
       encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
-      [frame],
-      (answer) => (answer.type === FRAME.SENT ? parseSent(answer.payload) : undefined),
+      [],
+      (answer, write) => {
+        if (answer.type === FRAME.WELCOME && !sent) {
+          const welcome = parseSdkWelcome(answer.payload);
+          if (welcome?.attachments !== true) return "refused";
+          sent = true;
+          write(frame);
+          return undefined;
+        }
+        return answer.type === FRAME.SENT ? parseSent(answer.payload) : undefined;
+      },
     );
+    if (done === "refused") {
+      throw new SessionError(
+        "UNSUPPORTED",
+        `session ${id} runs a build that takes no attached files: restart the session`,
+      );
+    }
+    return done;
   }
 
   /** Ends the turn an sdk session runs; the stream shows `turn.completed` with `interrupted`. */
@@ -1461,6 +1504,12 @@ export class PipesSessionAdapter implements SessionAdapter {
   async attach(id: string): Promise<AttachStream> {
     const reached = await this.reach(id);
     if (!reached.ok) throw new SessionError("NOT_ATTACHABLE", reached.reason);
+    return reached.stream;
+  }
+
+  async sdkStream(id: string): Promise<AttachStream> {
+    const reached = await this.reach(id, "sdk");
+    if (!reached.ok) throw new SessionError("NOT_RUNNING", reached.reason);
     return reached.stream;
   }
 

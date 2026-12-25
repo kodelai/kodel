@@ -315,6 +315,7 @@ describe("what a card line draws", () => {
       "ui://kodel/plugin-proposal",
       "ui://kodel/run",
       "ui://kodel/settings-proposal",
+      "ui://kodel/skill-proposal",
       "ui://kodel/task",
       "ui://kodel/tasks",
     ]);

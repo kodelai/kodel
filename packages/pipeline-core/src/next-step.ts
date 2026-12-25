@@ -4,6 +4,7 @@
  * `node` is the first one that is free, `steps` lists every open one, and `execution.mode` says how
  * the project wants them worked (one by one, or by one worker each).
  */
+
 import { checkIdOf } from "./canonical";
 import { gateCommentsBlock } from "./engine-launch";
 import { KodelError } from "./errors";
@@ -32,6 +33,7 @@ import {
   runStands,
   type Visit,
 } from "./run";
+import type { StepSkill } from "./skills";
 import { ownersOf, stageOf } from "./stages";
 
 /** Longest a single `pipeline_next_step` may wait, so a call never hangs for minutes. */
@@ -147,6 +149,13 @@ export interface AgentStep {
   intervention?: { reason: string };
   /** How many interventions this attempt had (open or ended): a host that drives the run tells its turns apart by it. */
   interventions?: number;
+  /**
+   * The skills of this step (`docs/skills.md`): an invoked one with its whole text, to follow as part of the step; an
+   * issued one to read with `pipeline_skill_read` when it helps. Added by a host whose run pinned skills.
+   */
+  skills?: StepSkill[];
+  /** How to use `skills`. */
+  skills_instruction?: string;
 }
 
 /** A question of the step and the person's answer, as the agent is handed them. */

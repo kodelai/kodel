@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import {
   type EngineAdapter,
+  type EngineAttachment,
   type EngineEvent,
   type EngineListener,
   type EngineReady,
@@ -57,6 +58,14 @@ import {
   workerPrompt,
   workerWaitCommand,
 } from "./claude-worker";
+import { dataUrlOf, engineFileLine, readEngineFile } from "./engine-files";
+import {
+  liveSessionSkills,
+  sessionSkillCall,
+  skillCallAsText,
+  skillsChangeNote,
+  withSkillsNote,
+} from "./skills/session";
 
 export const OPENCODE_ENGINE = "opencode";
 
@@ -909,6 +918,39 @@ function outputOf(data: Json): string | undefined {
 
 // ── HTTP and server-sent events over the runtime's own fetch ────────────────
 
+/**
+ * A message's files as opencode's prompt takes them (`files: [{uri, mime, name}]`): an image, a PDF or a text file as a
+ * data URI of the node's original; any other file as a line naming the agent's copy. The words get a line for each.
+ */
+export async function opencodeFiles(
+  said: string,
+  files: readonly EngineAttachment[],
+): Promise<{ text: string; files: { uri: string; mime: string; name: string }[] }> {
+  const given: { uri: string; mime: string; name: string }[] = [];
+  const lines: string[] = [];
+  for (const file of files) {
+    const content = await readEngineFile(file);
+    if (content.kind === "image") {
+      given.push({
+        uri: dataUrlOf(content.mime, content.bytes),
+        mime: content.mime,
+        name: file.name,
+      });
+    } else if (content.kind === "pdf") {
+      given.push({
+        uri: dataUrlOf("application/pdf", content.bytes),
+        mime: "application/pdf",
+        name: file.name,
+      });
+    } else if (content.kind === "text") {
+      const bytes = Buffer.from(content.text, "utf8");
+      given.push({ uri: dataUrlOf("text/plain", bytes), mime: "text/plain", name: file.name });
+    }
+    lines.push(engineFileLine(file, content));
+  }
+  return { text: [said, ...lines].filter((part) => part !== "").join("\n\n"), files: given };
+}
+
 /** Basic auth as opencode's server takes it: the user `opencode` and the password. */
 export const opencodeAuth = (password: string): string =>
   `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
@@ -1160,6 +1202,7 @@ const scrubber =
 export class OpencodeSdkAdapter implements EngineAdapter {
   readonly engine = OPENCODE_ENGINE;
   readonly capabilities = OPENCODE_CAPABILITIES;
+  readonly attachments = true;
 
   constructor(private readonly options: { listenMs?: number; requestMs?: number } = {}) {}
 
@@ -1172,6 +1215,10 @@ export class OpencodeSdkAdapter implements EngineAdapter {
   }
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
+    // The session's skills as kodel wrote them (`docs/skills.md`): read again before a turn only where kodel's record
+    // says it wrote them anew, so a write of the agent there is never taken.
+    const live = await liveSessionSkills(request.skills);
+    const sessionSkills = live?.skills;
     const launch = opencodeLaunchOf(request.argv);
     if (!launch.ok) throw new Error(`the argv of opencode cannot be read: ${launch.problem}`);
     const id = request.resume ?? request.session;
@@ -1452,11 +1499,18 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       () => {},
     );
 
-    const prompt = async (said: string, delivery?: "steer"): Promise<boolean> => {
+    const prompt = async (
+      said: string,
+      delivery?: "steer",
+      files?: readonly EngineAttachment[],
+    ): Promise<boolean> => {
       const client = http;
       if (client === undefined) return false;
+      const given =
+        files === undefined || files.length === 0 ? undefined : await opencodeFiles(said, files);
       const answer = await client.call("POST", `/api/session/${id}/prompt`, {
-        text: said,
+        text: given?.text ?? said,
+        ...(given === undefined || given.files.length === 0 ? {} : { files: given.files }),
         ...(delivery === undefined ? {} : { delivery }),
       });
       return answer.status >= 200 && answer.status < 300;
@@ -1465,17 +1519,29 @@ export class OpencodeSdkAdapter implements EngineAdapter {
     return {
       pid: child.pid as number,
       ready,
-      send: (message) => {
+      send: (message, files) => {
         if (http === undefined || !readyNow) throw new Error("opencode has no session yet");
-        void prompt(message).then((taken) => {
-          if (taken || gone) return;
-          listener.event({ type: "error", message: "opencode did not take the message" });
-          listener.event({ type: "turn.completed", status: "error" });
-        });
+        // A skill a person accepted since the last turn is told to the agent before this one.
+        void (live === undefined ? Promise.resolve(undefined) : live.refresh())
+          .catch(() => undefined)
+          .then((change) => {
+            // opencode takes no folder of skills from kodel: `/<name>` of one of the session's is its text in the turn.
+            const call = sessionSkillCall(message, sessionSkills);
+            const said = withSkillsNote(
+              change === undefined ? undefined : skillsChangeNote(change),
+              call === undefined ? message : skillCallAsText(call),
+            );
+            return prompt(said, undefined, files);
+          })
+          .then((taken) => {
+            if (taken || gone) return;
+            listener.event({ type: "error", message: "opencode did not take the message" });
+            listener.event({ type: "turn.completed", status: "error" });
+          });
       },
-      steer: async (message) => {
+      steer: async (message, files) => {
         if (!reader.running) return false;
-        return (await prompt(message, "steer")) && !gone;
+        return (await prompt(message, "steer", files)) && !gone;
       },
       interrupt: () => {
         reader.interrupting();

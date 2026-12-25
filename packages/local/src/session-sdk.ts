@@ -21,11 +21,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   AGENT_SESSION_PATTERN,
   ATTACH_PROTOCOL_VERSION,
   type AttachStream,
+  attachedLine,
   type ByeMessage,
   CARD_NOTE_BATCH_MS,
   type CardNote,
@@ -42,6 +43,7 @@ import {
   encodeNative,
   encodeNoted,
   encodeRecord,
+  encodeScreenOut,
   encodeSdkWelcome,
   encodeSent,
   encodeUiShown,
@@ -55,6 +57,7 @@ import {
   type ProcessSandbox,
   parseCardNote,
   parseHello,
+  parseScreenInFrame,
   parseSend,
   parseSetEffort,
   parseSetModel,
@@ -62,10 +65,13 @@ import {
   type RedactRule,
   redactCompleted,
   redactNativeEvent,
+  type ScreenIn,
+  type ScreenOut,
   SDK_TERMINAL_HELLO_BYE,
   type SdkCapabilities,
   type SdkPermissions,
   SESSION_EVENT_VERSION,
+  type SessionAttachment,
   SessionError,
   type SessionEvent,
   type SessionEventOf,
@@ -74,6 +80,7 @@ import {
   streamRedactor,
 } from "@kodel-ai/pipeline-core";
 import { type AttachTimers, realAttachTimers } from "./attach-server";
+import { ChatFileStore } from "./chat-files";
 import { KILL_GRACE_MS } from "./command";
 import { appendAuditLine, ManagerWatcher } from "./manager-watch";
 import { descendantGroupsOf, processIdentity } from "./process-table";
@@ -155,6 +162,13 @@ export interface EngineStart {
    * an engine that serves its protocol on a port connects there. Absent: the same port.
    */
   reach?: (port: number) => Promise<number>;
+  /**
+   * The session's skills (`docs/skills.md`): `<dir>/.claude/skills/<name>/SKILL.md`, filled by kodel. The adapter
+   * gives the folder to the engine its way; a turn that begins with `/<name>` of one of them calls it. `personal`
+   * false: the engine leaves out the person's own skills where it can. `record`: kodel's record of the folder under
+   * the state base, which says what it wrote there (an adapter that reads the folder during the session takes only that).
+   */
+  skills?: { dir: string; personal: boolean; record?: string };
 }
 
 /** What the sandbox makes of one start of the engine's program. */
@@ -171,6 +185,22 @@ export type EngineWrap = (request: {
 /** The variable the engine finds the token of kodel's MCP endpoint in (TASK-M4CA). */
 export const MCP_TOKEN_ENV = "KODEL_MCP_TOKEN";
 
+/** The variable the worker's server finds its session and working copy in: where the plugins' sidecars run. */
+export const SIDECAR_SESSION_ENV = "KODEL_SIDECAR_SESSION";
+
+/** The name of the session whose record is in `dir` (`kx-<wid>`, `kw-<run>`), if it can be read. */
+function sessionNameOf(dir: string): string | undefined {
+  try {
+    const name = (JSON.parse(readFileSync(join(dir, "session.json"), "utf8")) as { name?: unknown })
+      .name;
+    return typeof name === "string" && /^[a-z]{2}-[A-Za-z0-9_-]{1,64}$/.test(name)
+      ? name
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Starts the HTTP endpoint of the worker's MCP server (the CLI's `startMcpBridge`). */
 export type McpBridgeStarter = (input: {
   argv: string[];
@@ -178,7 +208,22 @@ export type McpBridgeStarter = (input: {
   cwd: string;
   listen: string;
   connect: string;
-}) => Promise<{ url: string; token: string; close(): Promise<void> }>;
+  /** What the server's screens send, out of what the engine sees. */
+  onScreen?: (params: unknown) => void;
+  /**
+   * Another server carries the screens now (the first started, or the one before it stopped): it knows none of the
+   * windows that watch, so they are told to it again.
+   */
+  onScreenServer?: () => void;
+  /** A file a plugin of the server shows the person (`FILE_OUT_METHOD`), out of what the engine sees. */
+  onFile?: (params: unknown) => void;
+}) => Promise<{
+  url: string;
+  token: string;
+  /** A window's message to the server's screens. */
+  screenSend?(params: unknown): void;
+  close(): Promise<void>;
+}>;
 
 export interface EngineReady {
   /** The id of the engine's conversation. */
@@ -191,20 +236,31 @@ export interface EngineReady {
   models?: ModelChoice[];
 }
 
+/** A file of a person's message as an engine gets it: what to show, where the original is, where the copy is. */
+export interface EngineAttachment {
+  name: string;
+  kind: "image" | "file";
+  mime: string;
+  /** The node's original; an image is read from here. */
+  source: string;
+  /** The agent's copy, absolute. */
+  copy: string;
+}
+
 export interface EngineSession {
   /** The engine's process; it leads a process group of its own (`spawnEngine`). */
   readonly pid: number;
   /** The engine answered and its conversation is known; a rejection ends the session. */
   readonly ready: Promise<EngineReady>;
-  /** Begins a turn with this text. The holder calls it only between turns. */
-  send(text: string): void;
+  /** Begins a turn with this text (and files, where the adapter takes them). The holder calls it only between turns. */
+  send(text: string, files?: readonly EngineAttachment[]): void;
   /** Ends the turn that runs; the adapter then reports `turn.completed` with `interrupted`. */
   interrupt(): void;
   /**
    * Gives this text to the turn that runs (only where the adapter declares `steer`). Resolves `false` when the
    * engine did not take it (the turn had just ended): the holder then gives it as a turn of its own.
    */
-  steer?(text: string): Promise<boolean>;
+  steer?(text: string, files?: readonly EngineAttachment[]): Promise<boolean>;
   /**
    * How a person's own program of the engine joins the session beside the holder (only where the adapter declares
    * `nativeAttach: "live"`): the arguments after the program's name and the variables it needs; nothing while the
@@ -246,6 +302,8 @@ export interface EngineAdapter {
   readonly engine: string;
   /** All ten keys (`sdkCapabilities`). */
   readonly capabilities: SdkCapabilities;
+  /** The engine takes a person's files with a message (images as images). Told to clients in the welcome. */
+  readonly attachments?: boolean;
   /** Whether a raw event carries a finished value (the native channel releases no other). */
   isWhole(raw: Record<string, unknown>): boolean;
   /** Whether a tool's name is a call of a kodel tool (the watcher's `lastCall`). */
@@ -443,6 +501,10 @@ const pieces = (text: string): string[] => {
 // ── the socket ──────────────────────────────────────────────────────────────
 
 export const SDK_MAX_CLIENTS = 8;
+/** The screens one client may watch at once. */
+export const SDK_MAX_SCREENS = 4;
+/** A client with this much unread skips frames of the screen (the feed's events still queue). */
+export const SCREEN_LAG_BYTES = 2 * 1024 * 1024;
 export const SDK_HELLO_TIMEOUT_MS = 5_000;
 /** What one client may leave unread before it is dropped. */
 export const SDK_LAG_BYTES = 4 * 1024 * 1024;
@@ -451,6 +513,10 @@ interface SdkClient {
   stream: AttachStream;
   state: "new" | "ready" | "gone";
   native: boolean;
+  /** Its name to the screens (`viewer`). */
+  vid: string;
+  /** The screens it watches, by plugin, with the profile it asked for. */
+  screens: Map<string, "full" | "preview" | "status">;
   cancelHello: () => void;
   decoder: ReturnType<typeof createFrameDecoder>;
 }
@@ -461,7 +527,7 @@ export interface SdkServerOptions {
   helloTimeoutMs?: number;
   lagBytes?: number;
   /** The last `seq` and the capabilities, for a `WELCOME`. */
-  welcome(): { seq: number; capabilities: SdkCapabilities };
+  welcome(): { seq: number; capabilities: SdkCapabilities; attachments?: boolean };
   /** The feed after `from`, then the text the open streams have released (one delta each). */
   replay(from: number): SessionEvent[];
   /**
@@ -469,7 +535,12 @@ export interface SdkServerOptions {
    * `shown`: what the feed shows as the person's words when the engine gets more (a question at a gate).
    * Returns the bytes taken (0: not taken).
    */
-  send(text: string, host?: boolean, shown?: string): number;
+  send(
+    text: string,
+    host?: boolean,
+    shown?: string,
+    attachments?: readonly SessionAttachment[],
+  ): number;
   interrupt(): void;
   /** A person's choice of model (`SET_MODEL`). */
   setModel?(model: string): void;
@@ -487,12 +558,18 @@ export interface SdkServerOptions {
    * be told to the agent, or why not. A session without it takes no notes.
    */
   note?(note: CardNote): true | { refused: string };
+  /**
+   * A window's message to the screen of a plugin's sidecar (`SCREEN_IN`), from the client `viewer`: to the worker's
+   * server. A session without it has no screen, and the message is dropped.
+   */
+  screenIn?(plugin: string, viewer: string, msg: ScreenIn): void;
 }
 
 /** The holder's side of the socket of an sdk session: its clients, over `AttachStream`s. */
 export class SdkServer {
   private readonly clients = new Set<SdkClient>();
   private ended: ByeMessage | undefined;
+  private viewers = 0;
   private readonly timers: AttachTimers;
 
   constructor(private readonly options: SdkServerOptions) {
@@ -517,6 +594,8 @@ export class SdkServer {
       stream,
       state: "new",
       native: false,
+      vid: `v${++this.viewers}`,
+      screens: new Map(),
       cancelHello: () => {},
       decoder: createFrameDecoder(),
     };
@@ -557,6 +636,37 @@ export class SdkServer {
       if (event.type === "native" && !client.native) continue;
       this.deliver(client, frame);
     }
+  }
+
+  /** A message of a plugin's screen: to the one viewer it names, or to every client that watches that screen. */
+  screenOut(plugin: string, msg: ScreenOut, to?: string): void {
+    let frame: Uint8Array;
+    try {
+      frame = encodeScreenOut(plugin, msg);
+    } catch {
+      return;
+    }
+    for (const client of [...this.clients]) {
+      const profile = client.screens.get(plugin);
+      if (client.state !== "ready" || profile === undefined) continue;
+      if (to !== undefined && client.vid !== to) continue;
+      // A status line shows no picture: it is sent none.
+      if (msg.t === "frame" && profile === "status") continue;
+      // A frame a slow client cannot take is skipped, never queued: the next one shows the screen as it is.
+      if (msg.t === "frame" && client.stream.pending() > SCREEN_LAG_BYTES) continue;
+      this.deliver(client, frame);
+    }
+  }
+
+  /** What every window watches now: told again to a server that starts carrying the screens. */
+  screenWatches(): { plugin: string; viewer: string; msg: ScreenIn }[] {
+    const out: { plugin: string; viewer: string; msg: ScreenIn }[] = [];
+    for (const client of this.clients) {
+      if (client.state !== "ready") continue;
+      for (const [plugin, profile] of client.screens)
+        out.push({ plugin, viewer: client.vid, msg: { t: "watch", profile } });
+    }
+    return out;
   }
 
   end(bye: ByeMessage): void {
@@ -604,7 +714,12 @@ export class SdkServer {
           this.drop(client, { reason: "protocol", text: "the send cannot be read" });
           return;
         }
-        const bytes = this.options.send(message.text, message.host === true, message.shown);
+        const bytes = this.options.send(
+          message.text,
+          message.host === true,
+          message.shown,
+          message.attachments,
+        );
         if (client.state === "ready") client.stream.write(encodeSent(bytes));
         return;
       }
@@ -667,6 +782,26 @@ export class SdkServer {
         if (client.state === "ready") client.stream.write(encodeNoted());
         return;
       }
+      case FRAME.SCREEN_IN: {
+        const screen = parseScreenInFrame(frame.payload);
+        if (screen === undefined) {
+          this.drop(client, { reason: "protocol", text: "the screen message cannot be read" });
+          return;
+        }
+        if (screen.msg.t === "watch") {
+          if (screen.msg.profile === "off") client.screens.delete(screen.plugin);
+          else {
+            if (!client.screens.has(screen.plugin) && client.screens.size >= SDK_MAX_SCREENS)
+              return;
+            client.screens.set(screen.plugin, screen.msg.profile);
+          }
+        } else if (!client.screens.has(screen.plugin)) {
+          // Only a window that watches a screen acts on it.
+          return;
+        }
+        this.options.screenIn?.(screen.plugin, client.vid, screen.msg);
+        return;
+      }
       default:
         this.drop(client, { reason: "protocol", text: "a client may not send this frame" });
     }
@@ -696,6 +831,11 @@ export class SdkServer {
   private forget(client: SdkClient): void {
     if (client.state === "gone") return;
     client.state = "gone";
+    // The screens it watched lose a viewer.
+    for (const plugin of client.screens.keys()) {
+      this.options.screenIn?.(plugin, client.vid, { t: "watch", profile: "off" });
+    }
+    client.screens.clear();
     client.cancelHello();
     this.clients.delete(client);
   }
@@ -786,7 +926,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   let inTurn: { origin: "start" | "person" | "wake" | "engine"; calledKodel: boolean } | undefined;
   /** The background work the engine said it started and has not said ended (`task.started`). */
   const openTasks = new Set<string>();
-  const queue: { text: string; shown?: string }[] = [];
+  const queue: { text: string; shown?: string; files?: readonly SessionAttachment[] }[] = [];
   /**
    * Notes of the person's decisions through this session's cards: gathered for `CARD_NOTE_BATCH_MS`, then told after
    * the turn that runs, as a turn of their own when the session is idle (`docs/plans/agent_cards.md`).
@@ -1061,9 +1201,70 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
 
   // ── turns
   /** A person's message into the feed, through the one rule of redaction: the readers show what was sent. */
-  const personSaid = (text: string): void => {
-    out({ ...head(), type: "message.person", turn, ...done(text) });
+  const personSaid = (text: string, files?: readonly SessionAttachment[]): void => {
+    const line = attachedLine((files ?? []).map((f) => f.name));
+    out({
+      ...head(),
+      type: "message.person",
+      turn,
+      ...done(line === "" ? text : text === "" ? line : `${text}\n${line}`),
+      // what the window shows of each file: no path, no bytes; the name through the same redaction as the words
+      ...(files === undefined || files.length === 0
+        ? {}
+        : {
+            files: files.map((f) => ({
+              id: f.id,
+              name: label(f.name),
+              mime: f.mime,
+              kind: f.kind,
+            })),
+          }),
+    });
   };
+  /**
+   * A file a plugin of the session's server shows the person (a browser's screenshot): kept with the session's chat by
+   * the node's store, beside the person's files, and put in the feed (`files.shared`). Nothing reaches the engine. A
+   * session with no chat (`sdk.agent_files` absent) keeps none.
+   */
+  const agentShows = async (params: unknown): Promise<void> => {
+    const where = sdk.agent_files;
+    const p = params as { plugin?: unknown; name?: unknown; bytes?: unknown } | undefined;
+    if (where === undefined || over) return;
+    if (typeof p?.plugin !== "string" || typeof p.name !== "string" || typeof p.bytes !== "string")
+      return;
+    try {
+      const store = new ChatFileStore({ root: where.root });
+      const kept = await store.keep(
+        { kind: "agent", wid: where.wid },
+        p.name,
+        Buffer.from(p.bytes, "base64"),
+      );
+      if (over) return;
+      out({
+        ...head(),
+        type: "files.shared",
+        turn,
+        from: label(p.plugin),
+        files: [{ id: kept.id, name: label(kept.name), mime: kept.mime, kind: kept.kind }],
+      });
+    } catch (error) {
+      if (over) return;
+      out({
+        ...head(),
+        type: "error",
+        message: label(`a file of ${p.plugin} was not kept: ${(error as Error).message}`),
+      });
+    }
+  };
+  /** The files as the engine gets them: the copy by its absolute path, the original for an image to be read. */
+  const engineFiles = (files: readonly SessionAttachment[] | undefined): EngineAttachment[] =>
+    (files ?? []).map((f) => ({
+      name: f.name,
+      kind: f.kind,
+      mime: f.mime,
+      source: f.source,
+      copy: join(input.cwd, ".kodel", "chat-files", f.path),
+    }));
   // ── the end of an idle session (`sdk.idle_stop_ms`): the next message continues it in a new session
   let idleCancel: (() => void) | undefined;
   const clearIdle = (): void => {
@@ -1100,6 +1301,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     origin: "start" | "person" | "wake",
     shown?: string,
     kodel?: string,
+    files?: readonly SessionAttachment[],
   ): void => {
     if (over || engine === undefined) return;
     clearIdle();
@@ -1107,12 +1309,13 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
     if (kodel !== undefined) out({ ...head(), type: "message.kodel", turn, ...done(kodel) });
-    if (origin === "person") personSaid(shown ?? text);
+    if (origin === "person") personSaid(shown ?? text, files);
     // A manager's first turn carries its rules and a recap; what the person said is what the feed shows of it.
-    else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText);
+    else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText, files);
     out({ ...head(), type: "session.status", status: "working" });
     try {
-      engine.send(text);
+      if (files !== undefined && files.length > 0) engine.send(text, engineFiles(files));
+      else engine.send(text);
     } catch (error) {
       release({
         type: "error",
@@ -1154,7 +1357,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     }
     if (tellNotes()) return;
     const next = queue.shift();
-    if (next !== undefined) beginTurn(next.text, "person", next.shown);
+    if (next !== undefined) beginTurn(next.text, "person", next.shown, undefined, next.files);
     else {
       watcher?.idle();
       managerWatcher?.idle();
@@ -1172,7 +1375,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     notesDue = false;
     const next = queue.shift();
     if (next !== undefined)
-      beginTurn(`${text}\n\n${next.text}`, "person", next.shown ?? next.text, text);
+      beginTurn(`${text}\n\n${next.text}`, "person", next.shown ?? next.text, text, next.files);
     else beginTurn(text, "wake", undefined, text);
     return true;
   };
@@ -1191,7 +1394,12 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
 
   const server = new SdkServer({
     ...(parts.timers ? { timers: parts.timers } : {}),
-    welcome: () => ({ seq, capabilities: adapter.capabilities }),
+    screenIn: (plugin, viewer, msg) => bridge?.screenSend?.({ plugin, viewer, msg }),
+    welcome: () => ({
+      seq,
+      capabilities: adapter.capabilities,
+      ...(adapter.attachments === true ? { attachments: true } : {}),
+    }),
     replay: (from) => {
       const kept = feed.filter((f) => f.seq > from).map((f) => f.event);
       const open: SessionEvent[] = [];
@@ -1213,7 +1421,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
       return [...kept, ...open];
     },
-    send: (text, host, shown) => {
+    send: (text, host, shown, files) => {
       if (host) {
         // The host's turn (decision V13): only into an idle session, never queued behind a person's message
         // nor steered into a turn that runs; the host asks again at its next look.
@@ -1221,20 +1429,26 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         beginTurn(text, "wake");
         return Buffer.byteLength(text);
       }
-      const queued = shown === undefined ? { text } : { text, shown };
-      if (inTurn === undefined && started && !over) beginTurn(text, "person", shown);
-      else if (
+      const kept = files !== undefined && files.length > 0 ? files : undefined;
+      const queued = {
+        text,
+        ...(shown === undefined ? {} : { shown }),
+        ...(kept === undefined ? {} : { files: kept }),
+      };
+      if (inTurn === undefined && started && !over) {
+        beginTurn(text, "person", shown, undefined, kept);
+      } else if (
         inTurn !== undefined &&
         !over &&
         adapter.capabilities.steer &&
         engine?.steer !== undefined
       ) {
         // The engine takes it into the turn that runs; one it did not take waits for the turn's end.
-        engine.steer(text).then(
+        engine.steer(text, kept === undefined ? undefined : engineFiles(kept)).then(
           (taken) => {
-            if (taken && !over) personSaid(shown ?? text);
+            if (taken && !over) personSaid(shown ?? text, kept);
             if (taken || over) return;
-            if (inTurn === undefined && started) beginTurn(text, "person", shown);
+            if (inTurn === undefined && started) beginTurn(text, "person", shown, undefined, kept);
             else queue.push(queued);
           },
           () => {
@@ -1242,7 +1456,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           },
         );
       } else if (!over) queue.push(queued);
-      return Buffer.byteLength(text);
+      // A message of files alone has no bytes of text, and 0 would say it was not taken.
+      return kept === undefined ? Buffer.byteLength(text) : Math.max(1, Buffer.byteLength(text));
     },
     native: () => {
       if (adapter.capabilities.nativeAttach !== "live") {
@@ -1324,7 +1539,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
 
   // ── the end
   const cleanups: (() => void)[] = [];
-  let bridge: { url: string; token: string; close(): Promise<void> } | undefined;
+  let bridge:
+    | { url: string; token: string; screenSend?(params: unknown): void; close(): Promise<void> }
+    | undefined;
   // The session's hold of its area's container (TASK-M4CA), released at the end.
   let heldArea: { release(): Promise<void> } | undefined;
   const forwards: { close(): void }[] = [];
@@ -1518,8 +1735,34 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       try {
         const endpoint = (sandbox ?? noneSandbox).endpoint(area);
         bridge = await parts.mcpBridge({
+          // A window opened before the session's server started watched nothing there: its watch is told again.
+          onScreenServer: () => {
+            for (const w of server.screenWatches()) bridge?.screenSend?.(w);
+          },
+          onScreen: (params) => {
+            const p = params as { plugin?: unknown; msg?: unknown; to?: unknown } | undefined;
+            if (typeof p?.plugin !== "string" || typeof p.msg !== "object" || p.msg === null)
+              return;
+            server.screenOut(
+              p.plugin,
+              p.msg as ScreenOut,
+              typeof p.to === "string" ? p.to : undefined,
+            );
+          },
+          onFile: (params) => void agentShows(params),
           argv: sdk.mcp.argv,
-          env: { ...input.env, KODEL_ENGINE: "1", ...sdk.mcp.env },
+          env: {
+            ...input.env,
+            KODEL_ENGINE: "1",
+            // The session and its working copy, where the plugins' sidecars run beside the engine.
+            [SIDECAR_SESSION_ENV]: JSON.stringify({
+              session: basename(input.dir),
+              // Its name (`kx-<wid>`, `kw-<run>`): a workspace's browser marks each page with the session it is.
+              ...(sessionNameOf(input.dir) === undefined ? {} : { name: sessionNameOf(input.dir) }),
+              workspace: area,
+            }),
+            ...sdk.mcp.env,
+          },
           cwd: input.cwd,
           listen: endpoint.listen,
           connect: endpoint.connect,
@@ -1620,6 +1863,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           ...(bridge === undefined ? {} : { mcp: { url: bridge.url, token: bridge.token } }),
           ...(wrap === undefined ? {} : { wrap }),
           ...(reach === undefined ? {} : { reach }),
+          ...(sdk.skills === undefined ? {} : { skills: sdk.skills }),
         },
         listener,
       );
@@ -1728,16 +1972,18 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
             : {}),
         });
         started = true;
-        if (sdk.prompt !== "")
+        // A first turn of files alone (a continued conversation) is a turn all the same.
+        if (sdk.prompt !== "" || (sdk.files?.length ?? 0) > 0)
           beginTurn(
-            sdk.prompt,
+            firstTurnWithSkill(sdk.prompt, sdk.personText, sdk.skills),
             sdk.person_first === true ? "person" : "start",
             sdk.person_first === true ? sdk.personText : undefined,
             sdk.kodelText,
+            sdk.files,
           );
         else {
           const next = queue.shift();
-          if (next !== undefined) beginTurn(next.text, "person", next.shown);
+          if (next !== undefined) beginTurn(next.text, "person", next.shown, undefined, next.files);
         }
         watcher?.start();
         managerWatcher?.start();
@@ -1826,4 +2072,32 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     // folders. A private home of `disk` stays: the engine's conversation is kept there for the next session to resume.
     await heldArea?.release().catch(() => {});
   }
+}
+
+/**
+ * The first turn of a session whose person's words call one of its skills (`/<name> words`) behind kodel's own text (a
+ * manager's rules): an engine calls a skill only from the start of a message, so the call is written out there, as the
+ * skill's text and the words (`docs/skills.md`, "Sessions"). A turn that is the person's words alone is left to the
+ * engine. Read from the folder kodel filled for the session just before its start.
+ */
+export function firstTurnWithSkill(
+  prompt: string,
+  personText: string | undefined,
+  skills: { dir: string } | undefined,
+): string {
+  if (skills === undefined || personText === undefined || prompt === personText) return prompt;
+  const match = /^\/([a-z][a-z0-9-]{0,63})(?:[ \t]+([\s\S]*))?$/.exec(personText.trimStart());
+  if (match === null) return prompt;
+  const name = match[1] ?? "";
+  let text: string;
+  try {
+    text = readFileSync(join(skills.dir, ".claude", "skills", name, "SKILL.md"), "utf8");
+  } catch {
+    return prompt;
+  }
+  const at = prompt.lastIndexOf(personText);
+  if (at < 0) return prompt;
+  const rest = (match[2] ?? "").trim();
+  const written = `Follow the skill "${name}" below for this request.\n\n<skill name="${name}">\n${text.trim()}\n</skill>${rest === "" ? "" : `\n\n${rest}`}`;
+  return prompt.slice(0, at) + written + prompt.slice(at + personText.length);
 }

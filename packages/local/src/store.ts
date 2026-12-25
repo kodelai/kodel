@@ -1551,7 +1551,7 @@ export class FileStore {
     try {
       const info = await lstat(path);
       if (info.isSymbolicLink() || !info.isFile()) return { state: "changed" };
-      if (info.size !== record.bytes || info.size > ATTACHMENT_LIMITS.imageBytes) {
+      if (info.size !== record.bytes || info.size > ATTACHMENT_LIMITS.fileBytes) {
         return { state: "changed" };
       }
       const bytes = await readFile(path);

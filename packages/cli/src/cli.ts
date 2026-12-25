@@ -9,15 +9,19 @@ import { stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
+  acceptSkillProposal,
   addProject,
   addProjectRepository,
   addRepositoryToWorkspace,
+  ChatFileStore,
   canonicalRoot,
   chooseWorkspaceTemplate,
   clonesOf,
   closeForward,
   committedAgentRights,
   createManagerReads,
+  currentSkillFiles,
+  discardSkillProposal,
   enginesAgainstHead,
   findOwnManagerSession,
   findProjectRoot,
@@ -30,6 +34,7 @@ import {
   LocalPipelineHost,
   type LocalRun,
   listForwards,
+  listSkillProposals,
   listWorkspaceRecords,
   liveUsersAmong,
   loadAgentHints,
@@ -44,11 +49,13 @@ import {
   type ProjectRoot,
   projectStamp,
   proposePlugin,
+  readEditableSkill,
   readNodeRecord,
   readPluginProposal,
   readProjectIdentity,
   readRegistry,
   readServeStatus,
+  readSkillProposal,
   readWorkspaceRecord,
   realPath,
   removeProject,
@@ -56,12 +63,15 @@ import {
   removeWorkspace,
   resolveBase,
   resolveStoragePlace,
+  type SkillProposal,
   type StoragePlace,
+  saveSkill,
   servePlace,
   serveTasksOf,
   sessionPlace,
   setAutostartPause,
   shareForward,
+  skillHash,
   type UnattendedEngines,
   unshareForward,
   worktreesDirOf,
@@ -103,6 +113,7 @@ import {
   type TaskSummary,
   type ToolResult,
   toolsOfStep,
+  validateMessage,
   type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
@@ -178,6 +189,7 @@ import { checkOverride, overrideCheckOf, overrideLine } from "./override-run";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
 import { registerQueueCommands } from "./queue-command";
+import { projectSkills, refreshSessionSkills } from "./skills";
 import { checkSkip, checkSkipMark, dependentLines, markSkipStep, skipStep } from "./skip-run";
 import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
@@ -818,11 +830,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         root,
         ...(env.environment === undefined ? {} : { env: env.environment }),
       }).catch(() => undefined);
+      const skills = projectSkills({ root, env: env.environment ?? process.env });
       return new LocalPipelineHost({
         root,
         storeRoot: dataDir,
         storage: await storagePlace(),
         ...(pluginSteps === undefined ? {} : { pluginSteps }),
+        ...(skills === undefined ? {} : { skills }),
         ...engineHostOptions("human", {
           root,
           ...(env.environment === undefined ? {} : { environment: env.environment }),
@@ -1211,6 +1225,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
     };
     return workerSessions({
+      chatFiles: new ChatFileStore({ root: join(resolveBase(environment), "chat-files") }),
       adapter: pipesAdapter({
         root,
         environment,
@@ -1308,6 +1323,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         });
       },
       redact: (text) => h.historyRedact(text),
+      screens: async () => {
+        const { loadScreenPlugins } = await import("@kodel-ai/local");
+        return (await loadScreenPlugins({ root, env: environment })).flatMap((m) =>
+          (m.run_sections ?? [])
+            .filter((v) => v.builtin === "live_screen")
+            .slice(0, 1)
+            .map((v) => ({ plugin: m.id, title: v.title ?? m.title ?? m.id })),
+        );
+      },
     });
   }
 
@@ -1320,6 +1344,32 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * The connectors a worker's server serves (TASK-YX58): of its run's steps, or of the project's grants. A catalog or a
    * run that cannot be read leaves the server without them, said on stderr; the rest of the server is served.
    */
+  /**
+   * The agent's session the session's holder serves this server for (`KODEL_SIDECAR_SESSION`), where the plugins'
+   * sidecars run; none for a server the person started themselves.
+   */
+  /** The screenshots kodel keeps of a plugin's answers, per plugin and step. */
+  const AUTO_SCREENSHOTS = 10;
+
+  function sidecarSessionOf(
+    environment: Record<string, string | undefined>,
+    inRun: boolean,
+  ): { session: string; workspace: string; inRun: boolean } | undefined {
+    const raw = environment.KODEL_SIDECAR_SESSION;
+    if (raw === undefined || raw === "") return undefined;
+    try {
+      const parsed = JSON.parse(raw) as { session?: unknown; name?: unknown; workspace?: unknown };
+      if (typeof parsed.session !== "string" || typeof parsed.workspace !== "string")
+        return undefined;
+      // By its name where the holder gave it: the window tells a run's session from one started by hand by it.
+      const session =
+        typeof parsed.name === "string" && parsed.name !== "" ? parsed.name : parsed.session;
+      return { session, workspace: parsed.workspace, inRun };
+    } catch {
+      return undefined;
+    }
+  }
+
   async function serverConnectors(
     resolved: ProjectRoot,
     host: PipelineHost,
@@ -1361,12 +1411,100 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             };
       // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`).
       const local = opened instanceof LocalRun ? opened : undefined;
+      const found = sidecarSessionOf(environment, runId !== undefined);
+      const { spawnSidecarHost, workspaceOf } = await import("./sidecar-host");
+      // A workspace's sidecar is reached through its host, started from here when none runs (detached).
+      const session =
+        found === undefined
+          ? undefined
+          : {
+              ...found,
+              workspace: workspaceOf(found.workspace),
+              spawnHost: (
+                connector: string,
+                key: string,
+                lifetime?: { idle_stop_s: number; keep_while: readonly string[] },
+              ) =>
+                spawnSidecarHost(
+                  {
+                    root: resolved.root,
+                    connector,
+                    workspace: workspaceOf(found.workspace),
+                    key,
+                    ...(lifetime === undefined ? {} : { lifetime }),
+                  },
+                  environment,
+                ),
+            };
+      // What a sidecar keeps (`ctx.attach`, a browser's trace) goes with the step its call was made on; with no run,
+      // what it shows the person goes to the session's chat, through its holder.
+      const { shownFiles } = await import("@kodel-ai/local");
+      const sidecar =
+        session === undefined
+          ? session
+          : local === undefined
+            ? runId === undefined
+              ? {
+                  ...session,
+                  attach: async (
+                    _on: unknown,
+                    file: { name: string; bytes: Uint8Array; plugin?: string },
+                  ) => {
+                    shownFiles.send({
+                      plugin: file.plugin ?? "plugin",
+                      name: file.name,
+                      bytes: file.bytes,
+                    });
+                    return { id: `shown:${file.name}` };
+                  },
+                }
+              : session
+            : {
+                ...session,
+                attach: async (
+                  on: { step?: string; attempt: number } | undefined,
+                  file: { name: string; bytes: Uint8Array },
+                ) => {
+                  if (on?.step === undefined) {
+                    throw new Error("ctx.attach is made on a step of the run");
+                  }
+                  const written = await local.writeAttachment({
+                    node: on.step,
+                    attempt: on.attempt,
+                    name: file.name,
+                    bytes: file.bytes,
+                  });
+                  return { id: `${written.attachment.name}@${written.attachment.version}` };
+                },
+                // The agent asks the person for the screen (`ctx.screen.handoff`): the step waits for them as on a
+                // question, answered in words when they give the screen back.
+                ask: async (
+                  on: { step?: string; attempt: number },
+                  request: { plugin: string; reason: string },
+                ) => {
+                  if (on.step === undefined)
+                    throw new Error("a handoff is made on a step of the run");
+                  const message = validateMessage(
+                    `The agent asks you to use the ${request.plugin} screen: ${request.reason}\n\nPress ${request.plugin} in the run's line to open it beside the run, take control, and give it back with a note when you are done; the note answers this.`,
+                  );
+                  const decision = await local.ask({
+                    node: on.step,
+                    attempt: on.attempt,
+                    message,
+                    questions: [],
+                  });
+                  if (!decision.ok) throw decision.error;
+                },
+              };
       const place = await connectorPlace(
         resolved.root,
         environment,
         local === undefined || run === undefined
-          ? {}
+          ? sidecar === undefined
+            ? {}
+            : { sidecar }
           : {
+              ...(sidecar === undefined ? {} : { sidecar }),
               pluginRuns: (base) =>
                 localPluginRuns({
                   run: local,
@@ -1393,11 +1531,42 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }),
             },
       );
+      const autoShots = new Map<string, number>();
       const gateway = new ConnectorGateway({
         source: place.source,
         scope: place.scope,
         ...(run === undefined ? {} : { run }),
         journalDir: join(place.home.folder, "connector-calls"),
+        // A screenshot a plugin's tool answered is kept with the step by kodel, one name per plugin and step.
+        ...(local === undefined
+          ? {}
+          : {
+              onImages: async (on, images) => {
+                // A few per plugin and step: the run's budget of attachments is the agent's too.
+                const key = `${on.connector}\u0000${on.step}\u0000${on.attempt}`;
+                for (const image of images) {
+                  const kept = autoShots.get(key) ?? 0;
+                  if (kept >= AUTO_SCREENSHOTS) return;
+                  autoShots.set(key, kept + 1);
+                  const ext =
+                    image.mime === "image/png"
+                      ? "png"
+                      : image.mime === "image/jpeg"
+                        ? "jpg"
+                        : undefined;
+                  if (ext === undefined) continue;
+                  const stem = `${on.connector}-${on.step}`
+                    .toLowerCase()
+                    .replace(/[^a-z0-9._-]/g, "-");
+                  await local.writeAttachment({
+                    node: on.step,
+                    attempt: on.attempt,
+                    name: `${stem.slice(0, 60)}.${ext}`,
+                    bytes: Buffer.from(image.data, "base64"),
+                  });
+                }
+              },
+            }),
         // The project's own rules too: a tool's answer (a CI log) may hold what the project keeps secret.
         ...("historyRedact" in host
           ? {
@@ -1406,6 +1575,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }
           : {}),
       });
+      // Who took a plugin's screen and gave it back goes into the same journal of calls.
+      const { screenHub, setEgressJournal } = await import("@kodel-ai/local");
+      screenHub.journal((r) => void gateway.recordScreen(r));
+      // A sidecar's egress proxy refused a host: the same journal, the host and port only.
+      setEgressJournal((r) => void gateway.recordNetwork(r));
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
       return {
         gateway,
@@ -1592,6 +1766,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       overrides,
       // The local host keeps attachments with its runs, and its runs reach their code host.
       attachments: true,
+      skills: true,
       code: true,
       ...(tasks === undefined ? {} : { tasks }),
       ...(runLink === undefined ? {} : { runLink }),
@@ -1603,10 +1778,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       env: env.environment ?? process.env,
       onProblem: (message) => env.err(`kodel: ${plain(message)}\n`),
     }).catch(() => undefined);
+    const skills = projectSkills({ root: resolved.root, env: env.environment ?? process.env });
     const local = new LocalPipelineHost({
       root: resolved.root,
       storeRoot: resolved.dataDir,
       ...(pluginSteps === undefined ? {} : { pluginSteps }),
+      ...(skills === undefined ? {} : { skills }),
       // The node's proposals of plugins (TASK-YX58), named by the project the node registered at this root.
       proposePlugin: async (ask) => {
         const base = resolveBase(env.environment ?? process.env);
@@ -1787,6 +1964,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     api: import("./web/handler").WebApi;
     work: import("./tui/decide").WorkHandle;
     redact: (text: string) => string;
+    dropTasks?: (key?: string) => void;
   }> {
     const { projectApi } = await import("./web/command");
     const { createDecisionTools } = await import("./tui/decide");
@@ -1809,26 +1987,40 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const { sharedTaskService } = await import("./node/shared-tasks");
     const openTasks = () =>
       sharedTaskService(scope, { storeRoot: dataDir, root, env: env.environment ?? process.env });
+    // The windows of the node share one cache of the project's tasks (GH-181): the tracker is asked by the clock.
+    const { warmTasks } = await import("./tui/tasks-open");
     const taskReaders = tuiTaskOptions(
       await openTasksForTui(dataDir, openTasks, env.environment ?? process.env),
+      Date.now(),
+      Date.now,
     );
+    // The first window finds the tasks read already; a failure is the window's to show.
+    warmTasks(taskReaders);
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
+    if (taskReaders.loadTasksNow !== undefined && taskReaders.loadTaskNow !== undefined) {
+      api = { ...api, tasksNow: taskReaders.loadTasksNow, taskNow: taskReaders.loadTaskNow };
+    }
     // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
     api.runViews = async (runId) => {
-      const { loadPluginSteps, runPluginViews } = await import("@kodel-ai/local");
+      const { loadPluginSteps, loadScreenPlugins, runPluginViews } = await import(
+        "@kodel-ai/local"
+      );
       const run = await h.open(runId);
       if (run === undefined) return [];
       const environment = env.environment ?? process.env;
-      const [journal, pinned, steps] = await Promise.all([
+      const [journal, pinned, steps, screens] = await Promise.all([
         run.journal(),
         run.pinnedPipeline().catch(() => undefined),
         loadPluginSteps({ root, env: environment }),
+        // A plugin's screen beside the run's agent (the browser): shown whatever kinds of steps the run has.
+        loadScreenPlugins({ root, env: environment }).catch(() => []),
       ]);
+      const seen = new Set((steps?.manifests ?? []).map((m) => m.id));
       return runPluginViews({
         root,
         base: opts.base,
         env: environment,
-        manifests: steps?.manifests ?? [],
+        manifests: [...(steps?.manifests ?? []), ...screens.filter((m) => !seen.has(m.id))],
         kinds: (pinned?.spec.nodes ?? []).map((n) => n.kind),
         journal,
       });
@@ -2040,10 +2232,61 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
       }),
     };
+    // A start changes the task in the tracker (its status, its runs): what the node kept of it goes.
+    if (api.startTask !== undefined && taskReaders.dropTasks !== undefined) {
+      const started = api.startTask;
+      const drop = taskReaders.dropTasks;
+      api = {
+        ...api,
+        startTask: {
+          check: started.check,
+          start: async (input) => {
+            try {
+              return await started.start(input);
+            } finally {
+              drop(input.key);
+            }
+          },
+        },
+      };
+    }
     // The pipelines: read, checked by the engine, saved by the person, proposals accepted or dropped.
     {
       const { webPipelines } = await import("./web/pipelines");
       api = { ...api, pipelines: webPipelines(h) };
+    }
+    // The skills of the project for a role: the `/` menu of a session (`docs/skills.md`).
+    {
+      const { skillsAnswer } = await import("./web/skills");
+      const skills = projectSkills({ root, env: env.environment ?? process.env });
+      if (skills !== undefined) {
+        api = {
+          ...api,
+          skills: {
+            list: (role) => skillsAnswer(skills, role),
+            accept: async (name, version) => {
+              const done = await skills.acceptCommitted(name, version);
+              await refreshSessionSkills(env.environment ?? process.env);
+              return done;
+            },
+            editable: (scope, name) => readEditableSkill(skills.stateBase(), scope, name, skills),
+            save: async (body) => {
+              const done = await saveSkill(
+                skills.stateBase(),
+                {
+                  ...body,
+                  ...(body.explicit === undefined ? {} : { explicit: body.explicit }),
+                  ...(body.version === undefined ? {} : { version: body.version }),
+                },
+                skills,
+              );
+              // A running session gets the skill now, not at its next start.
+              await refreshSessionSkills(env.environment ?? process.env);
+              return done;
+            },
+          },
+        };
+      }
     }
     // Where a run or a session works (RWSP): the same folders the manager's workspace tools read.
     {
@@ -2065,6 +2308,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           platform: env.platform ?? process.platform,
         }),
       };
+      const { workspaceScreens } = await import("./web/workspace-screens");
+      const places = api.workspaces;
+      if (places !== undefined) {
+        api = {
+          ...api,
+          workspaceScreens: workspaceScreens({
+            root,
+            environment: env.environment ?? process.env,
+            folder: async (ws) => (await places.place(ws)).root,
+          }),
+        };
+      }
     }
     // The answer to a question a step asks (TASK-F8Y4): the same engine call as `kodel answer`.
     {
@@ -2304,6 +2559,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       api,
       work: tools.work,
       redact: (text) => h.historyRedact(text),
+      ...(taskReaders.dropTasks === undefined ? {} : { dropTasks: taskReaders.dropTasks }),
     };
   }
 
@@ -2356,6 +2612,28 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     }
     env.out(`${JSON.stringify({ v: 1, signs })}\n`);
   }
+
+  program
+    .command("sidecar-host", { hidden: true })
+    .description(
+      "The host of a plugin's sidecar for a workspace (sidecar.scope: workspace): started by a session's server",
+    )
+    .requiredOption("--checkout <path>", "the project's checkout")
+    .requiredOption("--connector <id>", "the plugin's connector")
+    .requiredOption("--workspace <path>", "the workspace's working copy")
+    .requiredOption("--key <key>", "the host's key")
+    .action(async (o: { checkout: string; connector: string; workspace: string; key: string }) => {
+      const { serveSidecarHost } = await import("./sidecar-host");
+      const start = {
+        root: o.checkout,
+        connector: o.connector,
+        workspace: o.workspace,
+        key: o.key,
+      };
+      await serveSidecarHost(start, env.environment ?? process.env, BUILD_TEXT, (line) =>
+        env.err(`kodel sidecar-host: ${plain(line)}\n`),
+      );
+    });
 
   program
     .command("manager-children", { hidden: true })
@@ -2547,6 +2825,53 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
+      readSkills: async (scope, project) => {
+        const local = await import("@kodel-ai/local");
+        return local.sourceSkills(
+          base,
+          scope,
+          project === undefined
+            ? undefined
+            : projectSkills({
+                root: project.path,
+                env: { ...(env.environment ?? process.env), KODEL_STATE_DIR: base },
+              }),
+        );
+      },
+      skillProposal: async (id) => {
+        const local = await import("@kodel-ai/local");
+        const p = await local.readSkillProposal(base, id);
+        return p === undefined ? undefined : local.skillProposalCard(p);
+      },
+      proposeSkill: async (ask) => {
+        const local = await import("@kodel-ai/local");
+        // The version it changes is the one there now, as kodel reads it: the agent does not need to know it.
+        const root =
+          ask.scope === "project"
+            ? (await readRegistry(base).catch(() => undefined))?.projects.find(
+                (p) => p.id === ask.project,
+              )?.path
+            : undefined;
+        const current = await local.currentSkillFiles(
+          base,
+          ask.scope,
+          ask.name,
+          root === undefined
+            ? undefined
+            : projectSkills({
+                root,
+                env: { ...(env.environment ?? process.env), KODEL_STATE_DIR: base },
+              }),
+        );
+        return local.proposeSkill(base, {
+          ...ask,
+          ...(current === undefined ? {} : { changes: local.skillHash(current), current }),
+          by: {
+            role: "manager",
+            ...(input.session === undefined ? {} : { session: input.session }),
+          },
+        });
+      },
       // Read and proposed here; only the node's own process writes a setting (TASK-9W9E).
       settings: (await import("./settings-node")).nodeSettingsService({ base }),
     };
@@ -3610,7 +3935,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   isOpen: async (key: string) => {
                     const web = webs.get(view.id);
                     if (web?.api.task === undefined) return undefined;
-                    const slot = await web.api.task(key).catch(() => undefined);
+                    // What the queue takes is decided by the tracker now, not by what the windows were shown.
+                    const slot = await (web.api.taskNow ?? web.api.task)(key).catch(
+                      () => undefined,
+                    );
                     if (slot === undefined || slot.status === "loading") return undefined;
                     // A task the project cannot read is not one of its open tasks.
                     if (slot.status === "failed") return false;
@@ -3685,6 +4013,57 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               voice,
               dictation,
               talks,
+              // The skills agents proposed (`docs/skills.md`): a person accepts or drops each in the window.
+              skillProposals: (() => {
+                // The skills of the project a proposal names, as its source keeps them; none for the node's.
+                const skillsOf = async (p: { scope: "project" | "node"; project?: string }) => {
+                  if (p.scope !== "project") return undefined;
+                  const root = (await readRegistry(base).catch(() => undefined))?.projects.find(
+                    (r) => r.id === p.project,
+                  )?.path;
+                  return root === undefined
+                    ? undefined
+                    : projectSkills({ root, env: { ...environment, KODEL_STATE_DIR: base } });
+                };
+                return {
+                  list: async () =>
+                    await Promise.all(
+                      (await listSkillProposals(base)).map(async (p) => {
+                        // A change is read beside the skill as it is now: the window shows the difference.
+                        const current =
+                          p.changes === undefined
+                            ? undefined
+                            : await currentSkillFiles(base, p.scope, p.name, await skillsOf(p));
+                        return {
+                          id: p.id,
+                          scope: p.scope,
+                          ...(p.project === undefined ? {} : { project: p.project }),
+                          name: p.name,
+                          change: p.changes !== undefined,
+                          why: p.why,
+                          files: p.files,
+                          ...(current === undefined ? {} : { current }),
+                          by: p.by.role,
+                          proposed_at: p.proposed_at,
+                        };
+                      }),
+                    ),
+                  accept: async (id: string) => {
+                    const proposal = await readSkillProposal(base, id);
+                    const done = await acceptSkillProposal(
+                      base,
+                      id,
+                      proposal === undefined ? undefined : await skillsOf(proposal),
+                    );
+                    await refreshSessionSkills({ ...environment, KODEL_STATE_DIR: base });
+                    return {
+                      ref: done.ref,
+                      ...(done.commit === undefined ? {} : { commit: done.commit }),
+                    };
+                  },
+                  discard: (id: string) => discardSkillProposal(base, id),
+                };
+              })(),
               // The settings of the node and its projects (TASK-9W9E): this process is the one that writes them.
               settings: (await import("./settings-node")).nodeSettingsService({
                 base,
@@ -3709,6 +4088,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               installed: nodeInstalled({
                 base,
                 env: environment,
+                audit,
                 kodel: BUILD.version,
                 catalog: async () => (await nodeCatalog.store.read()).index,
                 rootOf: async (id) =>
@@ -5428,6 +5808,209 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       } else {
         env.out("an image is not printed; a person at a terminal is told where it is kept\n");
       }
+    });
+
+  // ── skills (docs/skills.md) ─────────────────────────────────────────────────
+
+  const skill = withPlural(program.command("skill")).description(
+    "The skills an agent of the project may be given: the project's, the node's, kodel's and the plugins' (read-only)",
+  );
+
+  const projectSkillsOf = async () => {
+    const { root } = await project();
+    const found = projectSkills({ root, env: env.environment ?? process.env });
+    if (found === undefined)
+      throw new UserError("the state base cannot be placed; no skill can be read");
+    return found;
+  };
+
+  skill
+    .command("ls")
+    .description("The skills of the project, by source, with the role each is offered to")
+    .option("--role <role>", "only the skills offered to this role: worker or manager")
+    .option("--json", "print JSON")
+    .action(async (opts: { role?: string; json?: boolean }) => {
+      if (opts.role !== undefined && opts.role !== "worker" && opts.role !== "manager") {
+        throw new UserError(`--role takes worker or manager, not "${plain(opts.role)}"`);
+      }
+      const skills = await projectSkillsOf();
+      const catalog = await skills.catalog(opts.role as "worker" | "manager" | undefined);
+      const place = await skills.place();
+      if (opts.json === true) {
+        env.out(
+          `${JSON.stringify(
+            {
+              skills: catalog.skills.map((s) => ({
+                ref: s.ref,
+                agent_name: s.agent_name,
+                source: s.source,
+                ...(s.plugin === undefined ? {} : { plugin: s.plugin }),
+                description: s.description,
+                roles: s.roles,
+                ...(s.explicit === true ? { explicit: true } : {}),
+                version: s.hash.slice(0, 12),
+              })),
+              shadowed: catalog.shadowed,
+              problems: catalog.problems,
+              ...(place === undefined ? {} : { project_store: place.store }),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        return;
+      }
+      if (catalog.skills.length === 0) env.out("no skills\n");
+      for (const s of catalog.skills) {
+        const flags = [s.roles.join("+"), ...(s.explicit === true ? ["explicit"] : [])].join(", ");
+        env.out(`${plain(s.ref)}  /${plain(s.agent_name)}  (${flags})  ${plain(s.description)}\n`);
+      }
+      for (const s of catalog.shadowed) {
+        env.out(`${plain(s.ref)}: not given, ${plain(s.by)} has the same name and comes first\n`);
+      }
+      for (const bad of catalog.problems) {
+        env.out(`${plain(bad.ref)}: left out: ${bad.problems.map(plain).join("; ")}\n`);
+      }
+    });
+
+  skill
+    .command("show <ref>")
+    .description("Print a skill's SKILL.md (or one of its files) as it is now")
+    .option("--file <path>", "a file of the skill, relative to its folder")
+    .action(async (ref: string, opts: { file?: string }) => {
+      const skills = await projectSkillsOf();
+      const catalog = await skills.catalog();
+      const found = catalog.skills.find((s) => s.ref === ref || s.agent_name === ref);
+      if (found === undefined)
+        throw new UserError(`no skill "${plain(ref)}"; kodel skill ls lists them`);
+      const files = await skills.filesOf(found.ref);
+      const path = opts.file ?? "SKILL.md";
+      const file = files?.find((f) => f.path === path);
+      if (file === undefined)
+        throw new UserError(`the skill ${plain(found.ref)} has no file "${plain(path)}"`);
+      env.err(
+        `${plain(found.ref)} (/${plain(found.agent_name)}), version ${found.hash.slice(0, 12)}, files: ${(files ?? []).map((f) => plain(f.path)).join(", ")}\n`,
+      );
+      const text = file.text.split("\n").map(plain).join("\n");
+      env.out(text.endsWith("\n") || text === "" ? text : `${text}\n`);
+    });
+
+  const skillProposals = skill
+    .command("proposals")
+    .description("The skills an agent proposed, waiting for a person to accept or drop them");
+
+  const skillProposalText = (p: SkillProposal): string =>
+    [
+      `${p.id}  ${p.scope === "node" ? "node" : `project ${plain(p.project ?? "")}`}  ${plain(p.name)}${p.changes === undefined ? " (new)" : " (a change)"}`,
+      `why: ${plain(p.why)}`,
+      ...p.files.map((f) => `--- ${plain(f.path)}\n${f.text.split("\n").map(plain).join("\n")}`),
+    ].join("\n");
+
+  skillProposals
+    .command("show [id]", { isDefault: true })
+    .description("List the proposals, or show one whole")
+    .action(async (id: string | undefined) => {
+      const base = resolveBase(env.environment ?? process.env);
+      if (id === undefined) {
+        const waiting = await listSkillProposals(base);
+        if (waiting.length === 0) env.out("no skill proposal waits\n");
+        for (const p of waiting) {
+          env.out(`${p.id}  ${p.scope}  ${plain(p.name)}  ${plain(p.why).slice(0, 80)}\n`);
+        }
+        return;
+      }
+      const p = await readSkillProposal(base, id);
+      if (p === undefined) throw new UserError(`there is no skill proposal ${plain(id)}`);
+      env.out(`${skillProposalText(p)}\n\nTo accept it: kodel skill proposals apply ${p.id}\n`);
+      env.out(`To drop it:   kodel skill proposals discard ${p.id}\n`);
+    });
+
+  skillProposals
+    .command("apply <id>")
+    .description("Accept a proposal: the skill is written where its source keeps it")
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const p = await readSkillProposal(base, id);
+      if (p === undefined) throw new UserError(`there is no skill proposal ${plain(id)}`);
+      await mustConfirm(
+        `${skillProposalText(p)}\n\nAccept it? Agents will follow these instructions.`,
+      );
+      // The proposal's own project, as the node registered it: never the checkout the command runs in.
+      let skills: ReturnType<typeof projectSkills>;
+      if (p.scope === "project") {
+        const root = (await readRegistry(base).catch(() => undefined))?.projects.find(
+          (x) => x.id === p.project,
+        )?.path;
+        if (root === undefined) {
+          throw new UserError(
+            `the project ${plain(p.project ?? "")} is not registered on this node`,
+          );
+        }
+        skills = projectSkills({ root, env: env.environment ?? process.env });
+      }
+      const done = await acceptSkillProposal(base, id, skills).catch((error: unknown) => {
+        if (error instanceof KodelError) throw new UserError(plain(error.message));
+        throw error;
+      });
+      await refreshSessionSkills({ ...(env.environment ?? process.env), KODEL_STATE_DIR: base });
+      env.out(
+        done.commit === undefined
+          ? `accepted: ${plain(done.ref)}\n`
+          : `accepted: ${plain(done.ref)}, written to ${plain(done.commit)}; agents are given it once it is committed\n`,
+      );
+    });
+
+  skill
+    .command("accept <ref>")
+    .description(
+      "Accept the committed version of a project's skill kept in the repository: agents are given it",
+    )
+    .action(async (ref: string) => {
+      requireHuman();
+      const skills = await projectSkillsOf();
+      const name = ref.startsWith("project.") ? ref.slice("project.".length) : ref;
+      const pending = (await skills.catalog()).problems.find(
+        (p) => p.ref === `project.${name}` && p.pending !== undefined,
+      );
+      if (pending === undefined) {
+        throw new UserError(
+          `project.${plain(name)} has no committed version that waits; kodel skill ls lists them`,
+        );
+      }
+      // What is accepted is the committed version, not the working copy: the person reads that one here.
+      const committed = await skills.committedFiles(name);
+      const version = pending.pending;
+      if (version === undefined || committed === undefined || skillHash(committed) !== version) {
+        throw new UserError(
+          `the committed version of project.${plain(name)} changed while it was read; run the command again`,
+        );
+      }
+      for (const file of committed) {
+        env.out(`--- ${plain(file.path)} (committed)\n${plain(redactText(file.text))}\n`);
+      }
+      await mustConfirm(
+        `Accept the committed version ${version.slice(0, 12)} of project.${plain(name)}, shown above? Agents will follow it.`,
+      );
+      const done = await skills.acceptCommitted(name, version).catch((error: unknown) => {
+        if (error instanceof KodelError) throw new UserError(plain(error.message));
+        throw error;
+      });
+      await refreshSessionSkills(env.environment ?? process.env);
+      env.out(`accepted: ${plain(done.ref)}, version ${done.hash.slice(0, 12)}\n`);
+    });
+
+  skillProposals
+    .command("discard <id>")
+    .description("Drop a proposal")
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const p = await readSkillProposal(base, id);
+      if (p === undefined) throw new UserError(`there is no skill proposal ${plain(id)}`);
+      await mustConfirm(`Drop the proposal of the skill ${plain(p.name)}?`);
+      await discardSkillProposal(base, id);
+      env.out(`dropped: ${p.id}\n`);
     });
 
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────

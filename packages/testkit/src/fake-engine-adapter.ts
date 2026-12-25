@@ -14,6 +14,7 @@ import { appendFileSync } from "node:fs";
 import {
   type EngineAdapter,
   type EngineAdapters,
+  type EngineAttachment,
   type EngineEvent,
   type EngineListener,
   type EngineReady,
@@ -84,12 +85,14 @@ export interface FakeEngineScript {
    * that runs (`take`), or answers that it did not (`refuse`, the holder then keeps it for the next turn).
    */
   steer?: "take" | "refuse";
+  /** The adapter takes a person's files with a message (`attachments` of the welcome). */
+  attachments?: boolean;
 }
 
 export type FakeEngineCall =
   | { kind: "start"; session?: string; resume?: string; permissions: string; model?: string }
-  | { kind: "send"; text: string }
-  | { kind: "steer"; text: string; taken: boolean }
+  | { kind: "send"; text: string; files?: EngineAttachment[] }
+  | { kind: "steer"; text: string; taken: boolean; files?: EngineAttachment[] }
   | { kind: "interrupt" }
   | { kind: "model"; model: string }
   | { kind: "effort"; effort: Effort }
@@ -105,6 +108,8 @@ const DEFAULT_TURN: FakeEngineTurn = {
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class FakeEngineAdapter implements EngineAdapter {
+  /** The welcome says this holder takes files; the script says it (`attachments: true`). */
+  attachments?: boolean;
   /** Set again at a start whose script comes from the environment: the holder reads it after the start. */
   capabilities: SdkCapabilities;
   /** What the holder asked of the engine, in order (this process only; `FAKE_ENGINE_LOG` for another). */
@@ -115,6 +120,7 @@ export class FakeEngineAdapter implements EngineAdapter {
     private readonly script?: FakeEngineScript,
   ) {
     this.capabilities = sdkCapabilities({ interrupt: true, ...script?.capabilities });
+    if (script?.attachments === true) this.attachments = true;
   }
 
   isWhole(raw: Record<string, unknown>): boolean {
@@ -286,16 +292,21 @@ export class FakeEngineAdapter implements EngineAdapter {
     return {
       pid: child.pid as number,
       ready,
-      send: (text) => {
-        record({ kind: "send", text });
+      send: (text, files) => {
+        record({ kind: "send", text, ...(files === undefined ? {} : { files: [...files] }) });
         void runTurn(text);
       },
       ...(script.steer === undefined
         ? {}
         : {
-            steer: async (text: string) => {
+            steer: async (text: string, files?: readonly EngineAttachment[]) => {
               const taken = script.steer === "take";
-              record({ kind: "steer", text, taken });
+              record({
+                kind: "steer",
+                text,
+                taken,
+                ...(files === undefined ? {} : { files: [...files] }),
+              });
               return taken;
             },
           }),

@@ -1102,6 +1102,9 @@ export class RunLoop {
         key: input.key,
         promptHash: input.promptHash,
         ...(executor === undefined ? {} : { executor }),
+        ...(skillsOfAnswer(input.answer) === undefined
+          ? {}
+          : { skills: skillsOfAnswer(input.answer) }),
       });
       if (!decision.ok || decision.noop) return;
       const record = decision.journal.find((r) => r.event === "step_served");
@@ -1242,4 +1245,21 @@ export class RunLoop {
       { guard },
     );
   }
+}
+
+/** The skills an answer gave its step, by version, as `step_served` keeps them (`docs/skills.md`). */
+function skillsOfAnswer(
+  answer: Record<string, unknown>,
+): { ref: string; hash: string; invoked: boolean }[] | undefined {
+  const list = answer.skills;
+  if (!Array.isArray(list) || list.length === 0) return undefined;
+  const out: { ref: string; hash: string; invoked: boolean }[] = [];
+  for (const item of list) {
+    if (typeof item !== "object" || item === null) continue;
+    const { name, hash, invoked } = item as Record<string, unknown>;
+    if (typeof name === "string" && typeof hash === "string") {
+      out.push({ ref: name, hash, invoked: invoked === true });
+    }
+  }
+  return out.length === 0 ? undefined : out;
 }

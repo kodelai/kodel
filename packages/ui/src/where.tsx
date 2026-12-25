@@ -9,6 +9,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
+import { openScreenWindow } from "./live-screen-model";
 import { PortsSection } from "./ports";
 import {
   aheadWords,
@@ -81,9 +82,26 @@ function NodeName(props: { place: WorkspacePlace }) {
 }
 
 /** The line under a feed's header: where its working copy is. Nothing while it is read or where the node has none. */
-export function WhereLine(props: { project: string; ws: string; open?: boolean }) {
+export function WhereLine(props: {
+  project: string;
+  ws: string;
+  open?: boolean;
+  /** What else works beside it (the browser's status line), at the end of the line. */
+  aside?: ComponentChildren;
+}) {
   const state = useWorkspacePlace(props.project, props.ws);
-  if (state === undefined) return null;
+  const aside =
+    props.aside === undefined || props.aside === null || props.aside === false ? null : (
+      <span class="wh-aside">{props.aside}</span>
+    );
+  if (state === undefined) {
+    return aside === null ? null : (
+      <div class="wh-line" id="wh-line" data-ws={props.ws}>
+        <span class="ws-sp" />
+        {aside}
+      </div>
+    );
+  }
   if ("gone" in state) {
     return (
       <div class="wh-line" id="wh-line" data-ws={props.ws} data-state="gone">
@@ -128,6 +146,7 @@ export function WhereLine(props: { project: string; ws: string; open?: boolean }
           </span>
         ) : null}
       </button>
+      {aside}
     </div>
   );
 }
@@ -269,12 +288,94 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
               </span>
             </button>
           ) : null}
+          <BrowserTiles project={props.project} ws={props.ws} />
         </div>
       ) : (
-        <p class="ws-faint wh-note">
-          This node serves where it works only: no files or history to read here.
-        </p>
+        <>
+          <div class="wh-open">
+            <BrowserTiles project={props.project} ws={props.ws} />
+          </div>
+          <p class="ws-faint wh-note">
+            This node serves where it works only: no files or history to read here.
+          </p>
+        </>
       )}
     </div>
+  );
+}
+
+/**
+ * The browser the workspace's sessions share (a plugin's `sidecar.scope: "workspace"`), beside Files and History: a dot
+ * says whether it runs; a press opens it in a panel, where a stopped one is started.
+ */
+function BrowserTiles(props: { project: string; ws: string }) {
+  const api = useClient();
+  const [screens, setScreens] =
+    useState<
+      {
+        plugin: string;
+        title: string;
+        running: boolean;
+        missing?: string;
+        need?: "install" | "turn_on" | "download" | "settings";
+      }[]
+    >();
+  useEffect(() => {
+    let gone = false;
+    const load = () =>
+      api
+        .workspaceScreens(props.ws, props.project)
+        .then((s) => {
+          if (!gone) setScreens(s);
+        })
+        .catch(() => {
+          if (!gone) setScreens([]);
+        });
+    void load();
+    // It starts and stops without this panel (a session's call, its idle time): looked at again now and then.
+    const every = setInterval(() => void load(), 5_000);
+    return () => {
+      gone = true;
+      clearInterval(every);
+    };
+  }, [props.project, props.ws]);
+  return (
+    <>
+      {(screens ?? []).map((s) => (
+        <button
+          type="button"
+          class="ws-btn wh-big"
+          id={`wh-screen-${s.plugin}`}
+          key={s.plugin}
+          data-plugin={s.plugin}
+          onClick={() =>
+            openScreenWindow(
+              {
+                where: { project: props.project, workspace: props.ws },
+                plugin: s.plugin,
+                title: s.title,
+              },
+              { apart: true },
+            )
+          }
+        >
+          <Icon name="globe" size={15} />
+          <span>
+            <b>{s.title}</b>
+            <span class={`ls-state t-${s.running ? "on" : s.need ? "warn" : "off"}`}>
+              {s.running
+                ? "Running"
+                : s.need === "turn_on"
+                  ? "Off here"
+                  : s.need === "settings"
+                    ? "Held back"
+                    : s.need
+                      ? "Not installed"
+                      : "Stopped"}
+            </span>
+          </span>
+        </button>
+      ))}
+    </>
   );
 }

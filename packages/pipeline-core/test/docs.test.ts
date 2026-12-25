@@ -90,7 +90,8 @@ describe("pipeline_docs", () => {
   });
 
   test("tNN_a_topic_stays_small_enough_to_read_on_every_call", () => {
-    for (const t of topics) expect(t.text.length, t.topic).toBeLessThan(12_000);
+    // 12 500: the `skills` field (docs/skills.md) added its two rows to pipeline-spec, which was at 11 990.
+    for (const t of topics) expect(t.text.length, t.topic).toBeLessThan(12_500);
   });
 });
 

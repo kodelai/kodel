@@ -11,7 +11,7 @@ import type { PluginPlace } from "./manifest-v2";
 
 /** The placements and blocks the window draws today: the rest of `ui.views` waits for part 10. */
 export const SHOWN_PLACEMENTS = ["run.section"] as const;
-export const SHOWN_BLOCKS = ["pull_request"] as const;
+export const SHOWN_BLOCKS = ["pull_request", "live_screen"] as const;
 
 /** The state of a pull request as the person reads it: a draft is not "open" to them. */
 export type PullRequestCardState = "draft" | "open" | "merged" | "closed";
@@ -79,6 +79,10 @@ export interface RunPluginView {
   id: string;
   placement: (typeof SHOWN_PLACEMENTS)[number];
   title: string;
+  /**
+   * `live_screen`: the screen of the plugin's sidecar beside the run's agent, opened by the window itself (a WebSocket
+   * of the node); its `data` holds no pull request.
+   */
   block: (typeof SHOWN_BLOCKS)[number];
   data: PullRequestBlockData;
 }
@@ -98,10 +102,12 @@ export function runSectionViews(
       if (view.builtin === undefined || !(SHOWN_BLOCKS as readonly string[]).includes(view.builtin))
         continue;
       const wanted = view.when?.step_kinds;
+      // A screen is beside the agent of any run of the project: the plugin's tools, not its steps, are its reason.
       const used =
-        wanted === undefined
+        view.builtin === "live_screen" ||
+        (wanted === undefined
           ? kinds.some((k) => k.startsWith(`${m.id}.`))
-          : wanted.some((k) => kinds.includes(k));
+          : wanted.some((k) => kinds.includes(k)));
       if (used) out.push({ plugin: m.id, view });
     }
   }

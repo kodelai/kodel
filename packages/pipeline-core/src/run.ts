@@ -84,6 +84,7 @@ import {
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
 import { type RichText, readRich } from "./rich-text";
 import { type ActorRoles, checkRoles, type RoleGrant } from "./roles";
+import type { PinnedSkill } from "./skills";
 import { planSkip, planSkipMark, skipEdgeOf, skipReason } from "./skip";
 import { runSlug } from "./slug";
 import { TASK_LIMITS } from "./tasks";
@@ -758,6 +759,11 @@ export interface RunState {
    */
   driverEngine?: string;
   /**
+   * The skills the run may give, pinned at its start: the version (the hash of its folder) of each, which every
+   * attempt is given whatever the source has since (`docs/skills.md`). Absent: the run gives none.
+   */
+  skills?: PinnedSkill[];
+  /**
    * The pipeline file of this run, relative to the repository root. Like `workdir` it lives in the
    * state and not in `meta.json`, which an agent can write.
    */
@@ -1118,6 +1124,8 @@ export type RunEvent =
       earlierMerged?: boolean;
       /** The coding agent that drives the run, when the host knows it (`RunState.driverEngine`). */
       driverEngine?: string;
+      /** The skills the host pinned for the run (`RunState.skills`). */
+      skills?: PinnedSkill[];
     }
   | {
       type: "agent_completed";
@@ -1419,6 +1427,8 @@ export type RunEvent =
       key: string;
       promptHash: string;
       executor?: ExecutorRecord;
+      /** The skills the step was given, by version (`docs/skills.md`): what the history counts per skill. */
+      skills?: { ref: string; hash: string; invoked: boolean }[];
     }
   /** The file of a `step_served` event could not be written. */
   | { type: "served_write_failed"; node: string; attempt: number; n: number; message: string }
@@ -3974,6 +3984,7 @@ class Machine {
         ? { earlier_work: true }
         : {}),
       ...(event.earlierMerged === true ? { earlier_merged: true } : {}),
+      ...(event.skills === undefined || event.skills.length === 0 ? {} : { skills: event.skills }),
     });
     const needsRunBaseline = this.spec.nodes.some((n) =>
       n.checks.some((c) => this.registry.check(c.kind)?.baseline?.(c.params) === "run"),
@@ -4008,6 +4019,9 @@ class Machine {
       ref: `served/${event.node}-${event.attempt}-${n}.json`,
       prompt_hash: event.promptHash,
       ...(event.executor === undefined ? {} : { executor: event.executor }),
+      ...(event.skills === undefined || event.skills.length === 0
+        ? {}
+        : { skills: event.skills.slice(0, 64) }),
     });
   }
 
@@ -6440,6 +6454,7 @@ export function decide(
     if (event.workdir !== undefined) draft.workdir = event.workdir;
     if (event.baseBranch !== undefined) draft.baseBranch = event.baseBranch;
     if (event.driverEngine !== undefined) draft.driverEngine = event.driverEngine;
+    if (event.skills !== undefined && event.skills.length > 0) draft.skills = event.skills;
     if (event.pipelineFile !== undefined) draft.pipelineFile = event.pipelineFile;
     if (event.taskKey !== undefined) draft.taskKey = event.taskKey;
     if (event.history !== undefined) draft.history = event.history;

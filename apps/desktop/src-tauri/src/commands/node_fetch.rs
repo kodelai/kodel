@@ -3,13 +3,22 @@
 //! remote node not the person's local commands), with only the headers `/v1` reads; the answer comes back as the
 //! node gave it (a 401 or a 404 included), status, headers and body, without `Set-Cookie`. A stream is not read
 //! here but by `node_stream_open`.
+//!
+//! A file goes to a chat (`routes::UPLOADS`) as bytes, in base64 over the IPC, and a picture comes back the same way;
+//! every other body is text. A call the window numbers (`call`) can be cancelled (`node_fetch_cancel`): the request
+//! is dropped, and the node keeps nothing of an upload it did not finish reading.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Runtime, State, Webview};
+use tokio::sync::oneshot;
 
-use crate::error::{CommandError, NODE_PATH_REFUSED};
+use crate::error::{CommandError, NODE_CANCELLED, NODE_PATH_REFUSED, NODE_REQUEST_INVALID};
 use crate::node::routes::{self, Kind, Refusal};
 use crate::node::{Node, client};
 
@@ -17,6 +26,20 @@ use crate::node::{Node, client};
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest wait a caller may ask for.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
+/// The longest wait of an upload: a file of 20 MB over a slow link to a remote node.
+pub const MAX_UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The calls a window may still cancel, by window and the number it gave.
+#[derive(Default)]
+pub struct Calls {
+    running: Mutex<HashMap<(String, u64), oneshot::Sender<()>>>,
+}
+
+impl Calls {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, u64), oneshot::Sender<()>>> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,15 +52,49 @@ pub struct FetchRequest {
     #[serde(default)]
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// The bytes of a file, in base64: on an upload route only.
+    pub body_base64: Option<String>,
     /// How long to wait for the whole answer, in milliseconds; [`DEFAULT_TIMEOUT`] when absent.
     pub timeout_ms: Option<u64>,
+    /// A number the window gave the call, to cancel it with `node_fetch_cancel`.
+    pub call: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FetchAnswer {
     pub status: u16,
     pub headers: Vec<(String, String)>,
+    /// The answer as text; empty when it is bytes (`body_base64`).
     pub body: String,
+    /// A picture's bytes, in base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
+}
+
+/// An answer that is a picture: its bytes go to the window as they are, not as text.
+fn is_binary(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type") && {
+            let value = value.to_ascii_lowercase();
+            value.starts_with("image/") || value.starts_with("application/octet-stream")
+        }
+    })
+}
+
+/// The body of a request: text, or a file's bytes on an upload route.
+pub fn body_of(request: &FetchRequest, upload: bool) -> Result<Option<Vec<u8>>, CommandError> {
+    let invalid = |why: &str| CommandError::new(NODE_REQUEST_INVALID, why);
+    match (&request.body, &request.body_base64) {
+        (Some(_), Some(_)) => Err(invalid("a request has one body")),
+        (_, Some(_)) if !upload => Err(invalid("only an upload of a file sends bytes")),
+        (_, Some(encoded)) => STANDARD
+            .decode(encoded)
+            .map(Some)
+            .map_err(|_| invalid("the bytes of the file are not base64")),
+        (Some(text), None) => Ok(Some(text.clone().into_bytes())),
+        (None, None) => Ok(None),
+    }
 }
 
 /// The allow-list's verdict on a request, for the kind of reading the command does; the same for every node
@@ -61,37 +118,79 @@ pub fn allowed(method: &str, path: &str, kind: Kind) -> Result<(), CommandError>
     }
 }
 
-pub fn timeout_of(asked: Option<u64>) -> Duration {
+pub fn timeout_of(asked: Option<u64>, upload: bool) -> Duration {
     asked
         .map(Duration::from_millis)
         .unwrap_or(DEFAULT_TIMEOUT)
-        .clamp(Duration::from_millis(1), MAX_TIMEOUT)
+        .clamp(
+            Duration::from_millis(1),
+            if upload {
+                MAX_UPLOAD_TIMEOUT
+            } else {
+                MAX_TIMEOUT
+            },
+        )
 }
 
 #[tauri::command]
-pub async fn node_fetch(
+pub async fn node_fetch<R: Runtime>(
+    webview: Webview<R>,
     node: State<'_, Node>,
+    calls: State<'_, Calls>,
     request: FetchRequest,
 ) -> Result<FetchAnswer, CommandError> {
     let target = node.target(request.node.as_deref()).await?;
     allowed(&request.method, &request.path, Kind::Json)?;
-    let within = timeout_of(request.timeout_ms);
-    let (head, body) = client::fetch_from(
+    let upload = routes::is_upload(&request.method, &request.path);
+    let body = body_of(&request, upload)?;
+    let within = timeout_of(request.timeout_ms, upload);
+    let fetched = client::fetch_from(
         &target,
         client::Outgoing {
             method: &request.method,
             target: &request.path,
             headers: &request.headers,
-            body: request.body,
+            body,
         },
         within,
-    )
-    .await?;
-    Ok(FetchAnswer {
-        status: head.status,
-        headers: head.headers,
-        body,
+    );
+    let (head, bytes) = match request.call {
+        None => fetched.await?,
+        Some(number) => {
+            let key = (webview.label().to_owned(), number);
+            let (cancel, cancelled) = oneshot::channel();
+            calls.lock().insert(key.clone(), cancel);
+            let answer = tokio::select! {
+                answer = fetched => answer,
+                Ok(()) = cancelled => Err(CommandError::new(NODE_CANCELLED, "the call was cancelled")),
+            };
+            calls.lock().remove(&key);
+            answer?
+        }
+    };
+    Ok(if is_binary(&head.headers) {
+        FetchAnswer {
+            status: head.status,
+            headers: head.headers,
+            body: String::new(),
+            body_base64: Some(STANDARD.encode(&bytes)),
+        }
+    } else {
+        FetchAnswer {
+            status: head.status,
+            headers: head.headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            body_base64: None,
+        }
     })
+}
+
+/// Cancels the call `call` of this window, if it still runs: its request is dropped.
+#[tauri::command]
+pub fn node_fetch_cancel<R: Runtime>(webview: Webview<R>, calls: State<'_, Calls>, call: u64) {
+    if let Some(cancel) = calls.lock().remove(&(webview.label().to_owned(), call)) {
+        let _ = cancel.send(());
+    }
 }
 
 #[cfg(test)]
@@ -113,9 +212,62 @@ mod tests {
 
     #[test]
     fn the_wait_is_bounded() {
-        assert_eq!(timeout_of(None), DEFAULT_TIMEOUT);
-        assert_eq!(timeout_of(Some(0)), Duration::from_millis(1));
-        assert_eq!(timeout_of(Some(250)), Duration::from_millis(250));
-        assert_eq!(timeout_of(Some(u64::MAX)), MAX_TIMEOUT);
+        assert_eq!(timeout_of(None, false), DEFAULT_TIMEOUT);
+        assert_eq!(timeout_of(Some(0), false), Duration::from_millis(1));
+        assert_eq!(timeout_of(Some(250), false), Duration::from_millis(250));
+        assert_eq!(timeout_of(Some(u64::MAX), false), MAX_TIMEOUT);
+        // an upload may wait longer, and no longer than that
+        assert_eq!(timeout_of(Some(200_000), true), Duration::from_secs(200));
+        assert_eq!(timeout_of(Some(u64::MAX), true), MAX_UPLOAD_TIMEOUT);
+    }
+
+    fn request(body: Option<&str>, bytes: Option<&str>) -> FetchRequest {
+        FetchRequest {
+            node: None,
+            method: "POST".into(),
+            path: "/v1/managers/a_0mxz6shad_o5bm/attachments".into(),
+            headers: vec![],
+            body: body.map(str::to_owned),
+            body_base64: bytes.map(str::to_owned),
+            timeout_ms: None,
+            call: None,
+        }
+    }
+
+    #[test]
+    fn bytes_go_to_an_upload_only() {
+        assert_eq!(
+            body_of(&request(None, Some("AAEC")), true).unwrap(),
+            Some(vec![0, 1, 2])
+        );
+        assert_eq!(
+            body_of(&request(Some("{}"), None), false).unwrap(),
+            Some(b"{}".to_vec())
+        );
+        assert_eq!(body_of(&request(None, None), false).unwrap(), None);
+        for (refused, upload) in [
+            (request(None, Some("AAEC")), false),
+            (request(None, Some("not base64!")), true),
+            (request(Some("{}"), Some("AAEC")), true),
+        ] {
+            assert_eq!(
+                body_of(&refused, upload).unwrap_err().code,
+                NODE_REQUEST_INVALID
+            );
+        }
+    }
+
+    #[test]
+    fn a_picture_comes_back_as_bytes() {
+        assert!(is_binary(&[("Content-Type".into(), "image/png".into())]));
+        assert!(!is_binary(&[(
+            "content-type".into(),
+            "application/json; charset=utf-8".into()
+        )]));
+        assert!(is_binary(&[(
+            "content-type".into(),
+            "application/octet-stream".into()
+        )]));
+        assert!(!is_binary(&[]));
     }
 }

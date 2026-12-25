@@ -32,6 +32,7 @@ import {
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
+import { ProjectSkillsSection } from "./skills-section";
 import { WorkspaceSetupsSection } from "./workspace-setups";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -158,6 +159,7 @@ export function ProjectSettingsScreen(props: {
     workspaces: "",
     secrets: "",
     connectors: "",
+    skills: "",
     remove: "",
   };
   const title = PROJECT_SECTIONS.find((x) => x.id === section)?.label ?? "";
@@ -334,6 +336,7 @@ export function ProjectSettingsScreen(props: {
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
         {section === "workspaces" ? <WorkspaceSetupsSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
+        {section === "skills" ? <ProjectSkillsSection project={project} /> : null}
         {Object.hasOwn(CATALOG_SECTIONS, section) ? (
           <SettingsForm
             scope="project"

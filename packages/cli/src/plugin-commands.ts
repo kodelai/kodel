@@ -14,6 +14,7 @@ import {
   CatalogStore,
   checkInstalledUpdate,
   checkPluginUpdate,
+  commandSandbox,
   connectorPluginOf,
   createDevPlugin,
   createPluginAuth,
@@ -23,10 +24,14 @@ import {
   enableInstalled,
   hashTree,
   hasSourceLine,
+  InstalledPlugins,
   type InstalledView,
   installedRecordOf,
   installPlugin,
+  installSidecar,
+  keepVerifiedCopy,
   listInstalled,
+  listSidecarLogins,
   listVersions,
   NodeSecrets,
   oneInstalled,
@@ -37,15 +42,19 @@ import {
   pluginPool,
   pluginProjectKey,
   pluginStatuses,
+  pullSidecarImage,
   readProjectSettings,
+  recordCode,
   refuseCatalogRefetch,
   removeInstalled,
   removePluginSource,
+  removeSidecarLogin,
   resolveBase,
   restoreDevPlugin,
   type SourcePolicyView,
   setPluginPermissions,
   setTaskSourcePolicies,
+  sidecarPlatform,
   snapshotDevPlugin,
   sourcePolicyViews,
   trustedManifestOf,
@@ -70,6 +79,7 @@ import { BUILD } from "./build-info";
 import { plain } from "./plain";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
 import { registerCatalogCommands } from "./plugin-catalog-commands";
+import { planLines, runSidecarSetup, sidecarState } from "./sidecar-setup";
 
 /** The person's commands of `kodel plugin` (`human-only.ts`); `ls` and `doctor` are the agent's. */
 export const PLUGIN_HUMAN_COMMANDS = [
@@ -89,6 +99,8 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin enable",
   "plugin disable",
   "plugin uninstall",
+  "plugin sidecar install",
+  "plugin logins rm",
   "plugin dev new",
   "plugin dev restore",
 ] as const;
@@ -558,6 +570,70 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     });
 
   plugin
+    .command("sidecar")
+    .description("The sidecar of an installed plugin: what it runs beside the agents (a browser)")
+    .command("install <id>")
+    .description(
+      "Install what the plugin's sidecar needs on this machine (sidecar.install), in the node's sandbox, checked by its sha256",
+    )
+    .action(async (id: string) => {
+      await human();
+      const base = resolveBase(ctx.environment);
+      const state = await guard(() => sidecarState(base, id, ctx.environment));
+      for (const line of planLines(state.plan)) ctx.out(`${line}\n`);
+      await ctx.mustConfirm(
+        state.plan.kind === "pull"
+          ? `Pull the image of the sidecar of plugin "${id}"?`
+          : `Install the sidecar of plugin "${id}"?`,
+      );
+      const where = await guard(() =>
+        runSidecarSetup({
+          base,
+          id,
+          plan: state.plan,
+          env: ctx.environment,
+          onLine: (line) => ctx.out(`  ${line}\n`),
+        }),
+      );
+      ctx.out(state.plan.kind === "pull" ? `pulled: ${where}\n` : `installed: ${where}\n`);
+    });
+
+  // The sign-ins a person kept for a plugin's sidecar in a project (the screen's "Remember sign-in").
+  const logins = plugin
+    .command("logins")
+    .description(
+      "The sign-ins kept for a plugin's sidecar in this project (a browser's), by domain",
+    );
+  logins
+    .command("ls <id>")
+    .description("List the domains whose sign-in is kept (never the sign-in itself)")
+    .option("--project <dir>", "the project's folder", undefined)
+    .action(async (id: string, opts: { project?: string }) => {
+      const p = await placeAt(opts.project);
+      const kept = await guard(() =>
+        listSidecarLogins({ base: p.base, project: p.project, plugin: id }),
+      );
+      if (kept.length === 0) {
+        ctx.out(`no sign-in is kept for plugin "${id}" in ${p.project}\n`);
+        return;
+      }
+      for (const k of kept) ctx.out(`${k.domain}  saved ${new Date(k.saved_at).toISOString()}\n`);
+    });
+  logins
+    .command("rm <id> <domain>")
+    .description("Forget the sign-in kept for a domain: the next step begins signed out there")
+    .option("--project <dir>", "the project's folder", undefined)
+    .action(async (id: string, domain: string, opts: { project?: string }) => {
+      await human();
+      const p = await placeAt(opts.project);
+      await ctx.mustConfirm(`Forget the sign-in of ${domain} for plugin "${id}" in ${p.project}?`);
+      const gone = await guard(() =>
+        removeSidecarLogin({ base: p.base, project: p.project, plugin: id, domain }),
+      );
+      ctx.out(gone ? `forgot the sign-in of ${domain}\n` : `no sign-in of ${domain} was kept\n`);
+    });
+
+  plugin
     .command("enable <id>")
     .description("Turn parts of an installed plugin on in this project (or the one at --project)")
     .option(
@@ -574,6 +650,14 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       const here = v.projects.find((x) => x.project === p.project);
       const config = here?.config ?? "";
       if (v.summary !== undefined) ctx.out(summaryText(v.summary));
+      // What it may do, its red lines first-hand: a bundled plugin (the browser, which runs programs beside the agents)
+      // is trusted by kodel, so this is where the person reads them.
+      if (v.permissions !== undefined && v.permissions.length > 0) {
+        const cut = new Set(v.off);
+        ctx.out(
+          `  may do\n${permissionText(v.permissions.map((l) => ({ ...l, off: cut.has(l.key) })))}`,
+        );
+      }
       if (here?.own_network === true) {
         ctx.out(`  this project has settings of its own: ${JSON.stringify(here.options ?? {})}\n`);
       }

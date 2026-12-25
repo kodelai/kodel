@@ -43,6 +43,7 @@ import {
   terminalSizeOf,
 } from "./attach-client";
 import { BUILD_TEXT } from "./build-info";
+import { forgetSessionFiles } from "./chat-files-send";
 import type { Exec } from "./claude-worker";
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
@@ -854,7 +855,17 @@ export function registerAgentCommands(
         ctx.out(`${plain(line)}\n`);
       }
       await ctx.mustConfirm(`Remove agent ${plain(targetLabel(target))}?`);
+      const gone = (await all.list()).find((r) => r.id === id);
       await guard(() => all.remove(id));
+      // A list that cannot be read, or still names the removed record, never takes files of a conversation that goes on.
+      const left = await all.list().catch(() => undefined);
+      if (left !== undefined) {
+        await forgetSessionFiles(
+          resolveBase(ctx.environment),
+          gone,
+          left.filter((r) => r.id !== id),
+        );
+      }
       ctx.out(`${plain(id)}: removed\n`);
     });
 

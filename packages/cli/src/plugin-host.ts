@@ -11,9 +11,14 @@
  * carries the call id the node issued, `globalThis.fetch` is replaced before the plugin's code is imported and asks the
  * node (`host.fetch`), and the import of `@kodel-ai/plugin-api` is answered by this host.
  *
+ * A sidecar (`sidecar` in the manifest, role `sidecar`) runs in this same host beside an agent's session: its `setup`
+ * gets a `SidecarHost` (its tools, its `place`, the hooks of a step and of the end), and kodel tells it when a step
+ * begins and ends (`sidecar.step.start`, `sidecar.step.end`) and when the session stops (`sidecar.stop`).
+ *
  * argv: <entry file> <storage dir>
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -310,6 +315,19 @@ function headerPairs(headers: Headers): [string, string][] {
 }
 
 /** Answer `import "@kodel-ai/plugin-api"` with this host's implementation, and refuse every other package. */
+/** The install folder of a sidecar as `file:` URLs (as given and resolved), each ending in `/`; none for a plugin. */
+function sidecarInstallUrls(): string[] {
+  const dir = processRole === "sidecar" ? sidecarPlace.installDir : undefined;
+  if (typeof dir !== "string" || dir === "") return [];
+  const urls = new Set([pathToFileURL(dir).href]);
+  try {
+    urls.add(pathToFileURL(realpathSync(dir)).href);
+  } catch {
+    // not there: nothing of it is imported
+  }
+  return [...urls].map((u) => (u.endsWith("/") ? u : `${u}/`));
+}
+
 async function installImports(): Promise<void> {
   (globalThis as Record<symbol, unknown>)[API_MODULE] = Object.freeze({
     PluginError,
@@ -321,6 +339,9 @@ async function installImports(): Promise<void> {
     "export const PluginError = a.PluginError; export const isPluginError = a.isPluginError;" +
     "export const agentStep = a.agentStep;";
   const api = `data:text/javascript,${encodeURIComponent(source)}`;
+  // A sidecar's libraries (Playwright) lie in its install: what they import by name is theirs to import. The plugin's
+  // own code still imports only its files.
+  const install = sidecarInstallUrls();
   const { registerHooks } = (await import("node:module")) as unknown as {
     registerHooks: (hooks: {
       resolve: (
@@ -333,6 +354,10 @@ async function installImports(): Promise<void> {
   registerHooks({
     resolve(spec, ctx, next) {
       if (spec === "@kodel-ai/plugin-api") return { url: api, shortCircuit: true };
+      const parent = (ctx as { parentURL?: unknown }).parentURL;
+      if (typeof parent === "string" && install.some((root) => parent.startsWith(root))) {
+        return next(spec, ctx);
+      }
       const relative =
         spec.startsWith("./") ||
         spec.startsWith("../") ||
@@ -365,6 +390,17 @@ let limits: Record<string, number> = {};
 let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
 let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
 let processPrefix: string | undefined;
+/** A sidecar's place (`host.place`), as kodel gave it in `initialize`. */
+let sidecarPlace: Readonly<Record<string, unknown>> = Object.freeze({});
+/** A sidecar's hooks: a step begins, a step ends, the session stops. */
+const sidecarHooks = {
+  stepStart: [] as Handler[],
+  stepEnd: [] as Handler[],
+  /** A session of a workspace's sidecar left. */
+  sessionEnd: [] as Handler[],
+  stop: [] as Handler[],
+};
+let stopping: Promise<void> | undefined;
 
 const RUN_METHODS = [
   "read",
@@ -412,7 +448,20 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
     // `code.getPr` asked for the review summary as well (`CallOptions.reviews`).
     ...((wire as { reviews?: unknown } | undefined)?.reviews === true ? { reviews: true } : {}),
   };
-  const w = (wire ?? {}) as { caller?: unknown; facts?: unknown; check?: unknown };
+  const w = (wire ?? {}) as {
+    caller?: unknown;
+    facts?: unknown;
+    check?: unknown;
+    agent_session?: unknown;
+    step_options?: unknown;
+  };
+  if (processRole === "sidecar") {
+    // Whose call it is (a workspace's sidecar serves several sessions) and what its step set for the plugin.
+    ctx.session = typeof w.agent_session === "string" ? w.agent_session : "";
+    ctx.stepOptions = deepFreeze(
+      w.step_options !== null && typeof w.step_options === "object" ? { ...w.step_options } : {},
+    );
+  }
   ctx.caller =
     typeof w.caller === "string"
       ? w.caller
@@ -454,7 +503,40 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
   ctx.step = Object.freeze({
     status: (text: unknown) => tell("host.step.status", { text }),
   });
-  ctx.attach = (file: unknown) => ask("host.attach", { file });
+  if (processRole === "sidecar" && screenOn) {
+    ctx.screen = Object.freeze({
+      /** Ask the person to do something on the screen: answers at once, the step waits for them. */
+      handoff: (r: unknown) =>
+        ask("host.screen.handoff", { reason: String((r as { reason?: unknown })?.reason ?? "") }),
+      /** Before going to `url` (watch mode): refused for a watched host nobody looks at. */
+      touch: (r: unknown) =>
+        ask("host.screen.touch", { url: String((r as { url?: unknown })?.url ?? "") }),
+    });
+  }
+  ctx.attach = async (file: unknown) => {
+    const f = (file ?? {}) as { name?: unknown; mime?: unknown; bytes?: unknown };
+    const raw =
+      f.bytes instanceof Uint8Array
+        ? f.bytes
+        : typeof f.bytes === "string"
+          ? new TextEncoder().encode(f.bytes)
+          : undefined;
+    // Bytes go over the wire as base64 (JSON has no place for a Uint8Array); a large file goes in parts, by
+    // reference, as a large body of a request does: one line of the protocol holds 4 MB at most.
+    if (raw === undefined || raw.length <= fetchInline) {
+      const bytes = raw === undefined ? f.bytes : { $bytes: toBase64(raw) };
+      return ask("host.attach", { file: { name: f.name, mime: f.mime, bytes } });
+    }
+    let blob: string | undefined;
+    for (let at = 0; at < raw.length; at += fetchInline) {
+      const r = (await ask("host.blob.put", {
+        ...(blob === undefined ? {} : { blob }),
+        data: toBase64(raw.subarray(at, at + fetchInline)),
+      })) as { blob?: unknown };
+      blob = String(r?.blob ?? "");
+    }
+    return ask("host.attach", { file: { name: f.name, mime: f.mime, bytes: { $blob: blob } } });
+  };
   if (w.check !== null && typeof w.check === "object") ctx.check = deepFreeze({ ...w.check });
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
   if (run && typeof run === "object") {
@@ -536,6 +618,11 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   processOptions = deepFreeze({ ...options }) as Readonly<Record<string, unknown>>;
   processProject = deepFreeze(projectOf(params.project)) as Readonly<Record<string, unknown>>;
   processPrefix = typeof params.prefix === "string" ? params.prefix : undefined;
+  screenOn = processRole === "sidecar" && params.screen === true;
+  if (processRole === "sidecar")
+    sidecarPlace = deepFreeze({ ...((params.place ?? {}) as object) }) as Readonly<
+      Record<string, unknown>
+    >;
   await installImports();
   if (typeof params.inline_bytes === "number") fetchInline = params.inline_bytes;
   // Before the plugin's code runs: a client it builds at import time keeps this fetch, never the real one.
@@ -572,7 +659,10 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
         if (typeof fn === "function") into.set(name, (fn as Handler).bind(impl));
       }
     };
-  const host = hostOf(declared, surfaces, provider);
+  const host =
+    processRole === "sidecar"
+      ? sidecarHostOf(hostOf(declared, surfaces, provider))
+      : hostOf(declared, surfaces, provider);
   await plugin.setup(host);
   checkProvided(surfaces);
   initialized = true;
@@ -790,6 +880,303 @@ function hostOf(
   });
 }
 
+// ---------------------------------------------------------------------------------------------- the screen
+
+/** A sidecar with the permission `screen` (initialize's `screen`): it gets `host.screen`. */
+let screenOn = false;
+/** Bytes a sidecar handed over (`host.blob`), until a frame uses them; the oldest go first. */
+const blobs = new Map<string, Uint8Array>();
+let blobCount = 0;
+const MAX_BLOBS = 8;
+let frameSeq = 0;
+const SCREEN_EVENTS = [
+  "cast",
+  "frame.ack",
+  "input",
+  "dialog.answer",
+  "lease",
+  "handback",
+  "login.save",
+] as const;
+const screenHandlers = new Map<string, Handler[]>(SCREEN_EVENTS.map((e) => [e, []]));
+
+function blobOf(bytes: unknown): Readonly<{ blob: string }> {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new PluginError("PLUGIN_INVALID", "host.blob takes a Uint8Array");
+  }
+  const id = `b${++blobCount}`;
+  blobs.set(id, bytes);
+  while (blobs.size > MAX_BLOBS) blobs.delete(blobs.keys().next().value as string);
+  return Object.freeze({ blob: id });
+}
+
+const textOf = (value: unknown, max: number): string | null =>
+  value === null || value === undefined ? null : String(value).slice(0, max);
+
+/** `host.screen`: frames and what the screen shows out, the person's input and the lease in (`screen.*`). */
+const screenHost = Object.freeze({
+  frame(f: unknown): number {
+    const given = (f ?? {}) as { jpeg?: { blob?: unknown }; w?: unknown; h?: unknown };
+    const id = given.jpeg?.blob;
+    const bytes = typeof id === "string" ? blobs.get(id) : undefined;
+    if (bytes === undefined) {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        "screen.frame takes { jpeg: host.blob(bytes), w, h }",
+      );
+    }
+    blobs.delete(id as string);
+    const max = typeof limits.frame_bytes === "number" ? limits.frame_bytes : 512 * 1024;
+    if (bytes.length > max) {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        `a frame is at most ${max} bytes (this one is ${bytes.length})`,
+      );
+    }
+    const seq = ++frameSeq;
+    send({
+      method: "host.screen.frame",
+      params: { seq, w: Number(given.w) || 0, h: Number(given.h) || 0, jpeg: toBase64(bytes) },
+    });
+    return seq;
+  },
+  pages(list: unknown, active: unknown): void {
+    send({ method: "host.screen.pages", params: { list, active } });
+  },
+  dialog(d: unknown): void {
+    send({ method: "host.screen.dialog", params: { dialog: d } });
+  },
+  busy(text: unknown): void {
+    send({ method: "host.screen.busy", params: { text: textOf(text, 500) } });
+  },
+  on(event: unknown, fn: unknown): void {
+    const list = typeof event === "string" ? screenHandlers.get(event) : undefined;
+    if (list === undefined || typeof fn !== "function") {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        `screen.on takes one of ${SCREEN_EVENTS.join(", ")} and a function`,
+      );
+    }
+    list.push(fn as Handler);
+  },
+});
+
+/** A notification of kodel to the screen (`screen.<event>`): each handler of the event, in order; a throw is logged. */
+function screenEvent(method: string, params: unknown): void {
+  if (!screenOn) return;
+  const event = method.slice("screen.".length);
+  const list = screenHandlers.get(event);
+  if (list === undefined || event === "login.save") return;
+  const p = (params ?? {}) as {
+    seq?: unknown;
+    holder?: unknown;
+    page?: unknown;
+    session?: unknown;
+  };
+  // The lease names the page the person takes in a workspace's sidecar; the handback, the page and its session. The
+  // person's note is the agent's, never the plugin's.
+  const args: unknown[] =
+    event === "frame.ack"
+      ? [Number(p.seq)]
+      : event === "lease"
+        ? [p.holder, ...(typeof p.page === "string" ? [p.page] : [])]
+        : event === "handback"
+          ? [
+              Object.freeze({
+                ...(typeof p.page === "string" ? { page: p.page } : {}),
+                ...(typeof p.session === "string" ? { session: p.session } : {}),
+              }),
+            ]
+          : [params];
+  for (const fn of list) {
+    try {
+      const out = fn(...args) as unknown;
+      if (out instanceof Promise) out.catch((e) => toErr(`screen.${event}:`, messageOf(e)));
+    } catch (e) {
+      toErr(`screen.${event}:`, messageOf(e));
+    }
+  }
+}
+
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** The sign-ins a step begins with, by domain (base64 on the wire); none outside `onStepStart`. */
+function loginsOf(
+  wire: unknown,
+): Readonly<{ domains: readonly string[]; get(d: string): Promise<Uint8Array | null> }> {
+  const map: Record<string, string> =
+    wire !== null && typeof wire === "object" ? { ...(wire as Record<string, string>) } : {};
+  const domains = Object.freeze(Object.keys(map).filter((d) => typeof map[d] === "string"));
+  return Object.freeze({
+    domains,
+    get: async (d: string) => {
+      const v = map[String(d)];
+      return typeof v === "string" ? new Uint8Array(Buffer.from(v, "base64")) : null;
+    },
+  });
+}
+
+/** `screen.login.save { domain }`: the person keeps the sign-in of the active page; the sidecar answers its state. */
+async function callLoginSave(id: number, params: unknown): Promise<void> {
+  const fn = screenHandlers.get("login.save")?.[0];
+  if (!screenOn || fn === undefined) {
+    return failure(
+      id,
+      -32601,
+      new Error('this sidecar keeps no sign-in (screen.on("login.save"))'),
+    );
+  }
+  try {
+    const domain = String((params as { domain?: unknown } | undefined)?.domain ?? "");
+    const out = (await fn({ domain } as never)) as unknown;
+    if (!(out instanceof Uint8Array))
+      throw new PluginError("PLUGIN_INVALID", "login.save answers a Uint8Array");
+    const max = typeof limits.login_bytes === "number" ? limits.login_bytes : 1024 * 1024;
+    if (out.length > max)
+      throw new PluginError("PLUGIN_INVALID", `a sign-in is at most ${max} bytes`);
+    send({ id, result: { bytes: toBase64(out) } });
+  } catch (e) {
+    pluginFailure(id, e);
+  }
+}
+
+/** A request of the node made inside the call (a hook, a tool) that runs now: the node binds it to that call. */
+function askInCall(method: string, params: Record<string, unknown>): Promise<unknown> {
+  const call = currentCall.getStore()?.call;
+  if (call === undefined) {
+    return Promise.reject(
+      Object.assign(new Error(`${method} is made inside a hook or a tool's call`), {
+        code: "PLUGIN_INVALID",
+      }),
+    );
+  }
+  return askKodel(method, { call, ...params });
+}
+
+/**
+ * The host a sidecar's `setup` gets: the tools of the plugin's (those it runs beside the agent), its place, and the
+ * hooks of a step and of the session's end. No tracker, code host, check or step of its own: those run in the node.
+ */
+function sidecarHostOf(base: Record<string, unknown>): Record<string, unknown> {
+  const hook = (into: Handler[], name: string) => (fn: unknown) => {
+    if (typeof fn !== "function") {
+      throw Object.assign(new Error(`host.${name} takes a function`), { code: "PLUGIN_INVALID" });
+    }
+    into.push(fn as Handler);
+  };
+  return Object.freeze({
+    tools: base.tools,
+    place: sidecarPlace,
+    onStepStart: hook(sidecarHooks.stepStart, "onStepStart"),
+    onStepEnd: hook(sidecarHooks.stepEnd, "onStepEnd"),
+    onSessionEnd: hook(sidecarHooks.sessionEnd, "onSessionEnd"),
+    onStop: hook(sidecarHooks.stop, "onStop"),
+    // `session`: one per agent session; `workspace`: one for the workspace, shared by its sessions (`sidecar.scope`).
+    scope: sidecarPlace.scope === "workspace" ? "workspace" : "session",
+    // A workspace's sidecar keeps what it restores after a restart (its pages, its sign-in): kept by kodel, 0600.
+    ...(sidecarPlace.scope === "workspace"
+      ? {
+          state: Object.freeze({
+            load: async () => {
+              const got = (await askInCall("host.sidecar.state.load", {})) as {
+                bytes?: unknown;
+              } | null;
+              return typeof got?.bytes === "string" ? Buffer.from(got.bytes, "base64") : null;
+            },
+            save: (bytes: unknown) => {
+              if (!(bytes instanceof Uint8Array)) {
+                throw Object.assign(new Error("host.state.save takes a Uint8Array"), {
+                  code: "PLUGIN_INVALID",
+                });
+              }
+              return askInCall("host.sidecar.state.save", { bytes: toBase64(bytes) });
+            },
+          }),
+        }
+      : {}),
+    blob: blobOf,
+    ...(screenOn ? { screen: screenHost } : {}),
+    role: processRole,
+    limits,
+    log: base.log,
+  });
+}
+
+/**
+ * `sidecar.step.start|end { call, ctx }`: every hook of that kind, one after the other, with the step's context (its
+ * run, the sign-ins of the domains it asks for, `attach`, `facts`). `sidecar.stop`: every `onStop`. A hook that throws
+ * fails the call with its error: kodel decides what that means for the step.
+ */
+async function callSidecar(id: number, method: string, params: unknown): Promise<void> {
+  const p = (params ?? {}) as Record<string, unknown>;
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    if (method === "sidecar.stop") {
+      await stopSidecar();
+    } else if (method === "sidecar.session.end") {
+      const session = String(p.session ?? "");
+      for (const fn of sidecarHooks.sessionEnd) await fn(session);
+    } else {
+      const fns =
+        method === "sidecar.step.start"
+          ? sidecarHooks.stepStart
+          : method === "sidecar.step.end"
+            ? sidecarHooks.stepEnd
+            : undefined;
+      if (fns === undefined)
+        return failure(id, -32601, new Error(`${method} is not a method of a sidecar`));
+      const call = String(p.call ?? "");
+      const ctx = contextOf(call, p.ctx, controller.signal) as {
+        run?: Record<string, unknown>;
+        attach: unknown;
+        facts: unknown;
+      };
+      const given = (p.step ?? {}) as { slug?: unknown; attempt?: unknown };
+      const wireCtx = (p.ctx ?? {}) as { step_options?: unknown };
+      const step = Object.freeze({
+        run: ctx.run === undefined ? undefined : Object.freeze({ ...ctx.run }),
+        // The agent's session the step is worked in (a workspace's sidecar serves several).
+        session: String(p.session ?? ""),
+        step: Object.freeze({
+          slug: String(given.slug ?? ""),
+          attempt: Number(given.attempt ?? 0),
+          // What the step set for the plugin (`plugins.<id>` of the pipeline, with the schema's defaults).
+          options: deepFreeze(
+            wireCtx.step_options !== null && typeof wireCtx.step_options === "object"
+              ? { ...wireCtx.step_options }
+              : {},
+          ),
+        }),
+        // The sign-ins the person kept for the project: only when a step begins.
+        logins: loginsOf(method === "sidecar.step.start" ? p.logins : undefined),
+        attach: ctx.attach,
+        facts: ctx.facts,
+      });
+      for (const fn of fns) await currentCall.run({ call }, () => fn(step));
+    }
+    send({ id, result: null });
+  } catch (e) {
+    pluginFailure(id, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/** Every `onStop` once, however many times kodel or the end of the input asks. */
+function stopSidecar(): Promise<void> {
+  stopping ??= (async () => {
+    for (const fn of sidecarHooks.stop) {
+      try {
+        await fn();
+      } catch (e) {
+        toErr("onStop:", e instanceof Error ? e.message : String(e));
+      }
+    }
+  })();
+  return stopping;
+}
+
 /**
  * `refresh.run { call, ctx }`: every `host.refresh` whose facts the step has (`ctx.facts`), one after the other; the
  * answer is `{ facts }`, what they returned merged (a fact of this plugin's only), or `{ facts: null }` when each said
@@ -829,12 +1216,18 @@ async function callRefresh(id: number, params: unknown): Promise<void> {
 
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
+  if (method === "screen.login.save") return callLoginSave(id, params);
   if (method === "tools.call") return callTool(id, params);
   if (method === "checks.run") return callCheck(id, params);
   if (method.startsWith("steps.")) return callStepHook(id, method, params);
   if (method === "tools.dynamic.list") return listDynamic(id, params);
   if (method === "tools.dynamic.call") return callTool(id, params, dynamicCalls);
   if (method === "refresh.run") return callRefresh(id, params);
+  if (method.startsWith("sidecar.")) {
+    if (processRole !== "sidecar")
+      return failure(id, -32601, new Error(`${method} is for a sidecar`));
+    return callSidecar(id, method, params);
+  }
   const fn = method.startsWith("tasks.")
     ? tasks.get(method.slice("tasks.".length))
     : method.startsWith("code.")
@@ -1074,6 +1467,10 @@ lines.on("line", (line) => {
     if (typeof target === "number") calls.get(target)?.abort();
     return;
   }
+  if (msg.id === undefined && typeof msg.method === "string" && msg.method.startsWith("screen.")) {
+    screenEvent(msg.method, msg.params);
+    return;
+  }
   if (typeof msg.id !== "number" || typeof msg.method !== "string") return;
   const id = msg.id;
   if (msg.method === "initialize") {
@@ -1084,7 +1481,13 @@ lines.on("line", (line) => {
   }
   void call(id, msg.method, msg.params);
 });
-lines.on("close", () => process.exit(0));
+lines.on("close", () => {
+  // A sidecar whose kodel went away still stops what it started (a browser), within its deadline.
+  if (processRole !== "sidecar" || !initialized) process.exit(0);
+  const deadline = (typeof limits.stop_s === "number" ? limits.stop_s : 10) * 1000;
+  setTimeout(() => process.exit(0), deadline).unref();
+  void stopSidecar().finally(() => process.exit(0));
+});
 
 process.on("uncaughtException", (e) => {
   toErr("kodel-plugin-host: uncaught", e instanceof Error ? (e.stack ?? e.message) : String(e));
