@@ -7,12 +7,13 @@
 import { ApiError, type ForwardItemView, type ForwardVia } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
+import { copyText } from "./github-sign-in";
 import type { Platform } from "./platform";
 import {
   forwardState,
   forwardsOf,
   forwardTitle,
-  openerLink,
+  ownerLink,
   PORT_PREVIEW_NOTE,
 } from "./ports-model";
 
@@ -66,7 +67,7 @@ export function PortsSection(props: { project: string; workspace: string | undef
             forward={f}
             remote={platform.remoteNode}
             project={props.project}
-            opener={openerLink(nodeAddress, f.id)}
+            opener={ownerLink(nodeAddress, f)}
             openForward={platform.openForward}
             onLink={() => api.forwardLink(f.id, props.project)}
             onShare={async () => {
@@ -125,6 +126,7 @@ function PortRow(props: {
   const [link, setLink] = useState<string | undefined>(undefined);
   const [preview, setPreview] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [manual, setManual] = useState<string | undefined>(undefined);
   const act = async (work: () => Promise<void>) => {
     setBusy(true);
     setProblem(undefined);
@@ -161,7 +163,11 @@ function PortRow(props: {
     act(async () => {
       const text = shared ? await props.onShare() : props.opener;
       if (text === undefined) return;
-      await navigator.clipboard.writeText(text);
+      // Over plain HTTP the browser has no Clipboard API: the link is shown to copy by hand where nothing else works.
+      if (!(await copyText(text))) {
+        setManual(text);
+        return;
+      }
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });
@@ -246,6 +252,11 @@ function PortRow(props: {
       {preview ? (
         <p class="ws-faint wh-note" data-preview="1">
           {PORT_PREVIEW_NOTE}
+        </p>
+      ) : null}
+      {manual !== undefined ? (
+        <p class="wh-note" data-manual="1">
+          Copy: <code class="wh-plink">{manual}</code>
         </p>
       ) : null}
       {link !== undefined ? (

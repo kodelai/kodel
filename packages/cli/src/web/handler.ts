@@ -558,7 +558,8 @@ export interface HandlerOptions {
    * Where a forwarded port opens for who asks (TASK-TH8Q, `forward-exposure.ts`): absent, on the node's machine only
    * (or behind the desktop's tunnel), as before.
    */
-  forwardPlacer?: (caller: ForwardCaller) => ForwardPlacer;
+  /** Where a forward opens for who asks; a link for anyone (`share`) opens where other devices reach it. */
+  forwardPlacer?: (caller: ForwardCaller, purpose: "link" | "share") => ForwardPlacer;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
   readiness?: {
     check(): Promise<NodeReadiness>;
@@ -1668,7 +1669,7 @@ function projectRoutes(
   /** The node's managers: the models each engine listed to them (`GET …/engines`). */
   managers?: () => ManagerService | undefined,
   /** Where a forwarded port opens for the browser or client that asks (TASK-TH8Q). */
-  placeFor?: (request: WebRequest) => ForwardPlacer | undefined,
+  placeFor?: (request: WebRequest, purpose: "link" | "share") => ForwardPlacer | undefined,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
@@ -3046,7 +3047,7 @@ function projectRoutes(
           return fail(400, "bad_request", "No body.");
         const fid = params.forward ?? "";
         if (!/^[0-9a-f]{32}$/.test(fid)) return fail(400, "bad_request", "Not a forward's id.");
-        const place = placeFor?.(request);
+        const place = placeFor?.(request, key.endsWith("/share") ? "share" : "link");
         try {
           if (key.endsWith("/link")) {
             const { url, local, via } = await forwards.link(fid, place);
@@ -3829,8 +3830,10 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  // `Priority=High`: a program forwarded at a port of the node's host shares its cookie jar (cookies ignore the port)
+  // and could set enough of its own to push the device's out; Chromium drops those of a lower priority first.
   const cookie = (value: string, maxAge: number) =>
-    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${options.secureCookie ? "; Secure" : ""}`;
+    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}; Priority=High${options.secureCookie ? "; Secure" : ""}`;
 
   const statics = (key: RouteKey): WebResponse | undefined => {
     const cache = { "cache-control": "no-cache" };
@@ -3909,7 +3912,7 @@ export function createHandler(options: HandlerOptions): Handler {
         }
       },
       () => source.managers?.(),
-      (request) => {
+      (request, purpose) => {
         // Who asks says where it opens: this machine's browser, the desktop's client (its tunnel), another browser.
         const caller: ForwardCaller = isLocalCall(request)
           ? "here"
@@ -3917,7 +3920,7 @@ export function createHandler(options: HandlerOptions): Handler {
               bearerOf(request.headers.authorization) !== undefined
             ? "client"
             : "browser";
-        return options.forwardPlacer?.(caller);
+        return options.forwardPlacer?.(caller, purpose);
       },
     );
     routes.set(project.id, { api: project.api, run });

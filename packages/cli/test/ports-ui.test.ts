@@ -1,7 +1,13 @@
 // TASK-WS: the words of the ports of a workspace in its Workspace window.
 import { describe, expect, test } from "bun:test";
 import type { ForwardItemView, SettingValueView } from "@kodel-ai/node-client";
-import { forwardState, forwardsOf, forwardTitle, openerLink } from "../../ui/src/ports-model";
+import {
+  forwardState,
+  forwardsOf,
+  forwardTitle,
+  openerLink,
+  ownerLink,
+} from "../../ui/src/ports-model";
 import { rowShown } from "../../ui/src/settings-form-model";
 
 const f = (over: Partial<ForwardItemView>): ForwardItemView => ({
@@ -33,6 +39,14 @@ describe("TASK-WS the ports panel", () => {
     );
     expect(openerLink(undefined, "a")).toBeUndefined();
     expect(openerLink("tauri://localhost", "a")).toBeUndefined();
+    // On the node's machine the window's own address opens nowhere else: the node's address, where it knows one.
+    const id = "a".repeat(32);
+    const served = f({ opener: `https://box.ts.net/fwd/${id}` });
+    expect(ownerLink("http://localhost:4317", served)).toBe(`https://box.ts.net/fwd/${id}`);
+    expect(ownerLink("http://127.0.0.1:4317", served)).toBe(`https://box.ts.net/fwd/${id}`);
+    expect(ownerLink("http://box:4317", served)).toBe(`http://box:4317/fwd/${id}`);
+    expect(ownerLink("http://localhost:4317", f({}))).toBe(`http://localhost:4317/fwd/${id}`);
+    expect(ownerLink(undefined, served)).toBe(`https://box.ts.net/fwd/${id}`);
   });
 
   test("tws_the_panel_lists_the_workspaces_own_open_ports_first", () => {

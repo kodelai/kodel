@@ -8,6 +8,7 @@ import { realpathSync } from "node:fs";
 import {
   closeForward,
   type ForwardRecord,
+  forwardOpening,
   forwardView,
   listForwards,
   makeLoginToken,
@@ -95,7 +96,13 @@ export function webForwards(root: string, base: string): WebForwards {
     return found;
   };
   return {
-    list: async () => listForwards(base).filter(ours).map(forwardView),
+    list: async () =>
+      listForwards(base)
+        .filter(ours)
+        .map((f) => {
+          const { url } = forwardOpening(base, f.id);
+          return { ...forwardView(f), ...(url === undefined ? {} : { opener: url }) };
+        }),
     link: async (id, place) => {
       one(id);
       const at = await (place ?? placeOnTheMachine(base, false))(id);

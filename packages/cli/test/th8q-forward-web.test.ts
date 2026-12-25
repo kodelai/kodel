@@ -3,7 +3,7 @@
 // pool it is an origin of its own whose cookies a neighbouring port does not see; `/fwd/<id>` sends a paired browser
 // on to it and nobody else; and the node's device cookie is never passed on.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { createServer as createNetServer, connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
@@ -24,13 +24,14 @@ import {
 } from "@kodel-ai/local";
 import { webDir } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
-import { ForwardPortPool } from "../src/web/forward-exposure";
+import { type ForwardPlacer, ForwardPortPool, sharePlacer } from "../src/web/forward-exposure";
 import {
   createForwardProxy,
   ForwardCookieJar,
   forwardOfPath,
   PATH_SANDBOX,
 } from "../src/web/forwards";
+import { ForwardRefusal } from "../src/web/forwards-api";
 import { demoNodeSource, type NodeWeb, startNodeWeb } from "../src/web/node-web";
 
 const top = realpathSync(mkdtempSync(join(tmpdir(), "th8q-")));
@@ -104,6 +105,8 @@ let pool: number[] = [];
 const seen: { headers: Record<string, unknown>; url: string }[] = [];
 
 const nodeHost = () => `localhost:${nodePort}`;
+/** A request the page under a path makes itself (an image, a script, a fetch), as a browser marks it. */
+const ofPage = { "sec-fetch-mode": "no-cors", "sec-fetch-site": "cross-site" };
 const setRemote = async (block: string) => {
   writeFileSync(join(state, "projects.yaml"), `version: 3\n${block}projects: []\n`);
   // The node reads its settings again after a moment.
@@ -243,6 +246,19 @@ describe("TASK-TH8Q pure parts", () => {
     expect(pool_.forwardAt(4401)).toBeUndefined();
   });
 
+  test("th8q_a_link_for_anyone_opens_where_other_devices_reach_it", async () => {
+    const at =
+      (url: string): ForwardPlacer =>
+      async () =>
+      () => ({ url, via: "path", local: true });
+    const off: ForwardPlacer = async () => {
+      throw new ForwardRefusal("not_here", "off");
+    };
+    const token = { kind: "share", value: "s" } as const;
+    expect((await sharePlacer(at("afar"), at("here"))("x"))(token).url).toBe("afar");
+    expect((await sharePlacer(off, at("here"))("x"))(token).url).toBe("here");
+  });
+
   test("th8q_the_jar_keeps_the_programs_cookies_and_never_kodels", () => {
     let now = 1_000;
     const jar = new ForwardCookieJar(() => now);
@@ -283,6 +299,7 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
     const at = await pathLogin(forward);
     const before = seen.length;
     const answer = await call(nodePort, `${at}echo?x=1`, {
+      ...ofPage,
       host: nodeHost(),
       cookie: `kodel_device=${device}; app=browser`,
       authorization: "Bearer secret-token",
@@ -306,17 +323,17 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
     expect(got.cookie).toBeUndefined();
     expect(got.host).toBe(`localhost:${appPort}`);
     // Its own cookie comes back to it from the node's jar, kodel's names never.
-    await call(nodePort, `${at}next`, { host: nodeHost() });
+    await call(nodePort, `${at}next`, { ...ofPage, host: nodeHost() });
     expect(seen.at(-1)?.headers.cookie).toBe("app=1");
   });
 
   test("th8q_a_location_of_the_program_stays_inside_the_path", async () => {
     const at = await pathLogin(forward);
-    const answer = await call(nodePort, `${at}go`, { host: nodeHost() });
+    const answer = await call(nodePort, `${at}go`, { ...ofPage, host: nodeHost() });
     expect(answer.status).toBe(302);
     expect(answer.headers.location).toBe(`${at}there`);
     // Without the trailing slash, the browser is sent to it: relative URLs resolve inside.
-    const bare = await call(nodePort, at.slice(0, -1), { host: nodeHost() });
+    const bare = await call(nodePort, at.slice(0, -1), { ...ofPage, host: nodeHost() });
     expect(bare.status).toBe(302);
     expect(bare.headers.location).toBe(at);
   });
@@ -346,12 +363,17 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
     const theirs = await call(
       nodePort,
       `${at}api`,
-      { host: nodeHost(), origin: "https://evil.example" },
+      { ...ofPage, host: nodeHost(), origin: "https://evil.example" },
       "POST",
     );
     expect(theirs.status).toBe(403);
     expect(seen.length).toBe(before);
-    const own = await call(nodePort, `${at}api`, { host: nodeHost(), origin: "null" }, "POST");
+    const own = await call(
+      nodePort,
+      `${at}api`,
+      { ...ofPage, "sec-fetch-mode": "cors", host: nodeHost(), origin: "null" },
+      "POST",
+    );
     expect(own.status).toBe(200);
   });
 
@@ -365,13 +387,48 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
       cookie: "kodel_device=abc.def",
     });
     expect(forged.status).toBe(401);
-    // On the node's machine, a program outside a docker sandbox: its own port, as it is.
+    // On the node's machine: its host behind the proxy, never the program's own port, which would get the browser's
+    // cookies of `localhost` (a cookie ignores the port), the device's credential among them.
     const here = await call(nodePort, `/fwd/${forward.id}`, {
       host: nodeHost(),
       cookie: `kodel_device=${device}`,
     });
     expect(here.status).toBe(302);
-    expect(String(here.headers.location)).toBe(`http://localhost:${appPort}/`);
+    const hereAt = new URL(String(here.headers.location));
+    expect(hereAt.host).toBe(`ws-${forward.id}.localhost:${nodePort}`);
+    expect(String(here.headers.location)).not.toContain(`:${appPort}`);
+    const hereLogin = await call(nodePort, `${hereAt.pathname}${hereAt.search}`, {
+      host: hereAt.host,
+    });
+    expect(hereLogin.status).toBe(302);
+    const loginCookie = String(hereLogin.headers["set-cookie"]).split(";")[0] as string;
+    const before = seen.length;
+    const page = await call(nodePort, "/", {
+      host: hereAt.host,
+      cookie: `${loginCookie}; kodel_device=${device}`,
+    });
+    expect(page.status).toBe(200);
+    expect(JSON.stringify(seen.slice(before))).not.toContain(device);
+    // A click on the agent's link from another site brings no device cookie: the node's page follows it again.
+    const clicked = await call(nodePort, `/fwd/${forward.id}`, {
+      host: nodeHost(),
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "navigate",
+    });
+    expect(clicked.status).toBe(200);
+    expect(clicked.body).toContain('content="0; url=?again"');
+    const followed = await call(nodePort, `/fwd/${forward.id}?again`, {
+      host: nodeHost(),
+      "sec-fetch-site": "same-origin",
+      cookie: `kodel_device=${device}`,
+    });
+    expect(followed.status).toBe(302);
+    // Followed again with no device cookie still: told to open it from Kodel, not sent round again.
+    const stillNone = await call(nodePort, `/fwd/${forward.id}?again`, {
+      host: nodeHost(),
+      "sec-fetch-site": "cross-site",
+    });
+    expect(stillNone.status).toBe(401);
     // From another device (through a proxy): under the path.
     const afar = await call(nodePort, `/fwd/${forward.id}`, {
       host: nodeHost(),
@@ -388,27 +445,59 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
   });
 
   test("th8q_a_path_address_copied_to_another_browser_does_not_open", async () => {
+    const at = await pathLogin(forward);
     const token = (await makeLoginToken(state, forward.id)) as string;
     const login = await call(nodePort, `/fwd/${forward.id}/login?t=${token}`, { host: nodeHost() });
-    const at = String(login.headers.location);
+    const latest = String(login.headers.location);
     const cookie = String(login.headers["set-cookie"]).split(";")[0] as string;
-    // Pasted in a browser that did not log in: sent to the opener, which asks for a paired device.
-    const pasted = await call(nodePort, at, { host: nodeHost(), "sec-fetch-site": "none" });
-    expect(pasted.status).toBe(302);
-    expect(pasted.headers.location).toBe(`/fwd/${forward.id}`);
-    const wrong = await call(nodePort, at, {
-      host: nodeHost(),
-      "sec-fetch-site": "none",
-      cookie: `kodel_fwd_${forward.id.slice(0, 12)}=${"0".repeat(64)}`,
-    });
-    expect(wrong.status).toBe(302);
-    // The browser that logged in opens it by hand, and the page's own requests need no cookie.
+    const name = `kodel_fwd_${forward.id.slice(0, 12)}`;
+    // Pasted, clicked on another site, framed by another page, or fetched by no browser: sent to the opener.
+    for (const headers of [
+      { "sec-fetch-site": "none", "sec-fetch-mode": "navigate" },
+      { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" },
+      { "sec-fetch-site": "cross-site", "sec-fetch-mode": "nested-navigate" },
+      {},
+      {
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "navigate",
+        cookie: `${name}=${"0".repeat(64)}`,
+      },
+    ] as Record<string, string>[]) {
+      const answer = await call(nodePort, latest, { ...headers, host: nodeHost() });
+      expect(answer.status, JSON.stringify(headers)).toBe(302);
+      expect(answer.headers.location).toBe(`/fwd/${forward.id}`);
+    }
+    // The browser that logged in opens it by hand, and so an older tab of it (an earlier login's address).
+    for (const page of [latest, at]) {
+      expect(
+        (
+          await call(nodePort, page, {
+            host: nodeHost(),
+            "sec-fetch-site": "none",
+            "sec-fetch-mode": "navigate",
+            cookie,
+          })
+        ).status,
+      ).toBe(200);
+    }
+    // The page's own requests and a form it posts need no cookie.
+    expect((await call(nodePort, `${latest}app.js`, { ...ofPage, host: nodeHost() })).status).toBe(
+      200,
+    );
     expect(
-      (await call(nodePort, at, { host: nodeHost(), "sec-fetch-site": "none", cookie })).status,
-    ).toBe(200);
-    expect(
-      (await call(nodePort, `${at}app.js`, { host: nodeHost(), "sec-fetch-site": "cross-site" }))
-        .status,
+      (
+        await call(
+          nodePort,
+          `${latest}form`,
+          {
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            origin: "null",
+            host: nodeHost(),
+          },
+          "POST",
+        )
+      ).status,
     ).toBe(200);
   });
 
@@ -430,6 +519,42 @@ describe("TASK-TH8Q a forward under a path (the default)", () => {
     expect(cookieAllowed(readForward(state, other.id) as ForwardRecord, visitor)).toBe(true);
     expect(await useShareToken(state, other.id, first)).toMatch(/^[0-9a-f]{64}$/);
     await unshareForward(state, other.id);
+  });
+
+  test("th8q_pausing_a_share_made_before_its_browsers_were_marked_lets_them_all_go", async () => {
+    const path = join(top, "ws4");
+    mkdirSync(path, { recursive: true });
+    const ws = createWorkspaceRecord(state, {
+      project: join(top, "shop"),
+      path,
+      owner: { kind: "run", runId: "r_0000000th_0011" },
+      isolation: "worktree",
+      status: "ready",
+      repos: [],
+    });
+    const f = await openForward({
+      stateBase: state,
+      workspace: ws.id,
+      port: appPort,
+      visibility: "owner",
+      createdVia: "agent",
+      check: async () => ({ ok: true, pid: 103 }),
+    });
+    const link = (await shareForward(state, f.id)) as string;
+    const visitor = (await useShareToken(state, f.id, link)) as string;
+    // As an older build wrote it: no token kept, no browser marked.
+    const file = join(state, "forwards", `${f.id}.json`);
+    const old = JSON.parse(readFileSync(file, "utf8")) as ForwardRecord;
+    delete old.share_token;
+    old.cookies = old.cookies.map(({ hash, created }) => ({ hash, created }));
+    writeFileSync(file, JSON.stringify(old));
+    await unshareForward(state, f.id);
+    const paused = readForward(state, f.id) as ForwardRecord;
+    expect(paused.cookies).toEqual([]);
+    expect(paused.share).toBeUndefined();
+    expect(cookieAllowed(paused, visitor)).toBe(false);
+    // Shared again: a new link.
+    expect(await shareForward(state, f.id)).not.toBe(link);
   });
 
   test("th8q_closing_a_forward_takes_its_link_back_for_good", async () => {

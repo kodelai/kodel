@@ -396,7 +396,8 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
 - `<address of the node>/fwd/<id>` is the link the agent gives the person (`workspace_open_port` answers it as
   `open.url`, with `open.from_other_devices` and, for `path` and `off`, `open.limits`). It sends a paired browser (its
   device cookie, which the browser sends only from a page of the node's own site) on to the forward with a fresh login
-  link: on the node's machine the program's own port (or its host, in a docker sandbox), else the way of
+  link: on the node's machine its host, `ws-<id>.localhost:<port of the node>` (never the program's own port: the
+  browser would send it the node's cookies, `localhost` being one site whatever the port), else the way of
   `node.forwards.remote`. Any other browser is told to open
   it from Kodel. Each use is in the audit.
 - The proxy of a forward never reaches the node's routes, whatever the path. It does not pass the node's device
@@ -415,7 +416,7 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
   shared, the link for anyone: the node keeps that link's token with the forward, in its private state, so it is the
   same each time it is copied. The same as `kodel port share <id>` and `kodel port unshare <id>`, the person's
   commands. Where Open and Share lead is the node's to say by who asks: the node's machine, the desktop's client, or
-  another browser (`link` and `share` answer `via`: `direct`, `host`, `tunnel`, `path` or `ports`).
+  another browser (`link` and `share` answer `via`: `host`, `tunnel`, `path` or `ports`).
 - The desktop app opens a port of a node on another machine through a tunnel of its own (`forward_tunnel`): it listens
   on a port of this machine's loopback, and each connection the browser opens there to `ws-<id>.localhost:<port>` is
   carried byte for byte through an upgrade of `GET /v1/projects/{id}/forwards/{forward}/tunnel`, with the device's

@@ -46,7 +46,7 @@ import {
 } from "./command";
 import type { NodeConnectors } from "./connectors";
 import { DeviceStore } from "./devices";
-import { createForwardExposure, type ForwardCaller } from "./forward-exposure";
+import { createForwardExposure, type ForwardCaller, sharePlacer } from "./forward-exposure";
 import { createForwardProxy } from "./forwards";
 import { ForwardRefusal } from "./forwards-api";
 import {
@@ -345,6 +345,20 @@ function forwardPage(res: ServerResponse, status: number, text: string): void {
   );
 }
 
+/** The opener followed again by a page of the node's own: a navigation of the same site, which carries its cookies. */
+function forwardAgain(res: ServerResponse): void {
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  res.end(
+    '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=?again"><title>Kodel</title><p><a href="?again">Open the port</a></p>\n',
+  );
+}
+
 export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<NodeWeb> {
   const dir = webDir(options.base);
   const devices = new DeviceStore(dir);
@@ -376,7 +390,6 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     listenHost: options.host,
     proxy: forwardProxy,
     isOpen: (id) => readForward(options.base, id)?.status === "open",
-    ...(options.forwardProbe === undefined ? {} : { probe: options.forwardProbe }),
   });
   /** A call from this machine's loopback that no proxy forwarded, to a node not opened from outside. */
   const fromThisMachine = (req: IncomingMessage) =>
@@ -389,6 +402,16 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
    */
   const openForwardFor = async (req: IncomingMessage, res: ServerResponse, id: string) => {
     const device = await deviceOfCookies(devices, req.headers.cookie);
+    if (
+      device === undefined &&
+      req.headers["sec-fetch-site"] === "cross-site" &&
+      !(req.url ?? "").endsWith("?again")
+    ) {
+      // A click from another site (a chat, a tracker) brings no device cookie (`SameSite=Strict`): the node's own page
+      // follows the link again, and then the browser sends it.
+      forwardAgain(res);
+      return;
+    }
     if (device === undefined) {
       forwardPage(
         res,
@@ -460,7 +483,10 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
           }),
         }),
     remoteUrl: options.url !== undefined,
-    forwardPlacer: (caller) => exposure.placer(caller),
+    forwardPlacer: (caller, purpose) =>
+      purpose === "share" && caller !== "browser"
+        ? sharePlacer(exposure.placer("browser"), exposure.placer(caller))
+        : exposure.placer(caller),
   });
   const loopbackHost = (host: string | undefined) =>
     host !== undefined && /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host);

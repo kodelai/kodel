@@ -9313,6 +9313,10 @@ a.uc-item:hover {
   background: var(--ws-run-soft, rgba(106, 161, 255, 0.18));
   color: var(--ws-run);
 }
+.wh-plink {
+  user-select: all;
+  word-break: break-all;
+}
 .wh-pic {
   flex: none;
   display: grid;

@@ -393,6 +393,18 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
     }
   };
 
+  /**
+   * A request that loads a page under a path as a whole: a navigation, or one no browser marked (`curl`). Not a form
+   * the forward's own sandboxed page posts (its origin is `null`, and a cookie of the path goes with no cross-site
+   * post), nor the page's own requests and WebSocket.
+   */
+  const wholePage = (req: IncomingMessage): boolean => {
+    const mode = req.headers["sec-fetch-mode"];
+    if (mode === undefined) return (req.headers.upgrade ?? "") === "";
+    if (mode !== "navigate" && mode !== "nested-navigate") return false;
+    return !(req.method !== "GET" && req.method !== "HEAD" && req.headers.origin === "null");
+  };
+
   /** The checks every request and upgrade of a forward passes, the login links included. */
   const admit = async (
     req: IncomingMessage,
@@ -462,15 +474,15 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
         text: "Open this port from Kodel: Workspace → Ports → Open.",
       };
     }
-    // The secret in the path is no proof alone: an address copied to another browser carries it. A page opened by hand
-    // (typed, pasted, a bookmark: `Sec-Fetch-Site: none`) must come with the cookie of the browser that logged in;
-    // without it the browser goes to the opener, which asks for a paired device.
-    if (
-      mount.kind === "path" &&
-      req.headers["sec-fetch-site"] === "none" &&
-      cookies.find(([name]) => name === forwardCookieName(id))?.[1] !== secret
-    ) {
-      return { ok: false, status: 302, text: "", headers: { location: `${FORWARD_PATH}/${id}` } };
+    // The secret in the path opens the requests of the page it serves (a sandboxed page sends no cookie of its own), but
+    // it is no proof alone: an address copied to another browser carries it. A page loaded as a whole (typed, pasted, a
+    // bookmark, a click from another site, a frame of another page) and a request no browser marks must come from a
+    // browser that logged in to the forward: any of its logins, so a tab opened before the last one still reloads.
+    if (mount.kind === "path" && mount.part === "content" && wholePage(req)) {
+      const held = cookies.find(([name]) => name === forwardCookieName(id))?.[1];
+      if (!cookieAllowed(record, held)) {
+        return { ok: false, status: 302, text: "", headers: { location: `${FORWARD_PATH}/${id}` } };
+      }
     }
     if (mount.kind === "path" && mount.part === "content" && mount.bare) {
       return {

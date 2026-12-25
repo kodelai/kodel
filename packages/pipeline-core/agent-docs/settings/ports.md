@@ -3,7 +3,8 @@
 A port an agent opens with `workspace_open_port` always opens in full on the node's machine and in the desktop app.
 `node.forwards.remote` says how it opens in a browser on another device (the web window of a remote node):
 
-On the node's machine a program outside a docker sandbox opens at its own port, `http://localhost:<port>`.
+On the node's machine it opens at a host of its own, `ws-<id>.localhost:<port of the node>`: give the person the link
+`workspace_open_port` answers, never `http://localhost:<port>`.
 
 - `off`: it does not; the person opens it on the node's machine or in the desktop app.
 - `path` (the default): under the node's own address, `/fwd/<id>/…`, with nothing to set up. It is a sandboxed

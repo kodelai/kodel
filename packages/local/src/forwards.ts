@@ -355,7 +355,13 @@ export async function unshareForward(
   stateBase: string,
   id: string,
 ): Promise<ForwardRecord | undefined> {
-  return update(stateBase, id, (r) => ({ ...r, visibility: "owner" }));
+  return update(stateBase, id, (r) =>
+    // A share made before the browsers it let in were marked (`share`) and its token kept: they cannot be told from
+    // the owner's, so they all go, as a share taken back did then.
+    r.share !== undefined && r.share_token === undefined
+      ? { ...withoutShare(r), visibility: "owner", cookies: [], logins: [] }
+      : { ...r, visibility: "owner" },
+  );
 }
 
 /** The secret of a new cookie for a browser that came with the forward's share link; none for another token. */

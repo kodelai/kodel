@@ -46,6 +46,21 @@ export function openerLink(nodeAddress: string | undefined, id: string): string 
   }
 }
 
+const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|.*\.localhost)$/;
+
+/**
+ * The link to copy for the owner: from the address this window reached the node at, unless that is the node's own
+ * machine (`localhost`), which no other device of the person opens; then the node's own, where it knows a better one.
+ */
+export function ownerLink(
+  nodeAddress: string | undefined,
+  forward: ForwardItemView,
+): string | undefined {
+  const mine = openerLink(nodeAddress, forward.id);
+  if (mine === undefined || forward.opener === undefined) return mine ?? forward.opener;
+  return LOOPBACK.test(new URL(mine).hostname) ? forward.opener : mine;
+}
+
 /** Under a port opened as a sandboxed preview (the node opens ports from afar under a path, TASK-TH8Q). */
 export const PORT_PREVIEW_NOTE =
   "Opened as a preview: no browser storage, and links that start with / do not work. For a full app: Settings → Ports → Ports.";
