@@ -13,7 +13,7 @@ import { useProjectMe } from "./card-gate";
 import { CATALOG_WINDOW_EVENT, CatalogPluginPanel, type CatalogWindowDetail } from "./catalog";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
-import { useTasks } from "./home";
+import { askCompose, useTasks } from "./home";
 import {
   INSTALLED_WINDOW_EVENT,
   InstalledPluginPanel,
@@ -254,10 +254,12 @@ function GroupHead(props: {
   folded: boolean;
   count: number;
   onToggle: () => void;
-  /** A project's caption, under Sessions: smaller. */
+  /** A caption inside a group (Done under Work): smaller. */
   sub?: boolean;
+  /** A section of the column (Managers, Work): a line above it, and a + that starts one. */
+  add?: { title: string; onAdd: () => void };
 }) {
-  return (
+  const head = (
     <button
       type="button"
       class={props.sub ? "ws-sproj" : "ws-cap"}
@@ -270,6 +272,54 @@ function GroupHead(props: {
       {props.folded && props.count > 0 ? <span class="ws-gcount">{props.count}</span> : null}
     </button>
   );
+  if (props.add === undefined) return head;
+  return (
+    <div class="ws-sechead">
+      {head}
+      <button
+        type="button"
+        class="ws-secadd"
+        id={`${props.id}-add`}
+        title={props.add.title}
+        aria-label={props.add.title}
+        onClick={props.add.onAdd}
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
+/** The colour of a project's mark, the same for its name on every device. */
+const PROJECT_HUES = [210, 25, 155, 280, 340, 45, 120, 190];
+const hueOf = (id: string): number => {
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return PROJECT_HUES[h % PROJECT_HUES.length] ?? 210;
+};
+
+/** A project's mark: its first letter on its colour. */
+function ProjectMark(props: { id: string }) {
+  return (
+    <span
+      class="ws-projmark"
+      style={{ "--ws-proj-hue": String(hueOf(props.id)) }}
+      aria-hidden="true"
+    >
+      {props.id.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+/** What a project's line under its name says: what waits for the person there, what runs. */
+function projectStateText(data: NodeData, id: string): string {
+  const waiting = data.inbox.filter((e) => e.project === id && isWaiting(e)).length;
+  const running = (data.runs.get(id)?.sessions ?? []).filter((s) => s.status === "running").length;
+  const parts = [
+    ...(waiting > 0 ? [`${waiting} waiting`] : []),
+    ...(running > 0 ? [`${running} running`] : []),
+  ];
+  return parts.length === 0 ? "Nothing waits" : parts.join(" · ");
 }
 
 /**
@@ -311,8 +361,12 @@ function ProjectSwitch(props: {
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
+        {project === undefined ? null : <ProjectMark id={project} />}
         <span class="ws-pt">
           <span class="ws-pn">{project ?? "No project"}</span>
+          {project === undefined ? null : (
+            <span class="ws-ps">{projectStateText(data, project)}</span>
+          )}
         </span>
         <span class="ws-chev">▾</span>
       </button>
@@ -329,6 +383,7 @@ function ProjectSwitch(props: {
                 setOpen(false);
               }}
             >
+              <ProjectMark id={p.id} />
               <span class="ws-lbl">{p.id}</span>
               {p.state === "error" || p.state === "missing" ? (
                 <span class="ws-faint">{p.state}</span>
@@ -459,52 +514,54 @@ function Left(props: {
       </nav>
       <div class="ws-projblock" id="ws-project-block">
         <span class="ws-cap">Project</span>
-        {data ? (
-          data.projects.length > 0 ? (
-            <ProjectSwitch
-              key={props.node ?? ""}
-              data={data}
-              project={project}
-              onPick={props.onPick}
-            />
+        <div class="ws-projcard">
+          {data ? (
+            data.projects.length > 0 ? (
+              <ProjectSwitch
+                key={props.node ?? ""}
+                data={data}
+                project={project}
+                onPick={props.onPick}
+              />
+            ) : (
+              <a class="ws-navlink" id="ws-project-add" href="#/onboarding">
+                <span class="ws-lbl">+ Add project</span>
+              </a>
+            )
           ) : (
-            <a class="ws-navlink" id="ws-project-add" href="#/onboarding">
-              <span class="ws-lbl">+ Add project</span>
-            </a>
-          )
-        ) : (
-          <ProjectSwitchPending />
-        )}
-        {project === undefined ? null : (
-          <nav class="ws-nav" id="ws-nav-project" aria-label={`The project ${project}`}>
-            <NavLink id="ws-nav-board" href="#/board" on={route.kind === "board"}>
-              Board
-            </NavLink>
-            <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
-              Tasks
-            </NavLink>
-            <NavLink
-              id="ws-pipelines"
-              href="#/pipelines"
-              on={
-                route.kind === "pipelines" ||
-                route.kind === "pipeline" ||
-                route.kind === "proposal" ||
-                route.kind === "pipeline-new"
-              }
-              {...(data ? { count: proposalsWaiting(data, project) } : {})}
-            >
-              Pipelines
-            </NavLink>
-            <NavLink
-              id="ws-project-settings"
-              href={settingsHash(project)}
-              on={route.kind === "settings" && route.project === project}
-            >
-              Project settings
-            </NavLink>
-          </nav>
-        )}
+            <ProjectSwitchPending />
+          )}
+          {project === undefined ? null : (
+            <nav class="ws-nav" id="ws-nav-project" aria-label={`The project ${project}`}>
+              <NavLink id="ws-nav-board" href="#/board" on={route.kind === "board"}>
+                Board
+              </NavLink>
+              <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
+                Tasks
+              </NavLink>
+              <NavLink
+                id="ws-pipelines"
+                href="#/pipelines"
+                on={
+                  route.kind === "pipelines" ||
+                  route.kind === "pipeline" ||
+                  route.kind === "proposal" ||
+                  route.kind === "pipeline-new"
+                }
+                {...(data ? { count: proposalsWaiting(data, project) } : {})}
+              >
+                Pipelines
+              </NavLink>
+              <NavLink
+                id="ws-project-settings"
+                href={settingsHash(project)}
+                on={route.kind === "settings" && route.project === project}
+              >
+                Settings
+              </NavLink>
+            </nav>
+          )}
+        </div>
       </div>
       <div class="ws-hist" id="ws-sessions" aria-busy={data === undefined}>
         {data ? (
@@ -512,6 +569,7 @@ function Left(props: {
             key={props.node ?? ""}
             data={data}
             route={route}
+            project={project}
             isFolded={isFolded}
             toggle={toggle}
           />
@@ -620,6 +678,8 @@ const WORK_GROUPS: readonly (readonly [keyof WorkGroups, string])[] = [
 function Sessions(props: {
   data: NodeData;
   route: WsRoute;
+  /** The project picked: a new session of Work opens there. */
+  project: string | undefined;
   isFolded: (group: string) => boolean;
   toggle: (group: string) => void;
 }) {
@@ -651,15 +711,20 @@ function Sessions(props: {
       : item.worker.title;
   return (
     <>
-      {column.managers.length > 0 ? (
-        <GroupHead
-          id="ws-group-managers"
-          label="Managers"
-          folded={isFolded("managers")}
-          count={column.managers.length}
-          onToggle={() => toggle("managers")}
-        />
-      ) : null}
+      <GroupHead
+        id="ws-group-managers"
+        label="Managers"
+        folded={isFolded("managers")}
+        count={column.managers.length}
+        onToggle={() => toggle("managers")}
+        add={{
+          title: "New manager session",
+          onAdd: () => {
+            location.hash = "#/";
+            askCompose("manager");
+          },
+        }}
+      />
       {(isFolded("managers") ? [] : managers).map((manager) => (
         <a
           key={`m:${manager.id}`}
@@ -695,6 +760,17 @@ function Sessions(props: {
         folded={isFolded("work")}
         count={workCount}
         onToggle={() => toggle("work")}
+        {...(props.project === undefined
+          ? {}
+          : {
+              add: {
+                title: `New session in ${props.project}`,
+                onAdd: () => {
+                  location.hash = "#/board";
+                  askCompose("worker");
+                },
+              },
+            })}
       />
       {isFolded("work")
         ? null

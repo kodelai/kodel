@@ -2061,20 +2061,93 @@ button.ws-nswbtn:hover {
 .ws-hist > .ws-cap:first-child {
   padding-top: 10px;
 }
-/* The places of the project picked (TASK-36SQ): its switch and its places, under the node's own. */
+/* The places of the project picked (TASK-36SQ): its switch and its places on one card, apart from the node's own. */
 .ws-projblock {
   display: grid;
-  gap: 1px;
+  gap: 4px;
 }
 .ws-projblock > .ws-cap {
   padding-top: 14px;
 }
-.ws-projblock .ws-projsw {
-  margin-bottom: 2px;
+.ws-projcard {
+  display: grid;
+  gap: 1px;
+  background: var(--ws-sunk);
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  padding: 4px;
 }
-.ws-projblock .ws-projbtn {
-  border: 1px solid var(--ws-line-2);
+.ws-projcard .ws-projsw {
+  margin-bottom: 0;
+}
+.ws-projcard .ws-projbtn {
+  padding: 6px;
+}
+.ws-projcard .ws-projbtn:hover {
+  background: var(--ws-hover);
+}
+/* The places under the switch hang from it. */
+.ws-projcard #ws-nav-project {
+  margin: 2px 0 2px 17px;
+  padding-left: 7px;
+  border-left: 1px solid var(--ws-line-2);
+}
+.ws-projcard #ws-nav-project .ws-navlink {
+  height: 28px;
+}
+.ws-projcard #ws-nav-project .ws-navlink:hover,
+.ws-projcard #ws-nav-project .ws-navlink[aria-current="true"] {
   background: var(--ws-bg);
+}
+/* A project's mark: its first letter on its colour. */
+.ws-projmark {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: hsl(var(--ws-proj-hue) 52% 44%);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+  font-size: 12px;
+  flex: none;
+}
+.ws-projmenu .ws-projmark {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 10.5px;
+}
+/* A section of the column (Managers, Work): a line above it, its caption and a + that starts one. */
+.ws-sechead {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-top: 1px solid var(--ws-line);
+  margin-top: 12px;
+  padding-top: 4px;
+}
+.ws-sechead > .ws-cap {
+  flex: 1;
+  padding-top: 8px;
+}
+.ws-secadd {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-secadd:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
 }
 /* The caption of a group of Work: its words and how many. */
 span.ws-sproj {

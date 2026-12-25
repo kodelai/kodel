@@ -952,11 +952,27 @@ const LANE_TIP: Record<Exclude<Column, "backlog">, string> = {
   done: "What finished last: runs, and tasks closed without a run.",
 };
 
-type Mode = "manager" | "worker";
+export type Mode = "manager" | "worker";
 
 export type BoardView = "kanban" | "list";
 const LIST_ORDER: readonly Column[] = ["waiting", "running", "queue", "backlog", "done"];
 const VIEW_KEY = "kodel.board.view";
+
+/**
+ * A start asked for from elsewhere (the + of Managers or Work), taken by the composer it is for: a manager session by
+ * the Inbox's (no project), a session in a project by the board's. The one on screen when it is asked may be the other.
+ */
+let composeAsked: Mode | undefined;
+const COMPOSE_EVENT = "kodel-compose";
+
+/**
+ * Asks the composer of the place the person goes to for a start: a manager session (the Inbox) or a session in the
+ * project picked (its board). The composer takes the mode and puts the cursor in its field.
+ */
+export function askCompose(mode: Mode): void {
+  composeAsked = mode;
+  dispatchEvent(new Event(COMPOSE_EVENT));
+}
 
 export function Composer(props: {
   data: NodeData;
@@ -991,6 +1007,19 @@ export function Composer(props: {
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const platform = usePlatform();
+  // The + of Managers or Work: the mode asked for, and the cursor in the field.
+  useEffect(() => {
+    const take = () => {
+      const asked = composeAsked;
+      if (asked === undefined || (asked === "worker") !== (project !== "")) return;
+      composeAsked = undefined;
+      setMode(asked);
+      field.current?.focus();
+    };
+    take();
+    addEventListener(COMPOSE_EVENT, take);
+    return () => removeEventListener(COMPOSE_EVENT, take);
+  }, [project]);
   // The first message's files wait in a draft of their own until the session exists (`docs/attachments.md`).
   // Kept for the tab: a start that fails, or a reload, brings the same draft's files back as chips.
   const [draft, setDraftState] = useState(composerDraftId);
