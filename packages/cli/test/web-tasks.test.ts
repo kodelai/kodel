@@ -60,6 +60,75 @@ async function paired(api: WebApi, audit: (line: string) => void = () => undefin
 
 const json = (r: WebResponse) => JSON.parse(String(r.body));
 
+describe("tasks of a node, read by many windows", () => {
+  /** A project's readers as the node builds them: a counting tracker behind the cache. */
+  async function node(clock: { t: number }, slow?: { wait: Promise<void> }) {
+    const { tuiTaskOptions } = await import("../src/tui/tasks-open");
+    const calls = { list: 0, get: 0 };
+    const row = { key: "T-1", title: "one", state: "todo", status: "todo", run_count: 0 };
+    const handle = {
+      status: "on" as const,
+      source: {
+        list: async () => {
+          calls.list += 1;
+          if (slow) await slow.wait;
+          return { ok: true, tasks: [row] };
+        },
+        get: async () => {
+          calls.get += 1;
+          if (slow) await slow.wait;
+          return { ok: true, task: { ...row, comments: [], runs: [] }, subtasks: [] };
+        },
+      },
+      comment: async () => undefined,
+    };
+    const readers = tuiTaskOptions(handle as never, 0, () => clock.t);
+    const api: WebApi = {
+      ...(await demoApi(Date.now())),
+      tasks: readers.loadTasks as never,
+      task: readers.loadTask as never,
+    };
+    return { calls, call: await paired(api) };
+  }
+
+  test("gh181_tasks_endpoint_many_windows_one_tracker_call", async () => {
+    const clock = { t: 1 };
+    const { calls, call } = await node(clock);
+    expect(json(await call("GET", "/tasks")).tasks.status).toBe("ready");
+    await call("GET", "/tasks/T-1");
+    const lists = calls.list;
+    for (let i = 0; i < 10; i += 1) {
+      expect(json(await call("GET", "/tasks")).tasks.status).toBe("ready");
+      await call("GET", "/tasks/T-1");
+    }
+    // Ten more windows ask the node, not the tracker.
+    expect(calls.list).toBe(lists);
+    expect(calls.get).toBe(1);
+  });
+
+  test("gh181_tasks_answer_marks_refreshing_only_while_refreshing", async () => {
+    const clock = { t: 1 };
+    let open: () => void = () => undefined;
+    const slow = { wait: Promise.resolve() };
+    const { call } = await node(clock, slow);
+    const first = json(await call("GET", "/tasks"));
+    expect("refreshing" in first.tasks).toBe(false);
+    await call("GET", "/tasks/T-1");
+    clock.t += 20_000;
+    slow.wait = new Promise<void>((r) => {
+      open = r;
+    });
+    // The kept answers are given at once, marked, while the trackers are read again.
+    expect(json(await call("GET", "/tasks")).tasks.refreshing).toBe(true);
+    expect(json(await call("GET", "/tasks/T-1")).task.refreshing).toBe(true);
+    open();
+    await new Promise((r) => setTimeout(r, 20));
+    const after = json(await call("GET", "/tasks"));
+    expect("refreshing" in after.tasks).toBe(false);
+    expect("refreshing" in json(await call("GET", "/tasks/T-1")).task).toBe(false);
+  });
+});
+
 describe("tasks", () => {
   test("t44_tasks_read_as_the_terminal_reads_them", async () => {
     const call = await paired(await demoApi(Date.now()));

@@ -398,7 +398,7 @@ steps, which only the `desktop` CI job runs (`docs/desktop.md`):
 (cd apps/desktop && bun run build -- --ci && bun run smoke)
 ```
 
-(The commands above the desktop block are the ones CI runs on Linux and macOS. A separate `pty` job on Linux and macOS installs the
+(The commands above the desktop block are the ones CI runs on Linux, and on macOS only on a push to `alpha`. A separate `pty` job, on the same systems, installs the
 packed CLI and runs the terminal-session checks on a real PTY with `KODEL_REQUIRE_PTY=1`: `bun test` in a sandbox
 or under Bun alone skips them. The e2e test of the node (a real port and socket) runs with `KODEL_REQUIRE_NODE=1`, which makes its skip a failure.)
 

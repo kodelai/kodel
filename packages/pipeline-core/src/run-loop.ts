@@ -5,6 +5,7 @@
  * a host gives the adapters of `backend.ts`, the rules stay in `decide` and the `evaluate*` checks.
  */
 import type {
+  CheckEnv,
   CheckFacts,
   Clock,
   CommandOutput,
@@ -198,7 +199,8 @@ export function judgeCheck(
   effect: CheckEffect,
   facts: CheckFacts,
   rules: RedactRule[],
-): CheckVerdict & KeptOutput & { findings?: string[]; broken?: boolean; usage?: ReviewUsage } {
+): CheckVerdict &
+  KeptOutput & { findings?: string[]; broken?: boolean; usage?: ReviewUsage; env?: CheckEnv } {
   switch (facts.kind) {
     case "command": {
       const timeout = (effect.params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
@@ -719,6 +721,7 @@ export class RunLoop {
           ...(specHash === undefined ? {} : { specHash }),
           ...(verdict.findings === undefined ? {} : { findings: verdict.findings }),
           ...(verdict.broken === true ? { broken: true } : {}),
+          ...(verdict.env === undefined ? {} : { env: verdict.env }),
           ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
           ...(before === undefined ? {} : { tree: before }),
           ...(after === undefined ? {} : { treeAfter: after }),

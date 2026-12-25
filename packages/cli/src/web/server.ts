@@ -32,7 +32,13 @@ import type { ManagerService } from "../manager-service";
 import type { VoiceQuestion } from "../voice/relay";
 import { clientAddress } from "./address";
 import { type AgentStream, parseCursor, redactDeep } from "./agent";
-import { type ForwardProxy, forwardIdOfHost } from "./forwards";
+import {
+  type ForwardMount,
+  type ForwardPath,
+  type ForwardProxy,
+  forwardIdOfHost,
+  forwardOfPath,
+} from "./forwards";
 import {
   API_VERSION,
   type Handler,
@@ -88,6 +94,15 @@ export interface WebServerOptions {
   settings?: { waiting(): Promise<readonly string[]> };
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
+  /**
+   * The forwards under the node's own address (TASK-TH8Q): `/fwd/<id>` opens one for a paired browser (`open`), and
+   * `/fwd/<id>/login`, `/fwd/<id>/k/…` reach it as a sandboxed preview while `pathOn` says the node opens them so.
+   * Without it nothing under `/fwd/` is found.
+   */
+  forwardPaths?: {
+    open(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>;
+    pathOn(): Promise<boolean>;
+  };
   /**
    * Whether the node's routes answer a request with this Host; a host they do not is told 421. Left out where the node
    * cannot know its names (it listens on an outside address with no `--url`).
@@ -727,6 +742,12 @@ export function startWebServer(options: WebServerOptions): WebServer {
           refuse(res, 421, "misdirected", "This node does not answer to that host name.");
           return;
         }
+        // A forward under the node's own address: never one of the node's routes, whatever follows.
+        const atPath = forwardOfPath(req.url ?? "/");
+        if (atPath !== undefined) {
+          await forwardAtPath(req, res, atPath);
+          return;
+        }
       }
       const url = new URL(req.url ?? "/", "http://local");
       const match = matchRoute(req.method ?? "GET", url.pathname);
@@ -1161,6 +1182,28 @@ export function startWebServer(options: WebServerOptions): WebServer {
     });
     stream.write(encodeHello(size));
   };
+  /** A request under `/fwd/`: the opener, or the forward's login and content while the node opens them under a path. */
+  const forwardAtPath = async (req: IncomingMessage, res: ServerResponse, at: ForwardPath) => {
+    const paths = options.forwardPaths;
+    const proxy = options.forwards;
+    if (at.id === undefined || paths === undefined || proxy === undefined) {
+      refuse(res, 404, "not_found", "No port is forwarded here.");
+      return;
+    }
+    if (at.part === "open") {
+      await paths.open(req, res, at.id);
+      return;
+    }
+    if (!(await paths.pathOn())) {
+      refuse(res, 404, "not_found", "This node does not open ports under a path now.");
+      return;
+    }
+    await proxy.handle(req, res, at.id, mountOf(at));
+  };
+  const mountOf = (at: Exclude<ForwardPath, { id: undefined } | { part: "open" }>): ForwardMount =>
+    at.part === "login"
+      ? { kind: "path", part: "login" }
+      : { kind: "path", part: "content", secret: at.secret, rest: at.rest, bare: at.bare };
   const upgradeOf = (local: boolean) => (req: IncomingMessage, socket: Socket, head: Buffer) => {
     if (closing) {
       socket.destroy();
@@ -1209,6 +1252,33 @@ export function startWebServer(options: WebServerOptions): WebServer {
     "upgrade",
     guarded((req: IncomingMessage, socket: Socket, head: Buffer) => {
       const forward = forwardIdOfHost(req.headers.host);
+      const atPath = forward === undefined ? forwardOfPath(req.url ?? "/") : undefined;
+      if (atPath !== undefined) {
+        // A program's WebSocket under a path: only content, only while the node opens ports so.
+        const proxy = options.forwards;
+        const paths = options.forwardPaths;
+        if (
+          closing ||
+          proxy === undefined ||
+          paths === undefined ||
+          atPath.id === undefined ||
+          atPath.part !== "content" ||
+          (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host))
+        ) {
+          socket.destroy();
+          return;
+        }
+        const id = atPath.id;
+        const mount = mountOf(atPath);
+        void paths
+          .pathOn()
+          .then(async (on) => {
+            if (on) await proxy.upgrade(req, socket, head, id, mount);
+            else socket.destroy();
+          })
+          .catch(() => socket.destroy());
+        return;
+      }
       if (forward === undefined) {
         const asked = matchRoute(
           req.method ?? "GET",

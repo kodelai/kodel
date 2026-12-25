@@ -5,12 +5,13 @@
  */
 
 import type { ActionAnswer, Me, StartResultView, TaskRow, TasksLoad } from "@kodel-ai/node-client";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
+import { Refreshing, useAgainWhile } from "./refreshing";
 import { Fold, Modal, TextBox } from "./ui";
 
 type Notify = (text: string, ok: boolean) => void;
@@ -132,6 +133,14 @@ export function TasksTab(props: {
   const [query, setQuery] = useState<string | undefined>();
   const [making, setMaking] = useState(false);
   const field = useRef<HTMLInputElement>(null);
+  const [again, setAgain] = useState(0);
+  const refreshing = load?.status === "ready" && load.refreshing === true;
+  // The node answered from what it kept: ask once more shortly, not at the next tick (GH-181).
+  useAgainWhile(
+    refreshing,
+    useCallback(() => setAgain((n) => n + 1), []),
+    load,
+  );
   useEffect(() => {
     let live = true;
     const read = () =>
@@ -145,7 +154,7 @@ export function TasksTab(props: {
       live = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [again]);
   const q = query?.trim().toLowerCase() ?? "";
   const rows =
     load?.status === "ready"
@@ -172,7 +181,10 @@ export function TasksTab(props: {
           <>
             <div class="bar-title">
               <h1>Tasks</h1>
-              <span class="bar-sub">{props.me.project}</span>
+              <span class="bar-sub">
+                {props.me.project}
+                <Refreshing on={refreshing} />
+              </span>
             </div>
             {props.me.canCreateTask && load?.status === "ready" ? (
               <button

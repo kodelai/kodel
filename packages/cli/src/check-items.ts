@@ -290,6 +290,24 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
       if (fact !== undefined) {
         fill(item, fact, input.outputs);
         item.status = fact.passed === true ? "passed" : "failed";
+        const env = rec(fact.env);
+        if (fact.passed !== true && typeof env?.code === "string") {
+          // The environment kept the check from judging: no failure of the attempt. While the run waits at it the line
+          // is Paused; after the resume it runs again, and a step skipped or a run ended there never judged it. The
+          // plugin's words and its link are the step's block of the environment, not this line.
+          const held = open && visit?.suspended === true && visit.checkIndex === index;
+          const why = `${text(env.plugin) ?? "The plugin"} needs you (${env.code})`;
+          if (held) {
+            item.status = "paused";
+            item.reason = why;
+          } else if (running === index) {
+            item.status = "running";
+            delete item.reason;
+          } else {
+            item.status = "not_run";
+            item.reason = why;
+          }
+        }
       }
       if (overridden && fact?.passed !== true) {
         // A person accepted the check as it is: neither a pass nor a failure of the attempt.

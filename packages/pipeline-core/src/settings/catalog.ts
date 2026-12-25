@@ -15,6 +15,11 @@
  */
 import { z } from "zod/v3";
 import {
+  DEFAULT_FORWARD_REMOTE,
+  FORWARD_REMOTE_MODES,
+  forwardPortsProblem,
+} from "../node/forward-settings";
+import {
   AGENT_LIMIT_MAX,
   DEFAULT_AGENT_LIMITS,
   DEFAULT_SYNC_INTERVAL_S,
@@ -63,7 +68,11 @@ export type SettingControl =
   | { kind: "switch" }
   | {
       kind: "choice";
-      options: readonly { value: string; label: string; note?: string }[];
+      /**
+       * `note`: what the value is, on hover. `caveat`: what it does not do, shown with the control whenever it is the
+       * value chosen (a limit the person must know before relying on it).
+       */
+      options: readonly { value: string; label: string; note?: string; caveat?: string }[];
       as: "seg" | "picker";
     }
   | { kind: "number"; min?: number; max?: number; empty?: string }
@@ -113,8 +122,11 @@ export interface SettingDef {
    * whether the node is signed in to GitHub.
    */
   check?: SettingCheck;
-  /** Settings that must have a value when this one has `when`. */
-  requires?: { when: unknown; settings: readonly string[] };
+  /**
+   * Settings that must have a value when this one has `when`; with `only`, the window shows them only then (they mean
+   * nothing otherwise).
+   */
+  requires?: { when: unknown; settings: readonly string[]; only?: true };
   effect: SettingEffect;
   kind: SettingKind;
   control: SettingControl;
@@ -854,6 +866,61 @@ const registry: SettingDef[] = [
     kind: "value",
     control: on,
     topics: ["agents"],
+  },
+  {
+    id: "node.forwards.remote",
+    scope: "node",
+    section: "ports",
+    store: "registry",
+    path: ["forwards", "remote"],
+    schema: z.enum(FORWARD_REMOTE_MODES),
+    default: DEFAULT_FORWARD_REMOTE,
+    label: "Open ports from other devices",
+    help: "How a port an agent forwards opens in a browser that is not on this machine. On this machine and in the desktop app it always opens in full.",
+    requires: { when: "ports", settings: ["node.forwards.ports"], only: true },
+    effect: "now",
+    kind: "value",
+    control: {
+      kind: "choice",
+      as: "seg",
+      options: [
+        { value: "off", label: "Off", note: "Only on this machine and in the desktop app." },
+        {
+          value: "path",
+          label: "Path",
+          note: "Under the node's own address. Nothing to set up.",
+          caveat:
+            "A preview: no cookies, localStorage or service workers in the browser, and URLs that start with / do not work. For a full app, choose Ports.",
+        },
+        {
+          value: "ports",
+          label: "Ports",
+          note: "Each port at a port of its own of the node's address. Everything works.",
+        },
+      ],
+    },
+    topics: ["ports"],
+  },
+  {
+    id: "node.forwards.ports",
+    scope: "node",
+    section: "ports",
+    store: "registry",
+    path: ["forwards", "ports"],
+    schema: z
+      .string()
+      .trim()
+      .superRefine((text, ctx) => {
+        const problem = forwardPortsProblem(text);
+        if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+      }),
+    optional: true,
+    label: "Port range",
+    help: "The ports of this machine the node opens forwards at: ports and ranges split by commas, like 4000-4019,4200. Behind Tailscale Serve or a TLS proxy, each must be served too.",
+    effect: "now",
+    kind: "value",
+    control: { kind: "text", empty: "4400-4419" },
+    topics: ["ports"],
   },
   {
     id: "node.projects_folder",
