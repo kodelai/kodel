@@ -5,7 +5,7 @@
  * `App`.
  */
 
-import type { Me } from "@kodel-ai/node-client";
+import type { ManagerView, Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject, BrokenProject } from "./add-project";
@@ -550,6 +550,9 @@ function Sessions(props: {
   );
   // A tracker's task run is headed by a slug of its branch: its task's title is read for it.
   const [taskRows] = useTasks(data, slugTaskProjects(column.work));
+  // One an automation started is called by it: its first words are the same every time.
+  const titled = (m: ManagerView) =>
+    data.automations?.view.automations.find((a) => a.id === m.automation?.id)?.name ?? m.title;
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
   const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
@@ -573,11 +576,11 @@ function Sessions(props: {
           data-manager={manager.id}
           aria-current={manager.id === current}
           title={
-            manager.engine === undefined ? manager.title : `${manager.title} · ${manager.engine}`
+            manager.engine === undefined ? titled(manager) : `${titled(manager)} · ${manager.engine}`
           }
         >
           <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
-          <span class="ws-t">{manager.title}</span>
+          <span class="ws-t">{titled(manager)}</span>
           <VoiceMark manager={manager.id} />
           {manager.engine === undefined ? null : (
             <span class="ws-a ws-sess-engine">{manager.engine}</span>
@@ -1188,7 +1191,9 @@ export function Workspace(props: {
   const nodeKey = props.node ?? "";
   const platform = usePlatform();
   const start = targetOf(location.hash);
-  const [chosen, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
+  const [chosen, setRoute] = useState<WsRoute>(
+    "route" in start ? start.route : { kind: "automation" in start ? "automations" : "home" },
+  );
   // With no project, only the node's own places open besides adding one.
   const route: WsRoute =
     props.empty && chosen.kind !== "node-add" && chosen.kind !== "readiness"

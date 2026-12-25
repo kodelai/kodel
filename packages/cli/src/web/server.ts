@@ -370,6 +370,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
       await pollSettings();
+      await pollAutomations();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
       for (const id of [...lastProposals.keys()]) if (!listed.has(id)) lastProposals.delete(id);
     } catch {
@@ -387,6 +388,20 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const first = lastSettings === undefined;
       lastSettings = text;
       if (!first) broadcast("settings", text);
+    } catch {
+      // tried again at the next tick
+    }
+  };
+  /** `event: automations` when anything a person sees of them changed: a start, its result, a change of one. */
+  const pollAutomations = async () => {
+    if (options.automations === undefined) return;
+    try {
+      const text = JSON.stringify(
+        redactAll(await options.automations.service.list(), redactText),
+      );
+      if (text === lastAutomations) return;
+      lastAutomations = text;
+      broadcast("automations", text);
     } catch {
       // tried again at the next tick
     }
@@ -466,6 +481,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     send(res, "node", lastNode);
     for (const { text } of last.values()) send(res, "runs", text);
     if (lastManagers !== undefined) send(res, "managers", lastManagers);
+    if (lastAutomations !== undefined) send(res, "automations", lastAutomations);
     for (const { text } of lastWorkers.values()) send(res, "workers", text);
     for (const text of lastProposals.values()) send(res, "pipeline_proposals", text);
     if (source.projects().some((p) => !last.has(p.id)) || lastManagers === undefined) void poll();

@@ -49,6 +49,8 @@ export interface NodeData {
   managers: ManagerView[] | null | undefined;
   /** The automations of the node and when they were read; `null` where the node has none to offer. */
   automations: { view: AutomationsView; at: number } | null | undefined;
+  /** Reads them at once after a change made here: the stream says it only at its next tick. */
+  refreshAutomations(): Promise<void>;
   workers: WorkersByProject;
   /** Reads the sessions started by hand in `project` again (after a start, a stop). */
   refreshWorkers(project: string): void;
@@ -195,6 +197,16 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
     [api],
   );
 
+  const refreshAutomations = useCallback(
+    () =>
+      api
+        .automations()
+        .then((view) => setAutomations({ view, at: Date.now() }))
+        // The change itself was made: the stream brings it.
+        .catch(() => undefined),
+    [api],
+  );
+
   // The sessions started by hand in every project the node lists.
   const projectIds = projects.map((p) => p.id).join("\n");
   useEffect(() => {
@@ -300,6 +312,7 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
     settingsTick,
     managers,
     automations,
+    refreshAutomations,
     workers,
     refreshWorkers,
     live,

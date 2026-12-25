@@ -44,18 +44,15 @@ export const sentByAutomation =
       ? "Sent by the automation"
       : undefined;
 
-/** In the header: the automation, the time of the start and how it ended. */
+/** In the header: the time of the start, which opens it, and how it ended. */
 export function AutomationTag(props: { start: AutomationStartDetail | undefined; data: NodeData }) {
   const { start, data } = props;
   if (start === undefined) return null;
   return (
     <span class="au-tag" id="ws-session-automation">
       <a class="ws-link" href={automationHash(start.automation, start.id)}>
-        {start.name}
-      </a>
-      <span class="ws-faint au-nowrap">
         {pastWords(startTime(start), zoneOf(data.automations?.view, start.automation), data.now)}
-      </span>
+      </a>
       <OutcomeBadge start={start} />
     </span>
   );

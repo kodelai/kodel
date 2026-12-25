@@ -71,6 +71,7 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
       ops={ops}
       {...(models === undefined ? {} : { models })}
       data={data}
+      title={start?.name}
       fallback="Manager"
       whom="the manager"
       {...(props.seed === undefined ? {} : { seed: props.seed })}

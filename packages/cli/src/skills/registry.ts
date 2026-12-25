@@ -12,6 +12,7 @@ import {
   type SkillRole,
   skillAgentName,
 } from "@kodel-ai/pipeline-core";
+import analyze from "../../../../skills/analyze/SKILL.md" with { type: "text" };
 import design from "../../../../skills/design/SKILL.md" with { type: "text" };
 import kodelRun from "../../../../skills/kodel-run/SKILL.md" with { type: "text" };
 import { PLUGIN_DEV_RULES } from "../plugin-dev-rules";
@@ -63,6 +64,14 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDef[] = [
     title: "Develop a plugin",
     buttons: ["plugins.develop"],
     text: PLUGIN_SKILL,
+  },
+  {
+    name: "analyze",
+    roles: ["manager"],
+    title: "Audit the runs",
+    args: "[project] [period]",
+    buttons: [],
+    text: analyze,
   },
 ];
 

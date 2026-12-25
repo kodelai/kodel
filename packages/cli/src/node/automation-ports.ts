@@ -193,7 +193,7 @@ export function automationPorts(input: AutomationPortsInput): AutomationPorts {
       return input.queue.roomFor(view.id, sessions, limits.max);
     },
 
-    async start({ run, text, ref }) {
+    async start({ name, run, text, ref }) {
       if (run.as === "manager") {
         const managers = input.managers()?.service;
         if (managers === undefined) return { ok: false, reason: "This node runs no managers." };
@@ -214,6 +214,7 @@ export function automationPorts(input: AutomationPortsInput): AutomationPorts {
       if (workers === undefined) return { ok: false, reason: "The project starts no sessions." };
       const asked = {
         text,
+        title: name,
         branch: "own" as const,
         automation: ref,
         startedBy: { by: "person" as const, via: "automation" as const },
@@ -293,7 +294,8 @@ export function automationPorts(input: AutomationPortsInput): AutomationPorts {
       const place = await workspaces.place(`session:${start.session.name.replace(/^kx-/, "")}`);
       const sum = { files: 0, added: 0, removed: 0 };
       for (const repo of place.repos) {
-        sum.files += repo.changes?.files ?? 0;
+        // A file nobody added to git is in no diff, and still a change it left.
+        sum.files += Math.max(repo.changes?.files ?? 0, repo.uncommitted);
         sum.added += repo.changes?.added ?? 0;
         sum.removed += repo.changes?.removed ?? 0;
       }

@@ -67,6 +67,7 @@ export const MISSED_MS = 24 * 60 * 60_000;
 /** How long a start waits for a free place. */
 export const PLACE_WAIT_MS = 60 * 60_000;
 export const AUTOMATIONS_TICK_MS = 5_000;
+const DAY_MS = 24 * 60 * 60_000;
 const PROBLEM_TTL_MS = 60_000;
 const RECENT = 5;
 const PAGE = 50;
@@ -101,6 +102,8 @@ export interface AutomationPorts {
   /** Whether a place is free for it, under the limits it shares with the queue. */
   room(run: AutomationRun): Promise<boolean>;
   start(input: {
+    /** The automation's name: what the session is called. */
+    name: string;
     run: AutomationRun;
     text: string;
     ref: AutomationRef;
@@ -180,6 +183,13 @@ const usdOf = (starts: readonly AutomationStart[], from: number, to: number): nu
     .filter((s) => s.started_at !== undefined && s.started_at >= from && s.started_at < to)
     .reduce((sum, s) => sum + (s.cost?.usd ?? 0), 0);
 
+/** The starts of the last days: the list is read at every tick, and the history only grows. */
+const startedSince = (k: Kept, from: number) =>
+  k.starts.filter(
+    (s): s is AutomationStart & { started_at: number } =>
+      s.started_at !== undefined && s.started_at >= from,
+  );
+
 const money = (usd: number): string => `$${usd.toFixed(2)}`;
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -205,7 +215,17 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
 
   const readFiles = async (k: Kept, start: AutomationStart): Promise<void> => {
     const { automation, id } = start;
-    k.created.set(id, await readCreated(base, automation, id).catch(() => []));
+    const created = await readCreated(base, automation, id).catch(() => []);
+    // A worker's tools serve one project and do not name it.
+    const project = start.run.project?.id;
+    k.created.set(
+      id,
+      created.map((c) =>
+        c.project !== undefined || project === undefined || start.run.as !== "worker"
+          ? c
+          : { ...c, project },
+      ),
+    );
     k.artifacts.set(
       id,
       artifactFiles(await readArtifactVersions(base, automation, id).catch(() => [])).length,
@@ -261,8 +281,8 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
     const at = now();
     const zone = zoneOf(k);
     const day = localDay(at, zone);
-    return k.starts
-      .filter((s) => s.started_at !== undefined && localDay(s.started_at, zone) === day)
+    return startedSince(k, at - 2 * DAY_MS)
+      .filter((s) => localDay(s.started_at, zone) === day)
       .reduce((sum, s) => sum + (s.cost?.usd ?? 0), 0);
   };
   const dayIsSpent = (k: Kept): boolean => {
@@ -388,7 +408,7 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
     });
     const ref = { id: start.automation, start: start.id };
     const made = await ports
-      .start({ run: start.run, text: firstMessage(start.run), ref })
+      .start({ name: k.automation.name, run: start.run, text: firstMessage(start.run), ref })
       .catch((error: unknown) => ({ ok: false as const, reason: messageOf(error) }));
     if (!made.ok) {
       // A start that says it failed may have left a session all the same: it is taken up, never made twice.
@@ -748,8 +768,8 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
     const zone = zoneOf(k);
     const at = now();
     const month = localDay(at, zone).slice(0, 7);
-    const inMonth = k.starts.filter(
-      (s) => s.started_at !== undefined && localDay(s.started_at, zone).startsWith(month),
+    const inMonth = startedSince(k, at - 32 * DAY_MS).filter((s) =>
+      localDay(s.started_at, zone).startsWith(month),
     );
     const spent = dayIsSpent(k);
     const next = automation.enabled
@@ -947,7 +967,10 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
         return made;
       });
       // The answer does not wait for the folder and the engine; the lane does.
-      void lane(id, () => begin(k, start)).catch((error: unknown) => {
+      void lane(id, async () => {
+        // A person may have stopped it since.
+        if (findStart(k, start.id).state === "starting") await begin(k, start);
+      }).catch((error: unknown) => {
         deps.log(`automation ${id}: ${deps.redact(messageOf(error))}`);
       });
       return startView(k, start);

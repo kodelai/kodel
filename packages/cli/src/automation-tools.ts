@@ -237,6 +237,7 @@ export async function callAutomationTool(
         kind: record.kind,
         bytes: record.bytes,
         version: record.version,
+        ...(isTextKind(record.kind) ? {} : { note: "Kept as given, not scanned for secrets." }),
       };
     } catch (error) {
       if (error instanceof ArtifactError) return failure("INVALID_ARGUMENTS", error.message);

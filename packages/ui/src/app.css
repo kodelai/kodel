@@ -11639,6 +11639,11 @@ button.au-made:hover {
   color: var(--ws-muted);
   font-size: 13px;
 }
+.au-lab label {
+  margin: 0;
+  color: inherit;
+  font: inherit;
+}
 .au-f input,
 .au-f textarea {
   box-sizing: border-box;

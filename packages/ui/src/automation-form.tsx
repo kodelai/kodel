@@ -259,6 +259,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
         rev === undefined
           ? await api.createAutomation(spec, d.enabled)
           : await api.changeAutomation(id, rev, spec);
+      await data.refreshAutomations();
       forms.delete(id);
       data.notify(fresh ? (d.enabled ? "Saved and on" : "Saved, off") : "Saved", true);
       goPanel(ref, { kind: "automation", id: saved.id });
@@ -280,6 +281,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
     setSaving(true);
     try {
       await api.deleteAutomation(id);
+      await data.refreshAutomations();
       forms.delete(id);
       data.notify("Deleted", true);
       // The automation's own panel is under the form: both go.
@@ -313,9 +315,9 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
   return (
     <>
       <div class="ws-wbody au-form" id={pre} data-automation={id}>
-        <div class="au-title">
-          <h2>{fresh ? "New automation" : "Edit automation"}</h2>
-          {fresh ? (
+        {fresh ? (
+          <div class="au-title">
+            <h2>New automation</h2>
             <span class="au-onoff">
               {d.enabled ? "On after saving" : "Off after saving"}
               <Switch
@@ -325,8 +327,8 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
                 onChange={(enabled) => set({ enabled })}
               />
             </span>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
         {theirs === undefined ? null : (
           <div class="au-notice" id={`${pre}-conflict`}>
             <b>Changed since you opened it</b>

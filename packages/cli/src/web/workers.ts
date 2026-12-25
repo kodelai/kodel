@@ -90,6 +90,8 @@ export interface StartWorkerInput {
   model?: string;
   effort?: Effort;
   automation?: AutomationRef;
+  /** What the list calls it, in place of the first words of the text. */
+  title?: string;
 }
 
 /**
@@ -653,7 +655,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       }
       const worker: SessionWorker = {
         ...(input.task === undefined ? {} : { task: input.task }),
-        title: titleOf(input.text, deps.redact),
+        title: titleOf(input.title ?? input.text, deps.redact),
         branch: workdir.branch,
         shared: workdir.shared,
       };

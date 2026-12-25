@@ -109,8 +109,8 @@ export function WorkerScreen(props: {
                   <a href={taskHash(view.task, project)}>{view.task}</a>
                 </>
               ) : null}
-              {view ? ` · ${view.branch}` : ""}
-              {view && !view.task ? (
+              {view && view.automation === undefined ? ` · ${view.branch}` : ""}
+              {view && !view.task && view.automation === undefined ? (
                 <>
                   {" · "}
                   <button

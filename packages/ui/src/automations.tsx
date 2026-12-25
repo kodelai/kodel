@@ -93,6 +93,7 @@ function OnOff(props: { automation: AutomationView; data: NodeData }) {
     setBusy(true);
     try {
       await api.enableAutomation(a.id, on);
+      await data.refreshAutomations();
     } catch (e) {
       data.notify(messageOf(e), false);
     } finally {
@@ -509,6 +510,7 @@ function RunNow(props: { id: string; data: NodeData }) {
     setError(undefined);
     try {
       await api.runAutomation(id, a.run.skill === undefined ? undefined : text.trim());
+      await data.refreshAutomations();
       goPanel({ kind: "automation-run", id }, { kind: "automation", id });
     } catch (e) {
       setError(messageOf(e));
@@ -688,15 +690,11 @@ function StartPanel(props: { id: string; start: string; data: NodeData }) {
   return (
     <>
       <div class="ws-wbody" id="ws-automation-start" data-start={s.id} data-outcome={mark}>
-        <div class="au-title">
-          <h2>
-            {pastWords(startTime(s), zone, data.now)}
-            {zoneNote(zone)}
-          </h2>
-        </div>
         <div class="au-labels">
           <OutcomeBadge start={s} />
-          <span class="ws-faint">{facts.join(" · ")}</span>
+          <span class="ws-faint">
+            {[...facts, ...(zoneNote(zone) === "" ? [] : [zone])].join(" · ")}
+          </span>
         </div>
         <p class="au-lead">{lead}</p>
         {note === undefined ? null : (
@@ -716,6 +714,7 @@ function StartPanel(props: { id: string; start: string; data: NodeData }) {
                     <b>{f.name}</b>
                     <small>
                       {KIND_WORDS[f.kind]} · {sizeText(f.bytes)}
+                      {isTextKind(f.kind) ? "" : " · not scanned for secrets"}
                     </small>
                   </span>
                   {f.name === s.main && files.length > 1 ? (
@@ -830,7 +829,9 @@ function StartPanel(props: { id: string; start: string; data: NodeData }) {
             class="ws-btn danger"
             id="ws-start-stop"
             disabled={busy || !data.live}
-            onClick={() => void act(() => api.stopAutomationStart(id, s.id))}
+            onClick={() =>
+              void act(() => api.stopAutomationStart(id, s.id).then(data.refreshAutomations))
+            }
           >
             Stop
           </button>
