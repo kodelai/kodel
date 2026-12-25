@@ -5,10 +5,17 @@
  * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
  */
 import { mkdir } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
-import { bindNodeSocket, listSettingsProposals, nodeNetwork } from "@kodel-ai/local";
+import {
+  bindNodeSocket,
+  listSettingsProposals,
+  makeLoginToken,
+  nodeNetwork,
+  readForward,
+} from "@kodel-ai/local";
 import type {
   AutostartView,
   NodeReadiness,
@@ -39,8 +46,17 @@ import {
 } from "./command";
 import type { NodeConnectors } from "./connectors";
 import { DeviceStore } from "./devices";
+import { createForwardExposure, type ForwardCaller } from "./forward-exposure";
 import { createForwardProxy } from "./forwards";
-import { type Assets, createHandler, type HandlerOptions, sameSite, type WebApi } from "./handler";
+import { ForwardRefusal } from "./forwards-api";
+import {
+  type Assets,
+  createHandler,
+  deviceOfCookies,
+  type HandlerOptions,
+  sameSite,
+  type WebApi,
+} from "./handler";
 import { McpSwitch, nodeMcpAccess } from "./mcp-access";
 import { NODE_MCP_PATH } from "./mcp-http";
 import type { NodePlugins } from "./plugins";
@@ -311,6 +327,24 @@ export async function demoNodeSource(start: number): Promise<NodeWebSource> {
   );
 }
 
+const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const PROXY_HEADERS = new Set(["x-forwarded-for", "forwarded", "x-real-ip", "via"]);
+
+/** A short page of the node for a browser that followed a forward's link and is not let through. */
+function forwardPage(res: ServerResponse, status: number, text: string): void {
+  const safe = text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  res.end(
+    `<!doctype html><meta charset="utf-8"><title>Kodel</title><p>${safe}</p><p><a href="/">Open Kodel</a></p>\n`,
+  );
+}
+
 export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<NodeWeb> {
   const dir = webDir(options.base);
   const devices = new DeviceStore(dir);
@@ -329,6 +363,66 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   const mcpSwitch = new McpSwitch(dir, options.mcp);
   /** The address clients reach the node at, once it listens. */
   let mainAddress: string | undefined;
+  const forwardProxy = createForwardProxy({
+    stateBase: options.base,
+    secureCookie: publicUrl?.protocol === "https:",
+    ...(options.forwardProbe === undefined ? {} : { probe: options.forwardProbe }),
+  });
+  // How a forwarded port opens from a browser (TASK-TH8Q): its local host here, a path or a port of the pool from afar.
+  const exposure = createForwardExposure({
+    base: options.base,
+    nodeAddress: () => publicUrl?.origin ?? mainAddress,
+    localAddress: () => (publicUrl === undefined ? mainAddress : undefined),
+    listenHost: options.host,
+    proxy: forwardProxy,
+    isOpen: (id) => readForward(options.base, id)?.status === "open",
+  });
+  /** A call from this machine's loopback that no proxy forwarded, to a node not opened from outside. */
+  const fromThisMachine = (req: IncomingMessage) =>
+    publicUrl === undefined &&
+    LOOPBACK_PEERS.has(req.socket.remoteAddress ?? "") &&
+    !Object.keys(req.headers).some((name) => PROXY_HEADERS.has(name.toLowerCase()));
+  /**
+   * `/fwd/<id>`, the link an agent gives the person: a paired browser (its device cookie, sent only by a page of the
+   * node's own site) is sent on to log in to the forward where the node opens it for that browser.
+   */
+  const openForwardFor = async (req: IncomingMessage, res: ServerResponse, id: string) => {
+    const device = await deviceOfCookies(devices, req.headers.cookie);
+    if (device === undefined) {
+      forwardPage(
+        res,
+        401,
+        "Open this port from Kodel: Workspace → Ports → Open, or follow its link in Kodel.",
+      );
+      return;
+    }
+    if (readForward(options.base, id)?.status !== "open") {
+      forwardPage(res, 404, "This port is not open.");
+      return;
+    }
+    const caller: ForwardCaller = fromThisMachine(req) ? "here" : "browser";
+    try {
+      const at = await exposure.placer(caller)(id);
+      const token = await makeLoginToken(options.base, id);
+      if (token === undefined) {
+        forwardPage(res, 404, "This port is not open.");
+        return;
+      }
+      const { url } = at({ kind: "login", value: token });
+      audit(
+        `device ${device.id} (${caller === "here" ? "this machine" : "remote"}) opened forwarded port ${id}`,
+      );
+      res.writeHead(302, {
+        location: url,
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      });
+      res.end();
+    } catch (error) {
+      if (error instanceof ForwardRefusal) forwardPage(res, 409, error.message);
+      else throw error;
+    }
+  };
   const handler = createHandler({
     source,
     devices,
@@ -365,6 +459,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
           }),
         }),
     remoteUrl: options.url !== undefined,
+    forwardPlacer: (caller) => exposure.placer(caller),
   });
   const loopbackHost = (host: string | undefined) =>
     host !== undefined && /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host);
@@ -388,11 +483,11 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
                 .map((p) => p.id),
           },
         }),
-    forwards: createForwardProxy({
-      stateBase: options.base,
-      secureCookie: publicUrl?.protocol === "https:",
-      ...(options.forwardProbe === undefined ? {} : { probe: options.forwardProbe }),
-    }),
+    forwards: forwardProxy,
+    forwardPaths: {
+      open: openForwardFor,
+      pathOn: async () => (await exposure.mode()) === "path",
+    },
     ...(hostAllowed === undefined ? {} : { hostAllowed }),
     ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
     ...(options.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
@@ -432,6 +527,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     });
   } catch (error) {
     await web.close(0).catch(() => undefined);
+    await exposure.close();
     throw listenError(error, options.host, options.port);
   }
   const port = (() => {
@@ -504,6 +600,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     retireProject: (id, drainMs) => web.retireProject(id, drainMs),
     projectChanged: (id) => web.projectChanged(id),
     close: async (drainMs) => {
+      await exposure.close();
       await web.close(drainMs);
       if (local?.ok) local.close();
     },

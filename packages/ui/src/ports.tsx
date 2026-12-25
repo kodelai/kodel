@@ -4,11 +4,18 @@
  * port, with Open (a one-time link of the node, opened in a browser), Share (a link for anyone, shown once) and Close.
  * The agent opens a port; what is done with it is the person's.
  */
-import { ApiError, type ForwardItemView } from "@kodel-ai/node-client";
+import { ApiError, type ForwardItemView, type ForwardVia } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import type { Platform } from "./platform";
-import { forwardBadge, forwardBy, forwardsOf, forwardTitle, PORTS_EMPTY } from "./ports-model";
+import {
+  forwardBadge,
+  forwardBy,
+  forwardsOf,
+  forwardTitle,
+  PORT_PREVIEW_NOTE,
+  PORTS_EMPTY,
+} from "./ports-model";
 
 const REFRESH_MS = 10_000;
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -83,7 +90,7 @@ function PortCard(props: {
   remote: string | undefined;
   project: string;
   openForward: Platform["openForward"];
-  onLink(): Promise<{ url: string; local: boolean }>;
+  onLink(): Promise<{ url: string; local: boolean; via?: ForwardVia }>;
   onShare(): Promise<string>;
   onUnshare(): Promise<void>;
   onClose(): Promise<void>;
@@ -93,6 +100,7 @@ function PortCard(props: {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const [link, setLink] = useState<string | undefined>(undefined);
+  const [preview, setPreview] = useState(false);
   const [shared, setShared] = useState<string | undefined>(undefined);
   const [asking, setAsking] = useState<"share" | "close" | undefined>(undefined);
   const act = async (work: () => Promise<void>) => {
@@ -108,7 +116,8 @@ function PortCard(props: {
   };
   const open = () =>
     act(async () => {
-      const { url, local } = await props.onLink();
+      const { url, local, via } = await props.onLink();
+      setPreview(via === "path");
       if (props.openForward !== undefined) {
         await props.openForward({ project: props.project, id: f.id, url, local });
         return;
@@ -145,6 +154,11 @@ function PortCard(props: {
         </p>
       ) : null}
       {problem !== undefined ? <p class="ws-bad wh-note">{problem}</p> : null}
+      {preview ? (
+        <p class="ws-faint wh-note" data-preview="1">
+          {PORT_PREVIEW_NOTE}
+        </p>
+      ) : null}
       {link !== undefined ? (
         <p class="wh-note">
           The browser did not open a tab:{" "}

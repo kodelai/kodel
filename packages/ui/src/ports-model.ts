@@ -34,3 +34,7 @@ export function forwardsOf(
 
 export const PORTS_EMPTY =
   "No port is open. When the agent runs a server you can try (a dev server, a preview), it opens its port here.";
+
+/** Under a port opened as a sandboxed preview (the node opens ports from afar under a path, TASK-TH8Q). */
+export const PORT_PREVIEW_NOTE =
+  "Opened as a preview: no browser storage, and links that start with / do not work. For a full app: Settings → Ports → Ports.";

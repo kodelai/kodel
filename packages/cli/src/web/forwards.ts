@@ -1,15 +1,23 @@
 /**
- * The proxy of the ports of workspaces (TASK-WS, `docs/workspaces.md`, "Ports"): a request whose Host is
- * `ws-<id>.localhost:<port>` goes to the program the forward names, never to the node's routes. A browser gets in with a
- * one-time link (`/__kodel/login?t=…`) exchanged for a cookie of that host only; the node's own credentials (its device
- * cookie, a token) are never passed on, the program's cookies cannot name another domain, and a request from another
- * origin (a neighbouring forward's page) is refused.
+ * The proxy of the ports of workspaces (TASK-WS, TASK-TH8Q, `docs/workspaces.md`, "Ports"): a request that names a
+ * forward goes to the program the forward names, never to the node's routes. A forward is reached three ways (its
+ * `ForwardMount`):
+ *
+ * - `host`: at `ws-<id>.localhost:<port of the node>`, on the node's machine (and through the desktop's tunnel);
+ * - `port`: at a port of the node's pool (`forward-exposure.ts`), a host and port of its own;
+ * - `path`: under the node's own address, `/fwd/<id>/k/<secret>/…`, as a sandboxed preview.
+ *
+ * A browser gets in with a one-time link exchanged for a cookie of that forward (`host`, `port`) or for a secret in the
+ * path (`path`, whose page has an opaque origin and so no cookie). The node's own credentials (its device cookie, a
+ * token) are never passed on, the program's cookies cannot name another domain or one of kodel's, and a request from
+ * another origin (a neighbouring forward's page, the node's) is refused.
  */
 
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import {
   request as httpRequest,
+  type IncomingHttpHeaders,
   type IncomingMessage,
   type ServerResponse,
   STATUS_CODES,
@@ -35,6 +43,8 @@ import { COOKIE as DEVICE_COOKIE } from "./handler";
 
 const FORWARD_HOST = /^ws-([0-9a-f]{32})\.localhost(?::\d{1,5})?$/;
 export const LOGIN_PATH = "/__kodel/login";
+/** Where the forwards opened under a path live on the node's own address. */
+export const FORWARD_PATH = "/fwd";
 /** How long a check that the forward's program still listens is trusted. */
 const CHECK_MS = 5_000;
 
@@ -49,6 +59,61 @@ export function forwardOrigin(nodeOrigin: string, id: string): string {
   const url = new URL(nodeOrigin);
   return `${url.protocol}//ws-${id}.localhost${url.port === "" ? "" : `:${url.port}`}`;
 }
+
+/** How a request reached a forward. */
+export type ForwardMount =
+  | { kind: "host" }
+  | { kind: "port" }
+  | { kind: "path"; part: "login" }
+  | { kind: "path"; part: "content"; secret: string; rest: string; bare: boolean };
+
+/** What a path of the node's own address under `/fwd/` names. */
+export type ForwardPath =
+  | { id: string; part: "open" }
+  | { id: string; part: "login" }
+  | { id: string; part: "content"; secret: string; rest: string; bare: boolean }
+  | { id: undefined };
+
+const PATH_OF_FORWARD = /^\/fwd\/([0-9a-f]{32})(?:(\/?)|\/login|\/k\/([0-9a-f]{64})(\/.*)?)$/;
+
+/**
+ * What a request's path under `/fwd/` names: the opener (`/fwd/<id>`), the login (`/fwd/<id>/login?t=…`), or the
+ * program's content (`/fwd/<id>/k/<secret>/<rest>`); `{id: undefined}` for any other path there. `undefined` for a
+ * path of the node itself.
+ */
+export function forwardOfPath(url: string): ForwardPath | undefined {
+  const at = url.indexOf("?");
+  const path = at < 0 ? url : url.slice(0, at);
+  const search = at < 0 ? "" : url.slice(at);
+  if (path !== FORWARD_PATH && !path.startsWith(`${FORWARD_PATH}/`)) return undefined;
+  const m = PATH_OF_FORWARD.exec(path);
+  if (m === null) return { id: undefined };
+  const id = m[1] as string;
+  if (m[3] !== undefined) {
+    return {
+      id,
+      part: "content",
+      secret: m[3],
+      rest: `${m[4] ?? "/"}${search}`,
+      bare: m[4] === undefined,
+    };
+  }
+  if (path.endsWith("/login")) return { id, part: "login" };
+  return { id, part: "open" };
+}
+
+/** The prefix of a forward's content under a path, with the secret of one browser. */
+export const forwardPathPrefix = (id: string, secret: string) =>
+  `${FORWARD_PATH}/${id}/k/${secret}`;
+
+/** The name of the cookie a browser gets in to one forward with: one per forward, as ports share a host's cookies. */
+export const forwardCookieName = (id: string) => `${FORWARD_COOKIE}_${id.slice(0, 12)}`;
+
+/** The prefix the program's own cookies carry on a port of the pool, so a neighbouring port does not see them. */
+export const programCookiePrefix = (id: string) => `kp${id.slice(0, 8)}_`;
+
+const isKodelCookie = (name: string) =>
+  name === DEVICE_COOKIE || name === FORWARD_COOKIE || name.startsWith(`${FORWARD_COOKIE}_`);
 
 const HOP = new Set([
   "connection",
@@ -67,7 +132,24 @@ const HOP = new Set([
   "x-forwarded-for",
   "x-forwarded-host",
   "x-forwarded-proto",
+  "x-forwarded-prefix",
 ]);
+
+/**
+ * Headers of the program's answer that never reach the browser: hop-by-hop ones, and those that would act on the
+ * node's host as a whole (wipe its cookies and storage, widen a service worker's scope).
+ */
+const DROPPED_ANSWER = new Set([
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "clear-site-data",
+  "service-worker-allowed",
+]);
+
+/** The sandbox a page opened under a path lives in: an opaque origin, so it never acts as the node's page. */
+export const PATH_SANDBOX =
+  "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
 
 function cookiesOf(header: string | undefined): [string, string][] {
   if (header === undefined) return [];
@@ -81,19 +163,98 @@ function cookiesOf(header: string | undefined): [string, string][] {
     });
 }
 
+const withoutDomain = (value: string) =>
+  value
+    .split(";")
+    .filter((attr) => !/^\s*domain\s*=/i.test(attr))
+    .join(";");
+
 /** The program's `Set-Cookie`: no `Domain`, and never one of kodel's names. */
 export function programCookies(values: string[]): string[] {
   return values
-    .filter((value) => {
-      const name = value.split("=", 1)[0]?.trim();
-      return name !== FORWARD_COOKIE && name !== DEVICE_COOKIE;
-    })
-    .map((value) =>
-      value
-        .split(";")
-        .filter((attr) => !/^\s*domain\s*=/i.test(attr))
-        .join(";"),
-    );
+    .filter((value) => !isKodelCookie(value.split("=", 1)[0]?.trim() ?? ""))
+    .map(withoutDomain);
+}
+
+/** The program's `Set-Cookie` on a port of the pool: kodel's names dropped, the others under the forward's prefix. */
+export function prefixedProgramCookies(values: string[], prefix: string): string[] {
+  return programCookies(values).map((value) => `${prefix}${value.trimStart()}`);
+}
+
+/**
+ * The cookies the program of a forward opened under a path sets, kept by the node: its page has an opaque origin, so
+ * the browser keeps none for it. One jar per browser (its secret), in memory: a restart of the node empties them.
+ */
+export class ForwardCookieJar {
+  private readonly jars = new Map<string, Map<string, { value: string; expires?: number }>>();
+
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly limits = { jars: 256, cookies: 64, bytes: 4096 },
+  ) {}
+
+  /** Keeps what `Set-Cookie` says: a value, or its removal (`Max-Age=0`, an `Expires` past). */
+  take(key: string, values: readonly string[]): void {
+    let jar = this.jars.get(key);
+    if (jar === undefined) {
+      if (this.jars.size >= this.limits.jars) {
+        const oldest = this.jars.keys().next().value;
+        if (oldest !== undefined) this.jars.delete(oldest);
+      }
+      jar = new Map();
+      this.jars.set(key, jar);
+    }
+    for (const value of values) {
+      const [pair = "", ...attrs] = value.split(";");
+      const at = pair.indexOf("=");
+      if (at <= 0) continue;
+      const name = pair.slice(0, at).trim();
+      const content = pair.slice(at + 1).trim();
+      if (name === "" || isKodelCookie(name) || content.length > this.limits.bytes) continue;
+      let expires: number | undefined;
+      for (const attr of attrs) {
+        const eq = attr.indexOf("=");
+        const key_ = (eq < 0 ? attr : attr.slice(0, eq)).trim().toLowerCase();
+        const val = eq < 0 ? "" : attr.slice(eq + 1).trim();
+        if (key_ === "max-age" && /^-?\d+$/.test(val)) {
+          expires = this.now() + Number(val) * 1000;
+          break;
+        }
+        if (key_ === "expires") {
+          const when = Date.parse(val);
+          if (!Number.isNaN(when)) expires = when;
+        }
+      }
+      if (expires !== undefined && expires <= this.now()) {
+        jar.delete(name);
+        continue;
+      }
+      jar.delete(name);
+      if (jar.size >= this.limits.cookies) {
+        const first = jar.keys().next().value;
+        if (first !== undefined) jar.delete(first);
+      }
+      jar.set(name, { value: content, ...(expires === undefined ? {} : { expires }) });
+    }
+  }
+
+  /** The `Cookie` header the program gets for this browser, or none. */
+  header(key: string): string | undefined {
+    const jar = this.jars.get(key);
+    if (jar === undefined) return undefined;
+    const now = this.now();
+    const parts: string[] = [];
+    for (const [name, c] of jar) {
+      if (c.expires !== undefined && c.expires <= now) jar.delete(name);
+      else parts.push(`${name}=${c.value}`);
+    }
+    return parts.length === 0 ? undefined : parts.join("; ");
+  }
+
+  /** Forgets every jar whose key starts with `prefix` (a forward closed or gone). */
+  drop(prefix: string): void {
+    for (const key of [...this.jars.keys()]) if (key.startsWith(prefix)) this.jars.delete(key);
+  }
 }
 
 const page = (res: ServerResponse, status: number, text: string) => {
@@ -115,9 +276,21 @@ export interface ForwardProxyOptions {
 }
 
 export interface ForwardProxy {
-  handle(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>;
+  /** A request to a forward; `mount` says how it came (its own host by default). */
+  handle(
+    req: IncomingMessage,
+    res: ServerResponse,
+    id: string,
+    mount?: ForwardMount,
+  ): Promise<void>;
   /** A connection upgrade (WebSocket) to a forward's program, after the same checks as a request. */
-  upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, id: string): Promise<void>;
+  upgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    id: string,
+    mount?: ForwardMount,
+  ): Promise<void>;
 }
 
 /** Where a forward's program is reached: an address of this machine's loopback, or a unix socket that leads to it. */
@@ -148,10 +321,13 @@ type Admitted =
   | { ok: true; record: ForwardRecord; cookies: [string, string][] }
   | { ok: false; status: number; text: string; headers?: Record<string, string> };
 
+const HOST_MOUNT: ForwardMount = { kind: "host" };
+
 export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
   const checked = new Map<string, number>();
   const now = options.now ?? Date.now;
   const loopback = options.connect ?? loopbackConnector;
+  const jar = new ForwardCookieJar(now);
   /** The container a forward's program runs in, from the last check; none for one on this machine. */
   const inContainer = new Map<string, string>();
   const relays = new Map<string, { key: string; server: Server; path: string }>();
@@ -202,30 +378,38 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
     relays.get(id)?.server.close();
     relays.delete(id);
     inContainer.delete(id);
+    jar.drop(`${id}:`);
   };
 
-  /** The checks every request and upgrade of a forward's host passes, the login links included. */
-  const admit = async (req: IncomingMessage, id: string): Promise<Admitted> => {
+  /** The page a request comes from may be the forward's own only: a page under a path has the opaque origin `null`. */
+  const fromOwnPage = (req: IncomingMessage, mount: ForwardMount): boolean => {
+    const origin = req.headers.origin;
+    if (origin === undefined) return true;
+    if (mount.kind === "path" && origin === "null") return true;
+    try {
+      return new URL(origin).host === req.headers.host;
+    } catch {
+      return false;
+    }
+  };
+
+  /** The checks every request and upgrade of a forward passes, the login links included. */
+  const admit = async (
+    req: IncomingMessage,
+    id: string,
+    mount: ForwardMount,
+  ): Promise<Admitted> => {
     const record = readForward(options.stateBase, id);
     if (record === undefined || record.status !== "open") {
       dropRelay(id);
       return { ok: false, status: 404, text: "There is no open port here." };
     }
-    const host = req.headers.host;
-    const origin = req.headers.origin;
-    if (origin !== undefined) {
-      let from: string | undefined;
-      try {
-        from = new URL(origin).host;
-      } catch {
-        from = undefined;
-      }
-      if (from === undefined || from !== host) {
-        return { ok: false, status: 403, text: "A request from another page is not taken here." };
-      }
+    if (!fromOwnPage(req, mount)) {
+      return { ok: false, status: 403, text: "A request from another page is not taken here." };
     }
     const url = new URL(req.url ?? "/", "http://forward");
-    if (url.pathname === LOGIN_PATH) {
+    const loggingIn = mount.kind === "path" ? mount.part === "login" : url.pathname === LOGIN_PATH;
+    if (loggingIn) {
       const once = url.searchParams.get("t");
       const shared = url.searchParams.get("s");
       const get = req.method === "GET" && (req.headers.upgrade ?? "") === "";
@@ -240,27 +424,44 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
         return {
           ok: false,
           status: 403,
-          text: `This link was used, is too old or was taken back: ask for a new one (kodel port link ${id}).`,
+          text: "This link was used, is too old or was taken back: open the port again from Kodel (Workspace → Ports → Open).",
         };
       }
+      // Under a path the secret goes in the path (the page has no cookie); elsewhere in a cookie of that forward.
       return {
         ok: false,
         status: 302,
         text: "",
-        headers: {
-          location: "/",
-          "set-cookie": `${FORWARD_COOKIE}=${secret}; Path=/; HttpOnly; SameSite=Lax${options.secureCookie === true ? "; Secure" : ""}`,
-          "referrer-policy": "no-referrer",
-        },
+        headers:
+          mount.kind === "path"
+            ? { location: `${forwardPathPrefix(id, secret)}/`, "referrer-policy": "no-referrer" }
+            : {
+                location: "/",
+                "set-cookie": `${forwardCookieName(id)}=${secret}; Path=/; HttpOnly; SameSite=Lax${options.secureCookie === true ? "; Secure" : ""}`,
+                "referrer-policy": "no-referrer",
+              },
       };
     }
     const cookies = cookiesOf(req.headers.cookie);
-    const secret = cookies.find(([name]) => name === FORWARD_COOKIE)?.[1];
+    const secret =
+      mount.kind === "path"
+        ? mount.part === "content"
+          ? mount.secret
+          : undefined
+        : cookies.find(([name]) => name === forwardCookieName(id))?.[1];
     if (!cookieAllowed(record, secret)) {
       return {
         ok: false,
         status: 401,
-        text: `Open this port with a link from Kodel: kodel port link ${id}.`,
+        text: "Open this port from Kodel: Workspace → Ports → Open.",
+      };
+    }
+    if (mount.kind === "path" && mount.part === "content" && mount.bare) {
+      return {
+        ok: false,
+        status: 302,
+        text: "",
+        headers: { location: `${forwardPathPrefix(id, mount.secret)}/` },
       };
     }
     const last = checked.get(id);
@@ -283,25 +484,110 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
     return { ok: true, record, cookies };
   };
 
-  /** The request's headers as the program gets them: none of kodel's credentials, its own Host. */
+  /** The request's headers as the program gets them: none of kodel's credentials, its own cookies, its own Host. */
   const headersFor = (
     req: IncomingMessage,
     record: ForwardRecord,
     cookies: [string, string][],
+    mount: ForwardMount,
   ): Record<string, string | string[]> => {
     const headers: Record<string, string | string[]> = {};
     for (const [key, value] of Object.entries(req.headers)) {
       if (value === undefined || HOP.has(key.toLowerCase())) continue;
       headers[key] = value;
     }
-    const kept = cookies.filter(([name]) => name !== FORWARD_COOKIE && name !== DEVICE_COOKIE);
-    if (kept.length > 0) headers.cookie = kept.map(([n, v]) => `${n}=${v}`).join("; ");
+    let kept: string | undefined;
+    if (mount.kind === "path") {
+      kept = mount.part === "content" ? jar.header(`${record.id}:${mount.secret}`) : undefined;
+    } else if (mount.kind === "port") {
+      const prefix = programCookiePrefix(record.id);
+      const own = cookies
+        .filter(([name]) => name.startsWith(prefix) && name.length > prefix.length)
+        .map(([n, v]) => `${n.slice(prefix.length)}=${v}`);
+      kept = own.length === 0 ? undefined : own.join("; ");
+    } else {
+      const own = cookies.filter(([name]) => !isKodelCookie(name)).map(([n, v]) => `${n}=${v}`);
+      kept = own.length === 0 ? undefined : own.join("; ");
+    }
+    if (kept !== undefined) headers.cookie = kept;
     headers.host = `localhost:${record.port}`;
     return headers;
   };
 
-  const handle = async (req: IncomingMessage, res: ServerResponse, id: string) => {
-    const admitted = await admit(req, id);
+  /** A `Location` of the program, made to stay inside the forward's path. */
+  const pathLocation = (value: string, prefix: string, port: number): string => {
+    if (value.startsWith("/") && !value.startsWith("//")) return `${prefix}${value}`;
+    try {
+      const url = new URL(value);
+      if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+        if (url.port === String(port)) return `${prefix}${url.pathname}${url.search}${url.hash}`;
+      }
+    } catch {
+      // a relative location: the browser resolves it inside the path
+    }
+    return value;
+  };
+
+  /** The program's answer as the browser gets it: by how the forward was reached. */
+  const answerHeaders = (
+    from: IncomingHttpHeaders,
+    record: ForwardRecord,
+    mount: ForwardMount,
+  ): Record<string, string | string[]> => {
+    const out: Record<string, string | string[]> = {};
+    const csp: string[] = [];
+    for (const [key, value] of Object.entries(from)) {
+      if (value === undefined) continue;
+      const lower = key.toLowerCase();
+      if (DROPPED_ANSWER.has(lower)) continue;
+      const values = Array.isArray(value) ? value : [value];
+      if (lower === "set-cookie") {
+        if (mount.kind === "path") {
+          if (mount.part === "content") jar.take(`${record.id}:${mount.secret}`, values);
+        } else if (mount.kind === "port") {
+          out[key] = prefixedProgramCookies(values, programCookiePrefix(record.id));
+        } else {
+          out[key] = programCookies(values);
+        }
+        continue;
+      }
+      if (mount.kind === "path") {
+        if (lower === "content-security-policy") {
+          csp.push(...values);
+          continue;
+        }
+        if (lower === "referrer-policy" || lower === "x-content-type-options") continue;
+        if (lower === "location" && mount.part === "content") {
+          out[key] = pathLocation(
+            String(values[0]),
+            forwardPathPrefix(record.id, mount.secret),
+            record.port,
+          );
+          continue;
+        }
+      }
+      out[key] = value;
+    }
+    if (mount.kind === "path") {
+      // The program's own policies stay; ours makes the page sandboxed whatever they say (policies only add limits).
+      out["content-security-policy"] = [PATH_SANDBOX, ...csp];
+      out["x-content-type-options"] = "nosniff";
+      // The secret is in the path: no page it links to learns it.
+      out["referrer-policy"] = "no-referrer";
+    }
+    return out;
+  };
+
+  const targetPath = (req: IncomingMessage, mount: ForwardMount) =>
+    mount.kind === "path" && mount.part === "content" ? mount.rest : (req.url ?? "/");
+
+  const handle = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    id: string,
+    mount: ForwardMount = HOST_MOUNT,
+  ) => {
+    const admitted = await admit(req, id, mount);
     if (!admitted.ok) {
       if (admitted.headers !== undefined) {
         res.writeHead(admitted.status, { ...admitted.headers, "cache-control": "no-store" });
@@ -328,23 +614,11 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
           ...where,
           agent: false,
           method: req.method,
-          path: req.url ?? "/",
-          headers: headersFor(req, record, cookies),
+          path: targetPath(req, mount),
+          headers: headersFor(req, record, cookies, mount),
         },
         (answer) => {
-          const out: Record<string, string | string[]> = {};
-          for (const [key, value] of Object.entries(answer.headers)) {
-            if (value === undefined) continue;
-            const lower = key.toLowerCase();
-            if (lower === "connection" || lower === "keep-alive" || lower === "transfer-encoding") {
-              continue;
-            }
-            out[key] =
-              lower === "set-cookie"
-                ? programCookies(Array.isArray(value) ? value : [value])
-                : value;
-          }
-          res.writeHead(answer.statusCode ?? 502, out);
+          res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers, record, mount));
           answer.pipe(res);
           answer.once("end", resolve);
           answer.once("error", () => {
@@ -363,14 +637,20 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
     });
   };
 
-  const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer, id: string) => {
+  const upgrade = async (
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    id: string,
+    mount: ForwardMount = HOST_MOUNT,
+  ) => {
     socket.on("error", () => socket.destroy());
     const refuse = (status: number, text: string) => {
       socket.end(
         `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\ncontent-type: text/plain; charset=utf-8\r\nconnection: close\r\ncontent-length: ${Buffer.byteLength(text)}\r\n\r\n${text}`,
       );
     };
-    const admitted = await admit(req, id);
+    const admitted = await admit(req, id, mount);
     if (!admitted.ok) {
       refuse(admitted.status === 302 ? 403 : admitted.status, admitted.text || "Not here.");
       return;
@@ -384,10 +664,10 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
       refuse(502, "The program of this port does not answer.");
       return;
     }
-    const headers = headersFor(req, record, cookies);
+    const headers = headersFor(req, record, cookies, mount);
     headers.connection = "Upgrade";
     headers.upgrade = String(req.headers.upgrade);
-    const lines = [`${req.method ?? "GET"} ${req.url ?? "/"} HTTP/1.1`];
+    const lines = [`${req.method ?? "GET"} ${targetPath(req, mount)} HTTP/1.1`];
     for (const [key, value] of Object.entries(headers)) {
       for (const one of Array.isArray(value) ? value : [value]) {
         if (/[\r\n]/.test(one)) continue;

@@ -46,6 +46,7 @@ import type {
   EngineSignInView,
   EngineView,
   ForwardItemView,
+  ForwardVia,
   GateDetail,
   GitHubFlowView,
   GitHubRepo,
@@ -1900,11 +1901,15 @@ export function createNodeClient(options: NodeClientOptions) {
      * of the node's machine; else only its path is good, behind the desktop's tunnel to the node.
      */
     forwardLink: (id: string, project?: string) =>
-      call<{ url: string; local: boolean }>(
+      call<{ url: string; local: boolean; via?: ForwardVia }>(
         "POST",
         `${projectApi(project)}/forwards/${encodeURIComponent(id)}/link`,
         {},
-      ).then((r) => ({ url: r.url, local: r.local })),
+      ).then((r) => ({
+        url: r.url,
+        local: r.local,
+        ...(r.via === undefined ? {} : { via: r.via }),
+      })),
     /** Closes a forwarded port (a person's act). */
     closeForward: (id: string, project?: string) =>
       call<{ forward: ForwardItemView }>(

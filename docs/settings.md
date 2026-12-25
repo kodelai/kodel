@@ -16,7 +16,9 @@ screens, the card of a proposal and the node's API all go through it.
 - the section of the settings window it is shown in, its words (label, help, what changing it opens), its control
   (a switch, a choice, a number, a line, a field for a credential, a button to a screen), its default, and when it
   takes effect (now, the next run, the next agent);
-- the schema of its value, and what it requires (`node.sandbox.mode: docker` needs `node.sandbox.docker.image`).
+- the schema of its value, and what it requires (`node.sandbox.mode: docker` needs `node.sandbox.docker.image`);
+- for a choice, what a value does not do (`caveat`), shown with the control, in the section and on a proposal's card,
+  for as long as that value is the one chosen (`node.forwards.remote: path`, a preview with no browser storage).
 
 A task source is a few lines (`project.tasks.sources.{source}.tracker`, `.create`, `.transition`, `.autostart`):
 the tracker is kodel's own (`local`) or one bundled with kodel (`github`), added and taken away as the Task sources

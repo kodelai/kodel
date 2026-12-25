@@ -20,8 +20,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, sep } from "node:path";
+import { type ForwardRemoteMode, forwardRemoteOf } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod/v3";
 import { withDirLock } from "./dir-lock";
+import { readRegistrySync } from "./node/registry-file";
 import { sameProcess } from "./process-table";
 import { dockerClientEnv } from "./sandbox/docker";
 import { containerName } from "./sandbox/docker-policy";
@@ -31,7 +33,7 @@ import { readWorkspaceRecord } from "./workspace-records";
 export const FORWARD_ID = /^[0-9a-f]{32}$/;
 /** How long a link to log in to a forward is good for. */
 export const LOGIN_TTL_MS = 60_000;
-/** The cookie of a forward's host. */
+/** What the cookie a browser gets in to a forward with is named after: one per forward (`kodel_fwd_<id>`, TASK-TH8Q). */
 export const FORWARD_COOKIE = "kodel_fwd";
 const MAX_COOKIES = 64;
 const MAX_OPEN_PER_WORKSPACE = 16;
@@ -196,6 +198,33 @@ export async function openForward(input: {
 }
 
 export class ForwardRefused extends Error {}
+
+/**
+ * Where the person opens a forward from Kodel (TASK-TH8Q): the node's own link to it, `<address of the node>/fwd/<id>`,
+ * which sends a paired browser on to it the way the node opens ports for that browser; none where the node serves no
+ * window now. And how the node opens ports from another device (`forwards:` of its registry).
+ */
+export function forwardOpening(
+  stateBase: string,
+  id: string,
+): { url?: string; remote: ForwardRemoteMode } {
+  let remote: ForwardRemoteMode;
+  try {
+    remote = forwardRemoteOf(readRegistrySync(stateBase).forwards);
+  } catch {
+    remote = "off";
+  }
+  let address: string | undefined;
+  try {
+    const data = JSON.parse(readFileSync(join(stateBase, "web", "server.json"), "utf8")) as {
+      url?: unknown;
+    };
+    if (typeof data.url === "string") address = new URL(data.url).origin;
+  } catch {
+    address = undefined;
+  }
+  return { ...(address === undefined ? {} : { url: `${address}/fwd/${id}` }), remote };
+}
 
 export async function closeForward(
   stateBase: string,

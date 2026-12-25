@@ -133,6 +133,7 @@ import {
 } from "./ask";
 import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
+import type { ForwardCaller, ForwardPlacer } from "./forward-exposure";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import { FRAME_CSP, FRAME_HTML } from "./frame-host";
 import {
@@ -553,6 +554,11 @@ export interface HandlerOptions {
   talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
+  /**
+   * Where a forwarded port opens for who asks (TASK-TH8Q, `forward-exposure.ts`): absent, on the node's machine only
+   * (or behind the desktop's tunnel), as before.
+   */
+  forwardPlacer?: (caller: ForwardCaller) => ForwardPlacer;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
   readiness?: {
     check(): Promise<NodeReadiness>;
@@ -1416,11 +1422,33 @@ export function bearerOf(header: string | undefined): string | undefined {
 }
 
 export function cookieOf(header: string | undefined): string | undefined {
-  if (header === undefined) return undefined;
+  return cookiesNamed(header)[0];
+}
+
+/**
+ * Every value of the device cookie a request carries, the first few: a page of the same host (a forwarded port of the
+ * pool shares the node's host) may set one of its own beside the node's, and must not log the person out by it.
+ */
+export function cookiesNamed(header: string | undefined, name = COOKIE, most = 4): string[] {
+  if (header === undefined) return [];
+  const found: string[] = [];
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === COOKIE) return part.slice(eq + 1).trim();
+    if (part.slice(0, eq).trim() === name) found.push(part.slice(eq + 1).trim());
+    if (found.length >= most) break;
+  }
+  return found;
+}
+
+/** The device of the first value of the device cookie that is one; none for none. */
+export async function deviceOfCookies(
+  devices: Pick<DeviceStore, "verify">,
+  header: string | undefined,
+): Promise<Device | undefined> {
+  for (const value of cookiesNamed(header)) {
+    const device = await devices.verify(value).catch(() => undefined);
+    if (device !== undefined) return device;
   }
   return undefined;
 }
@@ -1639,6 +1667,8 @@ function projectRoutes(
   noteCard?: (note: CardNote) => Promise<unknown>,
   /** The node's managers: the models each engine listed to them (`GET …/engines`). */
   managers?: () => ManagerService | undefined,
+  /** Where a forwarded port opens for the browser or client that asks (TASK-TH8Q). */
+  placeFor?: (request: WebRequest) => ForwardPlacer | undefined,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
@@ -3016,16 +3046,17 @@ function projectRoutes(
           return fail(400, "bad_request", "No body.");
         const fid = params.forward ?? "";
         if (!/^[0-9a-f]{32}$/.test(fid)) return fail(400, "bad_request", "Not a forward's id.");
+        const place = placeFor?.(request);
         try {
           if (key.endsWith("/link")) {
-            const { url, local } = await forwards.link(fid);
+            const { url, local, via } = await forwards.link(fid, place);
             audit(`${whoOf(device)} made a link to forwarded port ${fid}`);
-            return json(200, { ok: true, url, local });
+            return json(200, { ok: true, url, local, via });
           }
           if (key.endsWith("/share")) {
-            const { url } = await forwards.share(fid);
+            const { url, via } = await forwards.share(fid, place);
             audit(`${whoOf(device)} shared forwarded port ${fid} with anyone who has its link`);
-            return json(200, { ok: true, url });
+            return json(200, { ok: true, url, via });
           }
           const forward = key.endsWith("/close")
             ? await forwards.close(fid)
@@ -3712,10 +3743,10 @@ export function createHandler(options: HandlerOptions): Handler {
    */
   const authenticate = (headers: WebRequest["headers"], local?: boolean) => {
     if (local === true) return Promise.resolve(LOCAL_DEVICE);
-    const cookie = cookieOf(headers.cookie);
+    if (cookieOf(headers.cookie) !== undefined) return deviceOfCookies(devices, headers.cookie);
     const bearer = bearerOf(headers.authorization);
     const credential =
-      cookie ?? (bearer !== undefined && !bearer.startsWith(TOKEN_PREFIX) ? bearer : undefined);
+      bearer !== undefined && !bearer.startsWith(TOKEN_PREFIX) ? bearer : undefined;
     return devices.verify(credential).catch(() => undefined);
   };
 
@@ -3878,6 +3909,16 @@ export function createHandler(options: HandlerOptions): Handler {
         }
       },
       () => source.managers?.(),
+      (request) => {
+        // Who asks says where it opens: this machine's browser, the desktop's client (its tunnel), another browser.
+        const caller: ForwardCaller = isLocalCall(request)
+          ? "here"
+          : request.headers.origin === undefined &&
+              bearerOf(request.headers.authorization) !== undefined
+            ? "client"
+            : "browser";
+        return options.forwardPlacer?.(caller);
+      },
     );
     routes.set(project.id, { api: project.api, run });
     return run;

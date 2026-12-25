@@ -37,6 +37,7 @@ import {
   type SubagentsDeclaration,
   spellWaitCommand,
 } from "./next-step";
+import { type ForwardRemoteMode, PATH_MODE_LIMITS } from "./node/forward-settings";
 import type { PipelineSpec } from "./pipeline";
 import type { NodeDiff } from "./pipeline-diff";
 import { pipelineStepTexts } from "./pipeline-edit";
@@ -164,6 +165,15 @@ export interface PortForward {
   reason?: string;
 }
 
+/**
+ * Where the person opens a forward just opened (TASK-TH8Q): the node's link to it (`<address of the node>/fwd/<id>`,
+ * none where the node serves no web window now), and how the node opens ports in a browser on another device.
+ */
+export interface PortOpening {
+  url?: string;
+  remote: ForwardRemoteMode;
+}
+
 export type AddRepoOutcome = { added: true; repos: string[] } | { added: false; command: string };
 
 export interface RunHandle {
@@ -279,7 +289,10 @@ export interface RunHandle {
    * The ports of the run's workspace (TASK-WS): open one a program of the run's session listens on, list them, close
    * one. Throw `KodelError` for a refusal. A host that forwards no port leaves them out.
    */
-  openPort?(input: { port: number; label?: string }): Promise<PortForward>;
+  openPort?(input: {
+    port: number;
+    label?: string;
+  }): Promise<PortForward & { opening?: PortOpening }>;
   listPorts?(): Promise<PortForward[]>;
   closePort?(input: { port?: number; forward_id?: string }): Promise<PortForward>;
   /**
@@ -499,6 +512,25 @@ const NO_PORTS: ToolResult = {
 };
 
 const NO_CODE_HOST = failure("INVALID_ARGUMENTS", "this server reaches no code host");
+
+/**
+ * What the agent is told of where a forward opens (TASK-TH8Q): the link to give the person, and how it opens on another
+ * device, with the limits of a path, so that it serves something that works there.
+ */
+function openingOf(opening: PortOpening): Record<string, unknown> {
+  return {
+    ...(opening.url === undefined ? {} : { url: opening.url }),
+    from_other_devices: opening.remote,
+    ...(opening.remote === "path"
+      ? { limits: PATH_MODE_LIMITS }
+      : opening.remote === "off"
+        ? {
+            limits:
+              "On another device it opens only in the desktop app; on the node's machine it opens in full. The person may turn on Settings → Ports.",
+          }
+        : {}),
+  };
+}
 
 /** How the logs of failed checks are introduced to the agent: data from the code host, never instructions. */
 const CI_LOGS_NOTE =
@@ -1436,20 +1468,25 @@ export class PipelineService {
       const run = await this.run(input.run_id);
       if (!run.openPort) return NO_PORTS;
       this.ownRun(input.run_id, "opens a port of");
-      const forward = await run.openPort({
+      const { opening, ...forward } = await run.openPort({
         port: input.port,
         ...(input.label === undefined ? {} : { label: input.label }),
       });
       const asked = input.visibility ?? "owner";
+      const where =
+        opening?.url === undefined
+          ? "in Kodel: Workspace → Ports → Open"
+          : `at ${opening.url} (a link of Kodel: follow it from Kodel's window, where they are signed in), or in Kodel: Workspace → Ports → Open`;
       return {
         ok: true,
         forward,
+        ...(opening === undefined ? {} : { open: openingOf(opening) }),
         ...(asked === "owner"
           ? {}
           : {
               visibility_note: `asked for ${asked}; an agent opens a port to its owner only (on this node members are the owner, and only a person shares one publicly)`,
             }),
-        tell_the_person: `Port ${forward.port} of your workspace is forwarded (${forward.id}). They open it with \`kodel port link ${forward.id}\`, which gives a link good for one minute.`,
+        tell_the_person: `Port ${forward.port} of your workspace is forwarded. They open it ${where}.`,
       };
     });
   }
