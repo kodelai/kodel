@@ -95,7 +95,7 @@ folder may be removed, the artifact stays. They have no limit of size, number or
 - `artifact_write` keeps a text, or (a worker) a file of its working folder by its path. The path must lead to a plain
   file inside that folder: a link out of it, a file with a second name, a name that holds secrets (`.env`) are refused.
 - A name written again is a new version. A text keeps every version, anything else the newest.
-- A text goes through redaction. **Anything else is kept as given and marked `not scanned for secrets`.**
+- A text goes through redaction. Anything else is kept as given: it is not scanned for secrets.
 - A file that would leave less than 1 GB free on the node's disk is refused.
 - `artifact_list` and `artifact_read` also give the files of earlier starts of the same automation, to compare with.
 

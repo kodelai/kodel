@@ -8,7 +8,6 @@ import type {
   AutomationStartView,
   AutomationView,
 } from "@kodel-ai/node-client";
-import { isTextKind } from "@kodel-ai/pipeline-core/automations";
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { savingWords, useSaveArtifact } from "./artifact-screen";
 import { sizeText } from "./attachments";
@@ -715,7 +714,6 @@ function StartPanel(props: { id: string; start: string; data: NodeData }) {
                     <b>{f.name}</b>
                     <small>
                       {KIND_WORDS[f.kind]} · {sizeText(f.bytes)}
-                      {isTextKind(f.kind) ? "" : " · not scanned for secrets"}
                     </small>
                   </span>
                   {f.name === s.main && files.length > 1 ? (

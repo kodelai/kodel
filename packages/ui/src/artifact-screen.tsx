@@ -186,7 +186,6 @@ export function ArtifactScreen(props: {
         {file && record ? (
           <span class="ws-faint au-nowrap">
             {KIND_WORDS[file.kind]} · {sizeText(record.bytes)}
-            {isTextKind(file.kind) ? "" : " · not scanned for secrets"}
           </span>
         ) : null}
         {file && record && file.versions.length > 1 ? (
