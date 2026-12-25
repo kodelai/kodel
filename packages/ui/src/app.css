@@ -15083,7 +15083,7 @@ span.ct-shot {
   background: var(--ws-side);
   border: 1px solid var(--ws-line);
   border-radius: 6px;
-  font: 11.5px/1.45 var(--mono);
+  font: 11.5px / 1.45 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 240px;
