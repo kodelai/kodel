@@ -302,6 +302,13 @@ pub const ROUTES: &[Route] = &[
         "POST",
         "/v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start",
     ),
+    // A person's shells in a workspace (TASK-7GGE); the shell itself is a WebSocket Rust opens (`voice_open`).
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/terminals"),
+    json("POST", "/v1/projects/{id}/workspaces/{ws}/terminals"),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/workspaces/{ws}/terminals/{term}",
+    ),
     json("GET", "/v1/projects/{id}/workers"),
     json("POST", "/v1/projects/{id}/workers"),
     json("GET", "/v1/projects/{id}/workers/{wid}"),
@@ -693,6 +700,7 @@ mod tests {
         "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
         "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
         "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
+        "GET /v1/projects/{id}/workspaces/{ws}/terminals/{term}/io",
     ];
 
     #[test]
@@ -814,10 +822,12 @@ mod tests {
                 .replace("{run}", "r1")
                 .replace("{wid}", "w1")
                 .replace("{ws}", "session%3Aw1")
-                .replace("{plugin}", "browser");
+                .replace("{plugin}", "browser")
+                .replace("{term}", "a_0mxirvoth_xrah");
             assert!(
                 crate::node::voice::voice_path_ok(&path)
-                    || crate::node::voice::screen_path_ok(&path),
+                    || crate::node::voice::screen_path_ok(&path)
+                    || crate::node::voice::terminal_path_ok(&path),
                 "{path}"
             );
             // and the window's HTTP never asks for it

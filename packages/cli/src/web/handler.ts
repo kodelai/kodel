@@ -181,6 +181,7 @@ import { sidecarStartBody } from "./sidecar-jobs";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
 import type { WorkspaceScreens } from "./workspace-screens";
+import type { WorkspaceTerminals } from "./workspace-terminals";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
@@ -485,6 +486,8 @@ export interface WebApi {
   workspaces?: WebWorkspaces;
   /** The browser a workspace's sessions share: listed, started and watched with no session. */
   workspaceScreens?: WorkspaceScreens;
+  /** A person's shells in a workspace (TASK-7GGE): listed, opened, closed; reached over `…/io`. Absent: none here. */
+  workspaceTerminals?: WorkspaceTerminals;
   /** The repositories of the project (TASK-WS): read, and a person's adding and taking out. Absent: not served here. */
   repositories?: WebRepositories;
   /** The forwarded ports of its workspaces (TASK-WS): read, and the person's links, closing and sharing. */
@@ -995,6 +998,14 @@ const managerSendBody = z.object({
   refs: managerRefs,
   attachments: attachmentIds,
 });
+/** A shell to open: the size of the window's terminal, which its first resize sets again anyway. */
+const openTerminalBody = z
+  .object({
+    cols: z.number().int().min(1).max(4096).optional(),
+    rows: z.number().int().min(1).max(4096).optional(),
+  })
+  .strict();
+
 const startWorkerBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT),
   task: z
@@ -3094,6 +3105,11 @@ function projectRoutes(
           return fail(400, "bad_request", "A workspace is named ws:<id> here.");
         const force = request.query.get("force") === "1";
         const deleteBranch = request.query.get("delete_branch") === "1";
+        // Its folder before it goes: a shell a person left open there is closed with it (TASK-7GGE).
+        const folder = await api.workspaces
+          ?.place(ws)
+          .then((p) => p.root)
+          .catch(() => undefined);
         const result = await remove(wid, { force, deleteBranch });
         const what = `workspace ${wid}${force ? " (force)" : ""}${deleteBranch ? " with its branch" : ""}`;
         if (!result.ok) {
@@ -3103,6 +3119,12 @@ function projectRoutes(
           return fail(status, code, redact(result.message));
         }
         audit(`${whoOf(device)} removed ${what}`);
+        if (folder !== undefined && api.workspaceTerminals !== undefined) {
+          const shells = await api.workspaceTerminals
+            .closeUnder(folder, doorOf(device))
+            .catch(() => 0);
+          if (shells > 0) audit(`closed ${shells} shell(s) of removed ${what}`);
+        }
         return json(200, { ok: true, removed: true });
       }
       case "GET /v1/projects/{id}/workspaces/{ws}/screens": {
@@ -3128,6 +3150,55 @@ function projectRoutes(
           );
         }
         audit(`${whoOf(device)} started the ${plugin} of workspace ${params.ws ?? ""}`);
+        return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/workspaces/{ws}/terminals": {
+        const terminals = api.workspaceTerminals;
+        if (terminals === undefined) return json(200, { ok: true, terminals: [] });
+        return json(200, {
+          ok: true,
+          terminals: redactAll(await terminals.list(params.ws ?? ""), redact),
+        });
+      }
+      case "POST /v1/projects/{id}/workspaces/{ws}/terminals": {
+        const terminals = api.workspaceTerminals;
+        if (terminals === undefined) return fail(404, "not_found", "No shell is opened here.");
+        const body =
+          request.body === undefined || request.body === ""
+            ? {}
+            : parse(openTerminalBody, request.body);
+        if (body === undefined)
+          return fail(400, "bad_request", "The size of the terminal is not understood.");
+        const ws = params.ws ?? "";
+        const size =
+          body.cols !== undefined && body.rows !== undefined
+            ? { cols: body.cols, rows: body.rows }
+            : undefined;
+        const opened = await terminals.open(ws, {
+          by: { by: "person", via: doorOf(device) },
+          ...(size === undefined ? {} : { size }),
+        });
+        if (!opened.ok) {
+          audit(
+            `${whoOf(device)} tried to open a shell in workspace ${ws}: refused (${opened.code})`,
+          );
+          const status =
+            opened.code === "unknown_workspace" ? 404 : opened.code === "not_started" ? 502 : 409;
+          return fail(status, opened.code, redact(opened.message));
+        }
+        audit(
+          `${whoOf(device)} opened shell ${opened.terminal.name} (${opened.terminal.id}) in workspace ${ws}, sandbox ${opened.sandbox}`,
+        );
+        return json(200, { ok: true, terminal: opened.terminal, sandbox: opened.sandbox });
+      }
+      case "DELETE /v1/projects/{id}/workspaces/{ws}/terminals/{term}": {
+        const terminals = api.workspaceTerminals;
+        if (terminals === undefined) return fail(404, "not_found", "No shell is closed here.");
+        const ws = params.ws ?? "";
+        const term = params.term ?? "";
+        const closed = await terminals.close(ws, term, doorOf(device));
+        if (!closed.ok) return fail(404, closed.code, closed.message);
+        audit(`${whoOf(device)} closed shell ${term} of workspace ${ws}`);
         return json(200, { ok: true });
       }
       case "GET /v1/projects/{id}/workspaces/{ws}":

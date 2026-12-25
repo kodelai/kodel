@@ -18,6 +18,7 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import {
   encodeRecord,
   isLocalSessionId,
+  type ProcessSandbox,
   type RedactRule,
   type SocketCandidate,
   socketCandidates,
@@ -27,6 +28,7 @@ import {
 import { AttachServer, type AttachTimers, realAttachTimers } from "./attach-server";
 import { KILL_GRACE_MS } from "./command";
 import { liveProcess, type ProcessIdentity, processIdentity, sameIdentity } from "./process-table";
+import { createSandbox } from "./sandbox";
 import type { HolderInput } from "./session-holder";
 import {
   readStatus,
@@ -453,6 +455,8 @@ export interface PtyHolderParts {
   killGraceMs?: number;
   /** How the child's process group is signalled (the system's way by default). */
   group?: PtyGroupSignals;
+  /** The sandbox of the input's `sandbox` block (`createSandbox` by default): a test hands in a fake. */
+  sandbox?: (box: NonNullable<HolderInput["sandbox"]>) => ProcessSandbox;
 }
 
 /**
@@ -531,7 +535,7 @@ export async function runPtyHolder(context: PtyHolderContext): Promise<number> {
     server.end(bye);
     socket.close();
   };
-  const live: LiveSession = { cleanups: [], exited: false };
+  const live: LiveSession = { cleanups: [], releases: [], exited: false };
   // From the bind on a signal must not end the holder by itself: the socket would stay bound and the record
   // would say `starting` for good. Before the child exists the signal is only remembered.
   for (const signal of HOLDER_SIGNALS) {
@@ -579,14 +583,28 @@ export async function runPtyHolder(context: PtyHolderContext): Promise<number> {
     return 1;
   } finally {
     for (const cleanup of live.cleanups) cleanup();
+    await releaseAll(live);
     leave({ reason: "holder_error", text: "the holder ended" });
   }
 }
+
+/** Lets go of what the session holds outside it, once; a release that fails leaves nothing more to do here. */
+const releaseAll = async (live: LiveSession): Promise<void> => {
+  for (const release of live.releases.splice(0)) await release().catch(() => {});
+};
+
+const defaultSandbox = (box: NonNullable<HolderInput["sandbox"]>): ProcessSandbox =>
+  createSandbox(
+    { settings: box.settings, stateBase: box.stateBase, env: {} },
+    box.homeDir === undefined ? {} : { homeDir: box.homeDir },
+  );
 
 /** What the session has open, for the one place that sees every way out of it. */
 interface LiveSession {
   child?: PtyChild;
   cleanups: (() => void)[];
+  /** What is held for the session outside it (the area of its sandbox), let go once, at its end. */
+  releases: (() => Promise<void>)[];
   /** The signal that told the holder to end (`HOLDER_SIGNALS`) while its child had not ended. */
   signalled?: HolderSignal;
   /** The child's exit was seen: from here on nothing signals it (its process group may be another's by now). */
@@ -620,15 +638,46 @@ async function holdTerminal(
   const statusPath = join(input.dir, STATUS_FILE);
   socket.onClient((stream) => server.accept(stream));
 
-  const command = ptyCommand(input);
-  const env = ptyChildEnv(input.env);
-  if (findExecutable(command.file, env, input.cwd) === undefined) {
+  let command = ptyCommand(input);
+  let env = ptyChildEnv(input.env);
+  let cwd = input.cwd;
+  // A person's shell in a workspace (TASK-7GGE) runs in the workspace's sandbox, as its agents do: the holder takes
+  // the area (a container lives as long as its last holder) and runs the program wrapped, on its terminal.
+  let held: { release(): Promise<void> } | undefined;
+  if (input.sandbox !== undefined) {
+    const box = input.sandbox;
+    try {
+      const sandbox = (parts.sandbox ?? defaultSandbox)(box);
+      held = sandbox.hold === undefined ? undefined : await sandbox.hold(box.area);
+      const wrapped = sandbox.wrap({
+        argv: [command.file, ...command.args],
+        cwd,
+        env,
+        area: box.area,
+        tty: true,
+      });
+      const [file, ...args] = wrapped.argv;
+      if (file === undefined) throw new Error("the sandbox gave no command");
+      command = { file, args };
+      env = wrapped.env;
+      cwd = wrapped.cwd;
+    } catch (error) {
+      await held?.release().catch(() => {});
+      leave({ reason: "holder_error", text: "the sandbox is not available" });
+      return failBoot("holder_error", (error as Error).message);
+    }
+    const release = held;
+    if (release !== undefined) live.releases.push(() => release.release());
+  }
+  if (findExecutable(command.file, env, cwd) === undefined) {
+    await releaseAll(live);
     leave({ reason: "holder_error", text: "the command was not found" });
     return failBoot("holder_error", `${command.file}: command not found`);
   }
 
   // The holder was told to end before it had a child: it starts none.
   if (live.signalled !== undefined) {
+    await releaseAll(live);
     leave({ reason: "killed", text: "the holder was stopped" });
     try {
       replaceRecord(
@@ -651,8 +700,9 @@ async function holdTerminal(
 
   let child: PtyChild;
   try {
-    child = pty.spawn({ ...command, cwd: input.cwd, env, ...server.size() });
+    child = pty.spawn({ ...command, cwd, env, ...server.size() });
   } catch (error) {
+    await releaseAll(live);
     leave({ reason: "holder_error", text: "the terminal could not be started" });
     return failBoot("holder_error", (error as Error).message);
   }
@@ -759,6 +809,12 @@ async function holdTerminal(
       stopChild(); // the directory was removed under a live child
       return;
     }
+    // A shell in a workspace ends with its folder (a run that ended, a workspace taken away): it would hold the
+    // sandbox's area for nothing.
+    if (input.sandbox !== undefined && !existsSync(input.sandbox.area)) {
+      stopChild();
+      return;
+    }
     if (lastOutputAt !== undefined && now() - lastWritten >= context.statusEveryMs) {
       lastWritten = now();
       try {
@@ -793,6 +849,8 @@ async function holdTerminal(
   );
   // The process ends when this returns: a client that was slow to read would lose the last output and the `BYE`.
   await socket.flushed(parts.flushMs ?? ATTACH_FLUSH_MS);
+  // The sandbox's area is let go once the child is over: the last holder of a container takes it away.
+  await releaseAll(live);
   // Built from the record without `sock`: a final record names no socket.
   const final: StatusRecord = {
     ...withoutSock,
