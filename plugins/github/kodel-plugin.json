@@ -55,7 +55,12 @@
       "input": {
         "type": "object",
         "properties": {
-          "max_age_s": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub." }
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
         }
       }
     },
@@ -118,7 +123,12 @@
       "input": {
         "type": "object",
         "properties": {
-          "max_age_s": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub." }
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
         }
       }
     },
@@ -133,7 +143,12 @@
         "properties": {
           "check": { "type": "string", "minLength": 1, "maxLength": 255 },
           "tail": { "type": "integer", "minimum": 1, "maximum": 500 },
-          "max_age_s": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub." }
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
         }
       }
     },
