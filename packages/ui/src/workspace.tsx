@@ -61,7 +61,6 @@ import { PLUGIN_PANEL_EVENT, type PluginPanelDetail, PluginPanelView } from "./p
 import { PLUGIN_WINDOW_EVENT, PluginPanel, type PluginWindowDetail } from "./plugin-screen";
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
-import { nameOf, RunScreen, StepScreen } from "./run";
 import { ScreenWindow } from "./screen-window";
 import { SessionPlace } from "./session-place";
 import { ProjectSettingsScreen } from "./settings";
@@ -675,35 +674,12 @@ function Center(props: {
     case "worker":
       return <SessionPlace route={route} data={data} filter={props.filter} />;
     case "run":
-    case "step": {
-      if (runProject !== undefined && runProject !== project) {
+    case "step":
+      // A run's old address (`#/run/<id>`, a step's page) opens the run's feed: one screen for a run (TASK-PSJR).
+      if (runProject === undefined || runProject !== project) {
         return <p class="ws-faint ws-pad">Opening…</p>;
       }
-      const session = runs.get(project ?? "")?.sessions.find((s) => s.id === route.id);
-      return (
-        <div class="ws-view ws-embed" id="ws-run" data-run={route.id}>
-          {route.kind === "step" ? (
-            <StepScreen
-              key={`${project}:${route.id}:${route.index}`}
-              id={route.id}
-              project={project}
-              index={route.index}
-              title={nameOf(session)}
-            />
-          ) : (
-            <RunScreen
-              key={`${project}:${route.id}`}
-              id={route.id}
-              project={project}
-              session={session}
-              me={me}
-              now={data.now}
-              notify={data.notify}
-            />
-          )}
-        </div>
-      );
-    }
+      return <RunAddress project={runProject} runId={route.id} />;
     case "work":
       if (route.project !== project) return <p class="ws-faint ws-pad">Opening…</p>;
       return (
@@ -1121,6 +1097,14 @@ function PhoneBar(props: {
  * muted, and the middle shows `pending` (the desktop's notice of the node). `node` names the node shown: what reads
  * it is drawn afresh for another one, and the windows of the one before are closed; the frame is not drawn again.
  */
+/** An old address of a run: it is replaced by the run's feed, so the window keeps one screen for a run. */
+function RunAddress(props: { project: string; runId: string }) {
+  useEffect(() => {
+    location.replace(workHash(props.project, props.runId));
+  }, [props.project, props.runId]);
+  return <p class="ws-faint ws-pad">Opening…</p>;
+}
+
 export function Workspace(props: {
   data?: (NodeData & { me: Me }) | undefined;
   empty?: boolean;
