@@ -49,6 +49,10 @@ export interface FakePull {
   mergeable: boolean | null;
   html_url: string;
   requested_reviewers?: { login: string }[];
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+  commits?: number;
 }
 
 export interface FakeGitHubState {
@@ -369,9 +373,13 @@ export function startFakeGitHub(o: { serve?: boolean } = {}): FakeGitHub {
     // ── pull requests
     if (rest === "/pulls" && req.method === "GET") {
       const head = url.searchParams.get("head");
+      const state = url.searchParams.get("state") ?? "open";
       const list = s.pulls.filter(
-        (p) => p.state === "open" && (head === null || `${s.owner}:${p.head.ref}` === head),
+        (p) =>
+          (state === "all" || p.state === state) &&
+          (head === null || `${s.owner}:${p.head.ref}` === head),
       );
+      if (state === "all") list.reverse();
       return json(200, list);
     }
     if (rest === "/pulls" && req.method === "POST") {

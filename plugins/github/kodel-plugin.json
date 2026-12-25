@@ -5,7 +5,7 @@
   "entry": "plugin.ts",
   "title": "GitHub",
   "description": "Connects Kodel to GitHub: issues become tasks, runs end in pull requests, and agents work with pull requests and CI.",
-  "categories": ["tasks", "tools", "steps", "ui"],
+  "categories": ["tasks", "tools", "steps", "checks", "ui"],
   "auth": [{ "name": "github", "provider": "github", "title": "GitHub" }],
   "permissions": {
     "network": [
@@ -14,7 +14,8 @@
       "*.actions.githubusercontent.com",
       "*.blob.core.windows.net"
     ],
-    "push": true
+    "push": true,
+    "links": [{ "host": "github.com", "any_path": true }, { "option": "web_host" }]
   },
   "options": {
     "type": "object",
@@ -50,8 +51,18 @@
       "name": "pr_get",
       "explicit": true,
       "read_only": true,
-      "description": "The pull request of your run's branch: number, link, state, base, draft, whether it merges, and whether its head is your HEAD. No pull request yet: { pull_request: null }.",
-      "input": { "type": "object", "properties": {} }
+      "description": "The pull request of your run's branch: number, link, title, state, base, draft, whether it merges, its size (additions, deletions, changed_files, commits) and whether its head is your HEAD. No pull request yet: { pull_request: null }.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
+        }
+      }
     },
     {
       "name": "pr_open",
@@ -108,18 +119,37 @@
       "name": "ci_status",
       "explicit": true,
       "read_only": true,
-      "description": "The checks of the code host on your HEAD: name, status, conclusion, whether the branch requires it. Answers at once, without waiting.",
-      "input": { "type": "object", "properties": {} }
+      "description": "The checks of the code host on your HEAD: name, status, conclusion, whether the branch requires it, when it started and ended, its one line. Answers at once, without waiting.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
+        }
+      }
     },
     {
       "name": "ci_logs",
       "explicit": true,
       "read_only": true,
       "timeout_s": 120,
-      "description": "The tails of the logs of the failed checks on your HEAD (at most 64 KB each); one check by its name.",
+      "description": "The tails of the logs of the failed checks on your HEAD (at most 64 KB each); with check, the log of that one check, whatever its state; with tail, only the last lines of each.",
       "input": {
         "type": "object",
-        "properties": { "check": { "type": "string", "minLength": 1, "maxLength": 255 } }
+        "properties": {
+          "check": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "tail": { "type": "integer", "minimum": 1, "maximum": 500 },
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
+        }
       }
     },
     {
@@ -129,12 +159,37 @@
       "input": { "type": "object", "properties": {} }
     }
   ],
+  "checks": [
+    {
+      "name": "ci",
+      "description": "CI on the run's HEAD, which its pull request must point at: waits while the checks that count run, passes when they are green.",
+      "timeout_s": 120,
+      "params": {
+        "type": "object",
+        "properties": {
+          "require": {
+            "type": "string",
+            "title": "Green means",
+            "description": "required: the checks the branch requires, when it requires some; all: every check.",
+            "enum": ["required", "all"],
+            "default": "required"
+          },
+          "no_ci": {
+            "type": "string",
+            "title": "A commit with no checks",
+            "enum": ["pass", "fail"],
+            "default": "fail"
+          }
+        }
+      }
+    }
+  ],
   "steps": [
     {
       "name": "pr",
       "base": "agent",
       "title": "Pull request",
-      "description": "The agent opens or updates the pull request of the run; the engine checks it points at the run's HEAD and waits for its CI.",
+      "description": "The agent opens or updates the pull request of the run; the engine checks it points at the run's HEAD, and the check github.ci waits for its CI.",
       "settings": {
         "type": "object",
         "properties": {
@@ -190,6 +245,15 @@
         "self.ci_logs",
         "self.ci_rerun"
       ]
+    }
+  ],
+  "step_cards": [
+    {
+      "name": "pr",
+      "title": "Pull request",
+      "html": "ui/pr.html",
+      "kit": 1,
+      "when": { "step_kinds": ["github.pr"] }
     }
   ],
   "run_sections": [

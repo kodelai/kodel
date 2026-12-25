@@ -30,8 +30,11 @@ export type FrameStep =
   | { do: "call"; id: number; tool: string; args: Record<string, unknown> }
   /** A `kodel://` place of this plugin, inside the window. */
   | { do: "kodel_link"; href: string }
-  /** A web address the plugin may open, after the person read the whole of it. */
-  | { do: "confirm_open"; href: string }
+  /**
+   * A web address the plugin may open (`permissions.links`, which the person granted with the plugin): it opens on the
+   * person's click in the page, never on the page's own.
+   */
+  | { do: "open_link"; href: string }
   | { do: "title"; text: string | undefined }
   | { do: "hidden"; hidden: boolean }
   | { do: "height"; h: number }
@@ -132,6 +135,6 @@ export class FrameSession {
       options: this.page?.link_options ?? {},
     });
     if ("problem" in checked) return [];
-    return [{ do: "confirm_open", href: checked.href }];
+    return [{ do: "open_link", href: checked.href }];
   }
 }

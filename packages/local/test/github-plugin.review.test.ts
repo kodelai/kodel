@@ -110,7 +110,8 @@ function harness(
         code = c;
       },
     },
-    tools: { handle: () => {} },
+    tools: { handle: () => {}, result: (r: unknown) => r },
+    checks: { handle: () => {} },
     steps: { define: () => {} },
   };
   plugin.setup(host as never);

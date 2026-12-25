@@ -29,6 +29,7 @@ import type {
   CheckContext,
   CheckFailure,
   CheckSpec,
+  CheckState,
   DynamicTool,
   ExecResult,
   FetchedBase,
@@ -199,11 +200,17 @@ export interface TestHost {
   readonly manifest: PluginManifest;
   /** The checked options, defaults filled in. */
   readonly options: Readonly<Record<string, unknown>>;
-  callTool(name: string, args?: Record<string, unknown>, o?: { run?: TestRun }): Promise<unknown>;
+  /** A tool's call, by an agent unless `caller` says otherwise (`view`: a call of the plugin's page). */
+  callTool(
+    name: string,
+    args?: Record<string, unknown>,
+    o?: { run?: TestRun; caller?: Caller },
+  ): Promise<unknown>;
   callCheck(
     name: string,
     params?: Record<string, unknown>,
-    o?: { run?: TestRun },
+    /** `check`: what the engine kept between its asks (`ctx.check`), for a check asked again; the first ask by default. */
+    o?: { run?: TestRun; check?: Partial<CheckState> },
   ): Promise<CheckOutcome>;
   callStep(
     name: string,
@@ -936,7 +943,7 @@ export async function createTestHost(
       return await call(
         (decl.timeout_s ?? LIMITS.tool_timeout_s) * 1000,
         `tool ${name}`,
-        (signal) => fn(Object.freeze(a.options), callCtx(signal, co.run)),
+        (signal) => fn(Object.freeze(a.options), callCtx(signal, co.run, co.caller)),
       );
     },
     async callCheck(name, params = {}, co = {}) {
@@ -961,6 +968,7 @@ export async function createTestHost(
               waited_s: 0,
               poll: 1,
               previous_facts: Object.freeze({ ...stepFacts }),
+              ...co.check,
             }),
           });
           return fn(Object.freeze(p.options), ctx);
