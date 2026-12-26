@@ -72,6 +72,7 @@ class Usage {
   private opened = false;
   private agreed = false;
   private waiting = false;
+  private blocker: string | undefined;
   private shown: { run: string; outcome: Outcome } | undefined;
   private readonly results = new Set<string>();
   private readonly listeners = new Set<() => void>();
@@ -259,6 +260,17 @@ class Usage {
     this.runResult();
   }
 
+  /** Why the board starts nothing, while it says so; kept like the run, and told after the place it is shown at. */
+  boardBlocked(code: string | undefined): void {
+    this.blocker = code;
+    if (code !== undefined) setTimeout(() => this.tellBlocker(), 0);
+  }
+
+  private tellBlocker(): void {
+    if (this.blocker !== undefined && this.tracker.on)
+      this.tracker.errorShown(this.blocker, "board");
+  }
+
   private runResult(): void {
     if (this.shown === undefined || !this.tracker.on) return;
     const { run, outcome } = this.shown;
@@ -326,6 +338,7 @@ class Usage {
       this.tracker.track("app_opened", { first: this.first });
     }
     this.runResult();
+    this.tellBlocker();
   }
 
   private async send(id: string, events: UsageEvent[], leaving: boolean): Promise<SendResult> {
