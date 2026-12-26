@@ -41,6 +41,7 @@ import {
 import {
   type BoundSocket,
   bindSessionSocket,
+  CLOSE_MAX_MS,
   type SocketBinder,
   type SocketRoots,
   socketHash,
@@ -460,10 +461,10 @@ export interface PtyHolderParts {
 }
 
 /**
- * Longer than the second after which a closed stream that the peer does not read is destroyed
- * (`socketStream`), so the wait ends by itself.
+ * Longer than a closed stream lives at most (`socketStream`: a second for a peer that does not read, `CLOSE_MAX_MS`
+ * for a slow one), so the wait ends by itself.
  */
-export const ATTACH_FLUSH_MS = 1_500;
+export const ATTACH_FLUSH_MS = CLOSE_MAX_MS + 500;
 
 export interface PtyHolderContext {
   input: HolderInput;

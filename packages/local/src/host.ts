@@ -283,6 +283,7 @@ import {
 } from "./plugins/step-runner";
 import type { PluginSteps } from "./plugins/steps";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
+import { canonicalRoot } from "./project-locate";
 import { projectRemote } from "./project-remote";
 import {
   addRepositoryToWorkspace,
@@ -1176,6 +1177,9 @@ const withKnownSecrets =
 /** How long a start waits for another start of the same task that prepares its workspace (TASK-8K3T). */
 const START_PREPARE_WAIT_MS = 3 * 60 * 60_000;
 
+/** How long the canonical root of the project is taken as found (`LocalHost.checkoutRoot`). */
+const CHECKOUT_ROOT_MS = 10_000;
+
 export class LocalHost {
   readonly store: FileStore;
   readonly snapshotter: Snapshotter;
@@ -1200,6 +1204,20 @@ export class LocalHost {
    * the answers of a completion or a take are worked out without it, and must not flip the mode.
    */
   readonly declaredSubagents = new Map<string, SubagentsDeclaration>();
+  private checkout: { root: Promise<string>; at: number } | undefined;
+
+  /**
+   * The canonical root of the project, kept for a moment: every answer of every run needs it, and finding it runs git
+   * up to three times (a look of `kodel monitor` over many open runs spent nearly all its time there).
+   */
+  checkoutRoot(): Promise<string> {
+    const at = performance.now();
+    if (this.checkout === undefined || at - this.checkout.at > CHECKOUT_ROOT_MS) {
+      const { root, environment } = this.options;
+      this.checkout = { root: canonicalRoot(root, environment ?? process.env), at };
+    }
+    return this.checkout.root;
+  }
   readonly usage: UsageWriter;
   readonly toolCalls: ToolCallsWriter;
   /** What the writers of this host found about where a run begins in a log: searched once, not once per writer. */
@@ -2290,7 +2308,8 @@ export class LocalRun {
     const forced = options.agentHints?.wait;
     // The steps of a fork held at once are the person's setting at the host, not the repository's: settings that
     // cannot be read leave the default, as a bad config does.
-    const { limits } = await readAgentLimits(options.root, options.environment ?? process.env);
+    const env = options.environment ?? process.env;
+    const { limits } = await readAgentLimits(options.root, env, await this.host.checkoutRoot());
     try {
       const config = await loadConfig(storeRoot);
       return {

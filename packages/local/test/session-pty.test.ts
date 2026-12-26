@@ -40,6 +40,7 @@ import { readStatus } from "../src/session-records";
 import {
   type BoundSocket,
   bindSessionSocket,
+  CLOSE_MAX_MS,
   type SocketBinder,
   socketHash,
 } from "../src/session-socket";
@@ -846,10 +847,10 @@ describe("pty holder, fake terminal", () => {
     release();
     expect(await world.done).toBe(0);
     expect(status().state).toBe("exited");
-    // a bounded wait, longer than the second a closed stream gives a peer that does not read
+    // a bounded wait, longer than a closed stream gives a peer that is slow to read
     expect(world.binder.state.flushes).toEqual([ATTACH_FLUSH_MS]);
-    expect(ATTACH_FLUSH_MS).toBeGreaterThan(1_000);
-    expect(ATTACH_FLUSH_MS).toBeLessThanOrEqual(2_000);
+    expect(ATTACH_FLUSH_MS).toBeGreaterThan(CLOSE_MAX_MS);
+    expect(ATTACH_FLUSH_MS).toBeLessThanOrEqual(6_000);
   });
 
   test("tA_pty_final_record_drops_sock: after an exit, a signal, a stop and a timeout", async () => {
