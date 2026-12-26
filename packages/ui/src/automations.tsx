@@ -312,8 +312,15 @@ export function AutomationPanel(props: { at: WinRef; data: NodeData }) {
 }
 
 /** One line of the history. */
-function HistoryRow(props: { start: AutomationStartView; zone: string; now: number }) {
-  const { start: s, zone, now } = props;
+/** A start, named as its session is in the left column; its result in one line, whole in its panel. */
+function HistoryRow(props: {
+  start: AutomationStartView;
+  name: string;
+  zone: string;
+  now: number;
+}) {
+  const { start: s, name, zone, now } = props;
+  const line = lineOf(s);
   const mark = markOf(s);
   const left = leftWords(s.counts);
   const cost = costWords(s);
@@ -331,7 +338,10 @@ function HistoryRow(props: { start: AutomationStartView; zone: string; now: numb
       <a href={automationHash(s.automation, s.id)}>
         <StartMark mark={mark} />
         <span>
-          <span class={`au-line${s.fresh === true ? " fresh" : ""}`}>{lineOf(s)}</span>
+          <span class={`au-line${s.fresh === true ? " fresh" : ""}`}>{name}</span>
+          <span class="au-result" title={line}>
+            {line}
+          </span>
           <span class="au-facts">{facts.join(" · ")}</span>
           {left.length > 0 ? <span class="au-left">{left.join(" · ")}</span> : null}
         </span>
@@ -455,7 +465,9 @@ function OnePanel(props: { id: string; data: NodeData }) {
         {starts.length === 0 ? (
           <p class="ws-faint">It has not started yet.{blocked ? "" : " Try it with Run now."}</p>
         ) : (
-          starts.map((s) => <HistoryRow key={s.id} start={s} zone={zone} now={data.now} />)
+          starts.map((s) => (
+            <HistoryRow key={s.id} start={s} name={a.name} zone={zone} now={data.now} />
+          ))
         )}
         {more ? (
           <button

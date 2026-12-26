@@ -11518,13 +11518,17 @@ a.ws-src-kind {
 .au-fire .au-mark {
   margin-top: 3px;
 }
-.au-line {
-  display: -webkit-box;
+.au-line,
+.au-result {
+  display: block;
   overflow: hidden;
   font-size: 13.5px;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.au-result {
+  margin-top: 1px;
+  font-size: 12.5px;
 }
 .au-line.fresh {
   font-weight: 600;
