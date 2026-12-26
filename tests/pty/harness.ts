@@ -165,6 +165,12 @@ export const realPtyTests = () => {
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** What was seen, short enough for a log: a terminal may have shown megabytes. */
+const shortly = (text: string): string =>
+  text.length <= 4_000
+    ? JSON.stringify(text)
+    : `${JSON.stringify(text.slice(0, 1_000))} ... ${text.length} characters ... ${JSON.stringify(text.slice(-3_000))}`;
+
 /** Waits until `check` answers something, or fails with what was seen. */
 export async function until<T>(
   check: () => T | undefined | false | Promise<T | undefined | false>,
@@ -177,7 +183,7 @@ export async function until<T>(
     const value = await check();
     if (value !== undefined && value !== false) return value;
     if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}\n--- seen ---\n${JSON.stringify(seen())}`);
+      throw new Error(`timed out waiting for ${what}\n--- seen ---\n${shortly(seen())}`);
     }
     await sleep(25);
   }

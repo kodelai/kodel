@@ -47,7 +47,14 @@ export async function projectHome(
   root: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<ProjectHome> {
-  const real = await canonicalRoot(root, env);
+  return projectHomeAt(await canonicalRoot(root, env), env);
+}
+
+/** `projectHome` for a root that is canonical already (`canonicalRoot`, which asks git). */
+async function projectHomeAt(
+  real: string,
+  env: Record<string, string | undefined>,
+): Promise<ProjectHome> {
   let base: string | undefined;
   try {
     base = resolveBase(env);
@@ -207,14 +214,19 @@ export async function settingsStamp(
 
 /**
  * The limits of the project's agents at the host (`agents` of its settings): the defaults with the reason when the
- * settings cannot be read, so a caller decides whether to go on with them or to stop.
+ * settings cannot be read, so a caller decides whether to go on with them or to stop. A caller that reads them often
+ * hands in the root as `canonicalRoot` gave it: finding it runs git.
  */
 export async function readAgentLimits(
   root: string,
   env: Record<string, string | undefined> = process.env,
+  canonical?: string,
 ): Promise<{ limits: ProjectAgentLimits; problem?: string }> {
   try {
-    return { limits: (await readProjectSettings(await projectHome(root, env))).agents };
+    const home = await (canonical === undefined
+      ? projectHome(root, env)
+      : projectHomeAt(canonical, env));
+    return { limits: (await readProjectSettings(home)).agents };
   } catch (error) {
     return {
       limits: { ...DEFAULT_AGENT_LIMITS },
