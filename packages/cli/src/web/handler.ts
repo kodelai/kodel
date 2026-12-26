@@ -56,6 +56,9 @@ import {
   checkCardNote,
   type Decider,
   effortSchema,
+  FEEDBACK_DRAFT_ID_PATTERN,
+  FEEDBACK_MESSAGE_MAX,
+  FEEDBACK_TYPES,
   type ForcedWarning,
   isRightName,
   KodelError,
@@ -159,6 +162,7 @@ import {
   CATALOG_ROUTES,
   CONNECTOR_ROUTES,
   DICTATION_ROUTES,
+  FEEDBACK_ROUTES,
   INSTALLED_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
@@ -1246,6 +1250,16 @@ const connectorGrantBody = z
       .max(64)
       .optional(),
   })
+  .strict();
+const feedbackBody = z
+  .object({
+    type: z.enum(FEEDBACK_TYPES),
+    message: z.string().trim().min(1).max(FEEDBACK_MESSAGE_MAX),
+    draft: z.string().regex(FEEDBACK_DRAFT_ID_PATTERN).optional(),
+  })
+  .strict();
+const feedbackReplyBody = z
+  .object({ text: z.string().trim().min(1).max(FEEDBACK_MESSAGE_MAX) })
   .strict();
 const devPluginCreateBody = z
   .object({
@@ -4905,6 +4919,51 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  /** The feedback to the kodel developers (`docs/feedback.md`): the person's; the audit says which, never what. */
+  const feedbackRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const feedback = source.feedback?.();
+    if (!feedback) return fail(404, "not_found", "This node sends no feedback.");
+    const id = params.request ?? "";
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) return fail(r.status, r.code, r.message);
+      if (line) options.audit(`${callerOf(device, request)} ${line}`);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...redactAll(view, redactText) });
+    };
+    const bad = () => fail(400, "bad_request", "The request does not say what to send.");
+    switch (key) {
+      case "GET /v1/node/feedback":
+        return answer(await feedback.list(request.query.get("look") === "1"));
+      case "POST /v1/node/feedback": {
+        const body = parseStrict(feedbackBody, request.body);
+        if (!body) return bad();
+        const { draft, ...rest } = body;
+        const sent = await feedback.send({ ...rest, ...(draft === undefined ? {} : { draft }) });
+        return answer(
+          sent,
+          sent.ok ? `sent feedback ${sent.request.id} to the kodel developers` : undefined,
+        );
+      }
+      case "DELETE /v1/node/feedback/drafts/{draft}":
+        return answer(await feedback.discard(params.draft ?? ""), "discarded a draft of feedback");
+      case "GET /v1/node/feedback/{request}":
+        return answer(await feedback.open(id));
+      case "DELETE /v1/node/feedback/{request}":
+        return answer(await feedback.remove(id), `deleted feedback ${id}`);
+      case "POST /v1/node/feedback/{request}/messages": {
+        const body = parseStrict(feedbackReplyBody, request.body);
+        if (!body) return bad();
+        return answer(await feedback.reply(id, body.text), `replied in feedback ${id}`);
+      }
+    }
+    return fail(404, "not_found", "No such thing.");
+  };
+
   /**
    * The plugins developed on the node (TASK-YX58): what `kodel plugin dev|diff|accept|versions` do, and the
    * conversations with the agent that develops one. The person's: an acceptance names the device.
@@ -5914,6 +5973,7 @@ export function createHandler(options: HandlerOptions): Handler {
         return await skillProposalRoute(key, request, device, params);
       }
       if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
+      if (FEEDBACK_ROUTES.has(key)) return await feedbackRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
@@ -5952,6 +6012,18 @@ export function createHandler(options: HandlerOptions): Handler {
           );
         }
         return attachAnswer(done, redactText);
+      }
+      if (key === "POST /v1/node/feedback/{request}/files") {
+        const feedback = source.feedback?.();
+        if (!feedback) return fail(404, "not_found", "This node sends no feedback.");
+        const message = request.query.get("message");
+        const done = await feedback.attach(params.request ?? "", name, body, {
+          ...(message === null ? {} : { message }),
+          ...(opts.declared === undefined ? {} : { declared: opts.declared }),
+        });
+        if (!done.ok) return fail(done.status, done.code, done.message);
+        options.audit(`device ${device.id} sent a file with feedback ${params.request}`);
+        return json(200, { ok: true, attachment: done.attachment });
       }
       if (key === "POST /v1/managers/{manager}/attachments") {
         const service: ManagerService | undefined = source.managers?.();

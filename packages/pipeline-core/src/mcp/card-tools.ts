@@ -19,6 +19,7 @@ import {
   TASK_KEY_PATTERN,
   type TaskCardRow,
 } from "../cards";
+import type { ErrorCode } from "../errors";
 import { historyScrub } from "../history-view";
 import type { ManagerHost } from "../manager-view";
 import { redactText } from "../redact";
@@ -73,6 +74,11 @@ export const CARD_TOOL_SPECS: readonly CardToolSpec[] = [
     title: "Show the person a skill you proposed",
     description: `Use it when the person asks again about a skill you proposed (skill_propose_change shows it already). Shows the proposal as a card; the person opens it to read the text and its difference from the skill as it is, and accepts or discards it there. Refused when they already decided. ${AFTER}`,
   },
+  {
+    name: "show_feedback_draft",
+    title: "Show the person feedback you drafted",
+    description: `Use it when the person asks again about feedback you drafted (feedback_propose shows it already). Shows the draft as a card the person sends, edits or discards. Refused once they decided. ${AFTER}`,
+  },
 ];
 
 /** One project as a card reads it: the manager's reads and, when its tasks are on, its task service. */
@@ -93,6 +99,8 @@ export interface CardReads {
   settingsProposal?(id: string): Promise<CardSnapshot<"show_settings_proposal"> | undefined>;
   /** A skill's proposal as its card shows it, or nothing when it is gone (accepted or discarded). */
   skillProposal?(id: string): Promise<CardSnapshot<"show_skill_proposal"> | undefined>;
+  /** Feedback an agent drafted, or nothing once the person sent or discarded it. */
+  feedbackDraft?(id: string): Promise<CardSnapshot<"show_feedback_draft"> | undefined>;
   signal?: AbortSignal;
 }
 
@@ -753,6 +761,39 @@ async function proposalCard(
   };
 }
 
+async function feedbackCard(
+  args: CardArgs<"show_feedback_draft">,
+  reads: CardReads,
+): Promise<Answer> {
+  const refused = (code: ErrorCode, message: string, issues?: unknown[]): Answer => ({
+    ok: false,
+    failure: failure(code, message, issues),
+  });
+  if (reads.feedbackDraft === undefined) {
+    return refused("HISTORY_UNAVAILABLE", "this node keeps no drafts of feedback");
+  }
+  const found = await reads.feedbackDraft(args.draft);
+  // Whether it was sent is the person's to say: the agent is told only that they decided.
+  if (found === undefined) {
+    return refused("INVALID_ARGUMENTS", `no draft ${args.draft} waits: the person decided on it`);
+  }
+  const snapshot = checkCardSnapshot("show_feedback_draft", found);
+  if (!snapshot.ok) return refused("INVALID_ARGUMENTS", snapshot.message, snapshot.issues);
+  return {
+    ok: true,
+    resolved: {
+      show: {
+        tool: "show_feedback_draft",
+        uri: CARD_URIS.show_feedback_draft,
+        args,
+        snapshot: snapshot.value,
+      },
+      text: `Shown to the person: the draft ${args.draft}. They send, edit or discard it in the card; nothing is sent until they do.`,
+      structured: {},
+    },
+  };
+}
+
 async function settingsCard(
   args: CardArgs<"show_settings_proposal">,
   reads: CardReads,
@@ -865,6 +906,9 @@ export async function resolveCard(
       break;
     case "show_skill_proposal":
       answer = await skillCard(checked.value as CardArgs<"show_skill_proposal">, reads);
+      break;
+    case "show_feedback_draft":
+      answer = await feedbackCard(checked.value as CardArgs<"show_feedback_draft">, reads);
       break;
   }
   return answer.ok ? answer : answer.failure;

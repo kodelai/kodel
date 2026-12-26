@@ -26,6 +26,10 @@ import {
   type CardSnapshot,
   type CardTool,
   connectorRight,
+  FEEDBACK_DRAFTED_NOTE,
+  FEEDBACK_PROPOSE_DESCRIPTION,
+  FEEDBACK_PROPOSE_TOOL,
+  type FeedbackType,
   failure,
   isCardTool,
   KodelError,
@@ -53,6 +57,7 @@ import {
   CARD_TOOL_SPECS,
   type CardProject,
   decisionTools,
+  feedbackProposeShape,
   HISTORY_TOOLS,
   invokeManagerTool,
   invokeTaskTool,
@@ -127,6 +132,10 @@ export interface ManagerNodeDeps {
   connectors?: ServedConnectors;
   /** Keeps a proposal of a plugin for the person (TASK-YX58); without it the tool refuses. */
   proposePlugin?(input: ProposePluginInput): Promise<{ id: string }>;
+  /** Keeps a draft of feedback about kodel for the person to send (`docs/feedback.md`); without it the tool refuses. */
+  proposeFeedback?(input: { type: FeedbackType; message: string }): Promise<{ id: string }>;
+  /** A draft as its card shows it, or nothing once the person decided; without it `show_feedback_draft` refuses. */
+  feedbackDraft?(id: string): Promise<CardSnapshot<"show_feedback_draft"> | undefined>;
   /** Keeps a proposal of a skill for the person (`docs/skills.md`); without it the tool refuses. */
   proposeSkill?(input: ProposeSkillInput): Promise<{ id: string }>;
   /** The skills of the node or of a project as their folders are now; without it `skill_read` refuses. */
@@ -404,6 +413,7 @@ export const MANAGER_NODE_TOOL_NAMES: readonly string[] = [
   ...MANAGER_TOOLS.map((tool) => tool.name),
   MANAGER_PROJECTS_TOOL,
   MANAGER_PROPOSE_PLUGIN_TOOL,
+  FEEDBACK_PROPOSE_TOOL,
   SKILL_PROPOSE_TOOL,
   SKILL_READ_TOOL,
   ...SETTINGS_TOOLS,
@@ -445,10 +455,10 @@ const TASK_FAN_OUT = new Set(["task_list"]);
  * there is no capability to ask.
  */
 export const CARDS_INSTRUCTIONS =
-  "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. `manager_propose_plugin` shows its proposal as a card itself; `show_plugin_proposal` with its id shows it again; so does `settings_propose_change`, and `show_settings_proposal` with its id (`sp_…`) shows that one again; so does `skill_propose_change`, and `show_skill_proposal` with its id (`skp_…`). Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
+  "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. `manager_propose_plugin` shows its proposal as a card itself; `show_plugin_proposal` with its id shows it again; so does `settings_propose_change`, and `show_settings_proposal` with its id (`sp_…`) shows that one again; so does `skill_propose_change`, and `show_skill_proposal` with its id (`skp_…`); so does `feedback_propose`, and `show_feedback_draft` with its id (`fd_…`). Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
 
 export const managerNodeInstructions = (): string =>
-  `${MANAGER_NODE_RULES}\n\n${VOICE_RULE}\n\nWhen a plugin would help (tools for agents, a tracker, a code host), propose it with \`${MANAGER_PROPOSE_PLUGIN_TOOL}\`: the person decides whether to develop it. When the same guidance for a kind of work keeps being given, or the person asks for a skill, propose one with \`${SKILL_PROPOSE_TOOL}\`: the person accepts it before any agent is given it. To change a skill, read it first with \`${SKILL_READ_TOOL}\` (without \`name\` it lists the skills) and propose its whole new \`SKILL.md\` body; the files you do not name are kept.\n\n${SETTINGS_INSTRUCTIONS}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`, \`pipeline_decide_gate\` under \`decisions.agent.gate\`, \`pipeline_accept_change\` under \`decisions.agent.pipeline_change\`, \`pipeline_answer_question\` under \`decisions.agent.answer_question\` and \`manager_cancel_run\` under \`decisions.agent.cancel_run\`, each only when the person told you to in this chat. The history (\`history_*\`) and the pipelines (\`pipeline_list\`, \`pipeline_resolve\`, \`pipeline_docs\`, the attachments) of a project are read with \`project\` too. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${CARDS_INSTRUCTIONS}\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
+  `${MANAGER_NODE_RULES}\n\n${VOICE_RULE}\n\nWhen a plugin would help (tools for agents, a tracker, a code host), propose it with \`${MANAGER_PROPOSE_PLUGIN_TOOL}\`: the person decides whether to develop it. When the same guidance for a kind of work keeps being given, or the person asks for a skill, propose one with \`${SKILL_PROPOSE_TOOL}\`: the person accepts it before any agent is given it. To change a skill, read it first with \`${SKILL_READ_TOOL}\` (without \`name\` it lists the skills) and propose its whole new \`SKILL.md\` body; the files you do not name are kept. When kodel itself misbehaved, or the person has something to tell its developers, draft it with \`${FEEDBACK_PROPOSE_TOOL}\`: the person sends it.\n\n${SETTINGS_INSTRUCTIONS}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`, \`pipeline_decide_gate\` under \`decisions.agent.gate\`, \`pipeline_accept_change\` under \`decisions.agent.pipeline_change\`, \`pipeline_answer_question\` under \`decisions.agent.answer_question\` and \`manager_cancel_run\` under \`decisions.agent.cancel_run\`, each only when the person told you to in this chat. The history (\`history_*\`) and the pipelines (\`pipeline_list\`, \`pipeline_resolve\`, \`pipeline_docs\`, the attachments) of a project are read with \`project\` too. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${CARDS_INSTRUCTIONS}\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
 
 /** One call, whole: the answer the model reads. Never throws for a bad call. */
 export async function callManagerNodeTool(
@@ -531,6 +541,33 @@ export async function callManagerNodeTool(
         next: card.ok
           ? "It is shown to the person as a card, where they start developing it with an agent or dismiss it; the Plugins window of kodel lists it too. Say in a sentence why you propose it; do not repeat the card. Nothing is built until they start it."
           : "The person sees it in the Plugins window of kodel, where they start developing it with an agent or dismiss it. Tell them in a sentence what you proposed and why; nothing is built until they start it.",
+      };
+    }
+    if (name === FEEDBACK_PROPOSE_TOOL) {
+      if (deps.proposeFeedback === undefined) {
+        return failure("HISTORY_UNAVAILABLE", "this node keeps no drafts of feedback");
+      }
+      const parsed = z.object(feedbackProposeShape).strict().safeParse(raw);
+      if (!parsed.success) {
+        return failure(
+          "INVALID_ARGUMENTS",
+          parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+        );
+      }
+      const kept = await deps.proposeFeedback(parsed.data);
+      const card = await callCardTool(
+        deps,
+        projects,
+        "show_feedback_draft",
+        { draft: kept.id },
+        signal,
+      );
+      return {
+        ok: true,
+        status: "drafted",
+        draft: kept.id,
+        card: card.ok ? "shown" : "not shown",
+        note: FEEDBACK_DRAFTED_NOTE,
       };
     }
     if (name === SKILL_READ_TOOL) {
@@ -771,6 +808,7 @@ async function callCardTool(
     },
     ...(deps.pluginProposal === undefined ? {} : { pluginProposal: deps.pluginProposal }),
     ...(deps.skillProposal === undefined ? {} : { skillProposal: deps.skillProposal }),
+    ...(deps.feedbackDraft === undefined ? {} : { feedbackDraft: deps.feedbackDraft }),
     ...(deps.settings === undefined
       ? {}
       : {
@@ -945,6 +983,18 @@ export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
         text(
           await callManagerNodeTool(deps, MANAGER_PROPOSE_PLUGIN_TOOL, args, extra.signal),
         )) as never,
+    );
+  if (lists(FEEDBACK_PROPOSE_TOOL))
+    server.registerTool(
+      FEEDBACK_PROPOSE_TOOL,
+      {
+        title: "Draft feedback for the kodel developers",
+        description: FEEDBACK_PROPOSE_DESCRIPTION,
+        inputSchema: z.object(feedbackProposeShape).strict(),
+        annotations: { readOnlyHint: false, idempotentHint: false },
+      } as never,
+      (async (args: Record<string, unknown>, extra: { signal: AbortSignal }) =>
+        text(await callManagerNodeTool(deps, FEEDBACK_PROPOSE_TOOL, args, extra.signal))) as never,
     );
   if (lists(SKILL_READ_TOOL))
     server.registerTool(

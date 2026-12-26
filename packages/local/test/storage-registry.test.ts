@@ -96,6 +96,8 @@ const ROWS: Record<string, { touches: boolean; args: (runId: string) => Record<s
       touches: true,
       args: () => ({ pipeline: DEMO.replace("name: demo", "name: other"), summary: "s" }),
     },
+    // A draft of feedback is kept on the node, not in the project's store.
+    feedback_propose: { touches: false, args: () => ({ type: "bug", message: "a gate hangs" }) },
     // A plugin is proposed to the node (TASK-YX58), not written in the project's store.
     pipeline_propose_plugin: {
       touches: false,

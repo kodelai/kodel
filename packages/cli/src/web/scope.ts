@@ -161,6 +161,14 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
   // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
   { method: "DELETE", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
+  // Feedback to the kodel developers (`docs/feedback.md`): the person's requests and the agents' drafts.
+  { method: "GET", path: "/v1/node/feedback", auth: "device" },
+  { method: "POST", path: "/v1/node/feedback", auth: "device" },
+  { method: "DELETE", path: "/v1/node/feedback/drafts/{draft}", auth: "device" },
+  { method: "GET", path: "/v1/node/feedback/{request}", auth: "device" },
+  { method: "DELETE", path: "/v1/node/feedback/{request}", auth: "device" },
+  { method: "POST", path: "/v1/node/feedback/{request}/messages", auth: "device" },
+  { method: "POST", path: "/v1/node/feedback/{request}/files", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/proposals", auth: "device" },
   { method: "DELETE", path: "/v1/node/plugins/proposals/{proposal}", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/dev", auth: "device" },
@@ -535,6 +543,15 @@ export const INSTALLED_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}",
   "POST /v1/node/catalog/{plugin}/install",
 ]);
+/** The routes of the feedback to the kodel developers but its upload: answered by `web/feedback.ts`. */
+export const FEEDBACK_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/feedback",
+  "POST /v1/node/feedback",
+  "DELETE /v1/node/feedback/drafts/{draft}",
+  "GET /v1/node/feedback/{request}",
+  "DELETE /v1/node/feedback/{request}",
+  "POST /v1/node/feedback/{request}/messages",
+]);
 /** The routes of the plugins developed on the node: answered by `web/plugin-dev.ts` (TASK-YX58). */
 export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/node/plugins/proposals",
@@ -572,13 +589,14 @@ export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/queue`,
 ]);
 /**
- * The two routes whose body is a file's bytes: the one exception to "a write is JSON". The server asks the handler
+ * The routes whose body is a file's bytes: the one exception to "a write is JSON". The server asks the handler
  * before it reads the body, and the handler reads it as a stream.
  */
 export const UPLOAD_ROUTES: ReadonlySet<RouteKey> = new Set([
   `POST ${W}/attachments`,
   "POST /v1/managers/{manager}/attachments",
   "POST /v1/drafts/{draft}/attachments",
+  "POST /v1/node/feedback/{request}/files",
 ]);
 export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */

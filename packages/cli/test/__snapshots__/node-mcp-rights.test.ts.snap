@@ -25,6 +25,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "pipeline_decide_gate",
   ],
   "local only": [
+    "show_feedback_draft",
     "show_gate",
     "show_inbox",
     "show_plugin_proposal",
@@ -34,6 +35,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "show_tasks",
   ],
   "propose": [
+    "feedback_propose",
     "manager_propose_plugin",
     "pipeline_propose_change",
     "settings_propose_change",

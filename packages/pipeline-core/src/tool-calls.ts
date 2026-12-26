@@ -4,6 +4,7 @@
  * which the agent can edit, so everything here is information only and the report says so (`unverified`): nothing here
  * feeds a check, a route or a gate.
  */
+import { FEEDBACK_PROPOSE_TOOL } from "./feedback";
 import type { JournalRecord, RunState } from "./run";
 import {
   attemptKey,
@@ -75,7 +76,8 @@ export function isOwnTool(name: string): boolean {
   return (
     PIPELINE_TOOL_NAMES.includes(tool) ||
     HISTORY_TOOL_NAMES.includes(tool) ||
-    MANAGER_TOOL_NAMES.includes(tool)
+    MANAGER_TOOL_NAMES.includes(tool) ||
+    tool === FEEDBACK_PROPOSE_TOOL
   );
 }
 

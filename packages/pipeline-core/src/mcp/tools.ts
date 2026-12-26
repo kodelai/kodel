@@ -11,6 +11,12 @@ import {
   ATTACHMENT_TEXT_EXTENSIONS,
   NOT_SCANNED,
 } from "../attachments";
+import {
+  FEEDBACK_MESSAGE_MAX,
+  FEEDBACK_PROPOSE_DESCRIPTION,
+  FEEDBACK_PROPOSE_TOOL,
+  FEEDBACK_TYPES,
+} from "../feedback";
 import { INTERVENE_HINT } from "../intervention";
 import { DEFAULT_WAIT_COMMAND, MAX_WAIT_S, spellWaitCommand } from "../next-step";
 import { RUN_ID_PATTERN } from "../run-id";
@@ -22,6 +28,19 @@ import {
 } from "../service";
 import { MANAGER_TOOL_NAMES, type ServerRole } from "../tool-roles";
 import { START_WORKSPACES } from "../workspace-template";
+
+/** What `feedback_propose` takes, for a run's agent and for a manager. */
+export const feedbackProposeShape = {
+  type: z
+    .enum(FEEDBACK_TYPES)
+    .describe("bug: kodel did something wrong; feature: an idea; feedback: anything else."),
+  message: z
+    .string()
+    .trim()
+    .min(1)
+    .max(FEEDBACK_MESSAGE_MAX)
+    .describe("The whole text, for the developers of kodel. Its first line is the title."),
+} as const;
 
 /**
  * Bump when a tool is renamed, its arguments change or an answer gains a code a client must handle;
@@ -48,8 +67,9 @@ import { START_WORKSPACES } from "../workspace-template";
  * 16: `workspace_open_port`, `workspace_list_ports`, `workspace_close_port` (TASK-WS): the ports of the run's workspace.
  * 18: skills (`docs/skills.md`): `pipeline_skill_read`, `skills` and `skills_instruction` of a step's answer, the
  * `skills` block of `history_stats`, and the code `SKILL_UNAVAILABLE` of `pipeline_start`.
+ * 19: `feedback_propose`: an agent drafts feedback about kodel for the person to send (`docs/feedback.md`).
  */
-export const CONTRACT_VERSION = 18;
+export const CONTRACT_VERSION = 19;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -959,6 +979,25 @@ export const TOOLS: ToolDescriptor[] = [
     idempotent: false,
     run: (service, input) =>
       service.proposePlugin(input as unknown as Parameters<PipelineService["proposePlugin"]>[0]),
+  },
+  {
+    name: FEEDBACK_PROPOSE_TOOL,
+    title: "Draft feedback for the kodel developers",
+    description: FEEDBACK_PROPOSE_DESCRIPTION,
+    shape: {
+      ...feedbackProposeShape,
+      run_id: runId
+        .optional()
+        .describe(
+          "The run it happened in, for the person to see beside the draft. It is not sent.",
+        ),
+    },
+    readOnly: false,
+    idempotent: false,
+    run: (service, input) =>
+      service.proposeFeedback(
+        input as unknown as Parameters<PipelineService["proposeFeedback"]>[0],
+      ),
   },
 ];
 

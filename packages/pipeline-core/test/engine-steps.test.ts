@@ -591,16 +591,17 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     // TASK-YX58), and `pipeline_ask` with the rounds of `pipeline_complete_step` (contract 17, TASK-F8Y4), whose answers
     // may be the person's own words (`other`), and `pipeline_resolve` answering with the text, its `source` and an
     // optional `node` instead of the parsed spec (TASK-D5SR); both still contract 17: not released yet.
+    // `feedback_propose` came with contract 19; without it the values are the ones before.
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
-    expect(CONTRACT_VERSION).toBe(18);
+    expect(CONTRACT_VERSION).toBe(19);
     const hash = (taskLink: boolean) =>
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
-    expect(hash(false)).toBe("8ddf3fee694228ea0575e116a9d7f3b323af80d2568623cd920dd04b196ab853");
-    expect(hash(true)).toBe("15138b69c3fa178d3c731bd0d5672fc7fe939c2c5c975c5b8b477f46b37a5bff");
+    expect(hash(false)).toBe("4cd17f4009c69e03d658c4c4f68861262914572fb9dc346a8ff7fc93d4fb2c05");
+    expect(hash(true)).toBe("572a452cf0c2ddc8551b2ef36c937a8e881702568ea28b910e1aa31c6d4e6cdc");
   });
 
   test("t42_error_codes_unchanged", async () => {

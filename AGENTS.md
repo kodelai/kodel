@@ -172,6 +172,9 @@ This repository adds these rules:
   own for the local engine (`dictation/custom.json`, written only by `kodel dictation command set` at a terminal), and never
   make a call of `/v1/node/dictation…` for them. A call of the window can only choose among the presets kodel lists and a
   model file; it never names a program. The recording calls (`/v1/dictation…`) are the person's, as the voice's are.
+- Feedback to the kodel developers (`docs/feedback.md`) is sent by the person: draft it with `feedback_propose` and say so.
+  Never write `feedback/` in the state base, never make a call of `/v1/node/feedback…`, and never run `kodel feedback --yes`
+  or post to kodel.ai yourself.
 - A release is the person's: never publish one. `bun apps/desktop/scripts/release-local.ts` publishes only after the
   person types the version at a terminal; with `--dry-run` it publishes nothing and is yours to run when asked.
 - `kodel wait <run>` is yours: it only watches and prints one line when the person has decided, so start it

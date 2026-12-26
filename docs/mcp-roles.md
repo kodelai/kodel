@@ -21,7 +21,8 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 **`worker`** works a run: `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step`,
 `pipeline_report_result`, `pipeline_ask` (a question to the person from a step, `docs/questions.md`), `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
 `pipeline_feedback`, `pipeline_propose_change`, `pipeline_propose_plugin` (a plugin for the person to develop,
-`docs/plugins.md`), `pipeline_skill_read` (a skill the run pinned and gives an open step, `docs/skills.md`; only on a
+`docs/plugins.md`), `feedback_propose` (a draft of feedback about kodel, which the person sends or discards,
+`docs/feedback.md`), `pipeline_skill_read` (a skill the run pinned and gives an open step, `docs/skills.md`; only on a
 host whose runs give skills), the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
 attachments), the two CI tools (`pipeline_ci_logs`, the logs of the failed checks of the run's commit, and
@@ -36,7 +37,7 @@ it (`kodel task set`, or through a manager).
 
 A host serves only what it can do (`HostCapabilities` of the host, each on unless it says `false`): without
 `workers` there is no `pipeline_take_step` and the open steps of a fork are done one by one, without `results` no
-`pipeline_report_result`, without `proposals` neither `pipeline_propose_change` nor `pipeline_propose_plugin`, and
+`pipeline_report_result`, without `proposals` neither `pipeline_propose_change` nor `pipeline_propose_plugin` nor `feedback_propose`, and
 without `plan` no `pipeline_plan`. The rules of the instructions follow the same set, so an agent is never told of a
 tool the host would refuse. The node offers all four.
 
@@ -577,6 +578,9 @@ differences are meant:
 - `manager_propose_plugin` proposes a plugin for the person to develop (`docs/plugins.md`, "When an agent proposes a
   plugin"); it needs no right of a project, since nothing is created or started by it, and shows the proposal as a
   card (`show_plugin_proposal` shows it again);
+- `feedback_propose` drafts feedback about kodel for its developers (`docs/feedback.md`); it needs no right of a
+  project, sends nothing, and shows the draft as a card the person sends, edits or discards (`show_feedback_draft`
+  shows it again);
 - `skill_propose_change` proposes a new skill, or a change of one, for a project or for the node (`docs/skills.md`,
   "Proposals"); like a plugin's proposal it needs no right of a project: no agent is given the skill until a person
   accepts it. It shows the proposal as a card (`show_skill_proposal` shows it again), from which the person reads the

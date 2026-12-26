@@ -48,8 +48,10 @@ import {
   openTaskService,
   type ProjectRoot,
   projectStamp,
+  proposeFeedback,
   proposePlugin,
   readEditableSkill,
+  readFeedbackDraft,
   readNodeRecord,
   readPluginProposal,
   readProjectIdentity,
@@ -82,6 +84,8 @@ import {
   type Decider,
   type Decision,
   deadBranchNote,
+  FEEDBACK_MESSAGE_MAX,
+  FEEDBACK_TYPES,
   HostQueue,
   isTerminalState,
   type JournalRecord,
@@ -145,14 +149,7 @@ import type { ServedConnectors } from "./connector-tools";
 import { attachmentLine, describePendingChange } from "./decide-text";
 import { registerDictationCommands } from "./dictation-command";
 import { engineHostOptions } from "./engine-steps";
-import {
-  FEEDBACK_ENDPOINT,
-  FEEDBACK_MESSAGE_MAX,
-  type Fetch,
-  feedbackContext,
-  isFeedbackType,
-  submitFeedback,
-} from "./feedback";
+import { FEEDBACK_ENDPOINT, type Fetch, feedbackContext, submitFeedback } from "./feedback";
 import { formatEffects, formatProposal, formatReport } from "./format";
 import {
   type CommentsChoice,
@@ -1801,6 +1798,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           by: { role: "worker", ...(ask.run_id === undefined ? {} : { run: ask.run_id }) },
         });
       },
+      // A draft of feedback about kodel, for the person to send from the node's window.
+      proposeFeedback: (ask) =>
+        proposeFeedback(resolveBase(env.environment ?? process.env), {
+          type: ask.type,
+          message: ask.message,
+          by: {
+            role: role === "manager" ? "manager" : "worker",
+            ...(ask.run_id === undefined ? {} : { run: ask.run_id }),
+          },
+        }),
       ...(storage === undefined ? {} : { storage, watchStorage: () => resolvePlace(true) }),
       ...(storageError === undefined ? {} : { storageError }),
       agentDecisions: settings.agentDecisions,
@@ -2863,6 +2870,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               proposed_at: p.proposed_at,
             };
       },
+      proposeFeedback: (ask) => proposeFeedback(base, { ...ask, by: { role: "manager" } }),
+      feedbackDraft: async (id) => {
+        const draft = await readFeedbackDraft(base, id);
+        return draft === undefined
+          ? undefined
+          : {
+              id: draft.id,
+              type: draft.type,
+              message: draft.message,
+              by: draft.by.role,
+              created_at: draft.created_at,
+            };
+      },
       proposePlugin: (ask) =>
         proposePlugin(base, {
           ...ask,
@@ -3829,6 +3849,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   voiceKeyName("openai")
                 ],
             });
+            const { createNodeFeedback } = await import("./web/feedback");
+            const feedback = createNodeFeedback({
+              base,
+              version: pkg.version,
+              fetch: globalThis.fetch,
+            });
             // The plugins developed on the node and the sessions that develop them (TASK-YX58).
             let pluginDev: import("./web/plugin-dev").NodePluginDev | undefined;
             if (platform !== "win32") {
@@ -4246,6 +4272,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 voice: () => voice,
                 talks: () => talks,
                 pluginDev: () => pluginDev,
+                feedback: () => feedback,
                 catalog: () => catalogApi,
                 // The add and the remove are refused until the node is made (`adminOnceReady`).
                 settle: (id, want) =>
@@ -6371,11 +6398,17 @@ Examples:
         arg: string | undefined,
         opts: { type: string; message?: string; yes?: boolean; json?: boolean },
       ) => {
-        if (!isFeedbackType(opts.type)) {
+        const type = FEEDBACK_TYPES.find((t) => t === opts.type);
+        if (type === undefined) {
           throw new UserError(`--type is bug, feature or feedback, not "${plain(opts.type)}"`);
         }
         if (opts.message !== undefined && arg !== undefined) {
           throw new UserError("give the text as the argument or as --message, not both");
+        }
+        if (env.environment?.KODEL_ENGINE !== undefined) {
+          throw new UserError(
+            "nothing was sent: an agent kodel started sends no feedback; draft it with feedback_propose, and the person sends it",
+          );
         }
         let text = opts.message ?? arg;
         if (text === "-") {
@@ -6393,7 +6426,7 @@ Examples:
           );
         }
         const input = {
-          type: opts.type,
+          type,
           message: text,
           context: feedbackContext(pkg.version),
         };

@@ -8,6 +8,7 @@
  * card shows comes from the snapshot, which the server builds from the node's own reads, redacted.
  */
 import { z } from "zod/v3";
+import { FEEDBACK_DRAFT_ID_PATTERN, FEEDBACK_MESSAGE_MAX, FEEDBACK_TYPES } from "./feedback";
 import { PROJECT_ID_PATTERN } from "./node/project-id";
 import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
@@ -27,6 +28,7 @@ export const CARD_TOOLS = [
   "show_plugin_proposal",
   "show_settings_proposal",
   "show_skill_proposal",
+  "show_feedback_draft",
 ] as const;
 export type CardTool = (typeof CARD_TOOLS)[number];
 
@@ -39,6 +41,7 @@ export const CARD_URIS = {
   show_plugin_proposal: "ui://kodel/plugin-proposal",
   show_settings_proposal: "ui://kodel/settings-proposal",
   show_skill_proposal: "ui://kodel/skill-proposal",
+  show_feedback_draft: "ui://kodel/feedback-draft",
 } as const satisfies Record<CardTool, string>;
 export type CardUri = (typeof CARD_URIS)[CardTool];
 export const CARD_URI_LIST = Object.values(CARD_URIS) as [CardUri, ...CardUri[]];
@@ -174,6 +177,12 @@ export const CARD_INPUT_SHAPES = {
       .regex(SKILL_PROPOSAL_ID, "not the id of a skill proposal (`skp_…`)")
       .describe("The proposal's id (`skp_…`), as skill_propose_change answered it."),
   },
+  show_feedback_draft: {
+    draft: z
+      .string()
+      .regex(FEEDBACK_DRAFT_ID_PATTERN, "not the id of a draft (`fd_…`)")
+      .describe("The draft's id (`fd_…`), as feedback_propose answered it."),
+  },
 } as const satisfies Record<CardTool, z.ZodRawShape>;
 
 const inputSchemas = {
@@ -185,6 +194,7 @@ const inputSchemas = {
   show_plugin_proposal: z.object(CARD_INPUT_SHAPES.show_plugin_proposal).strict(),
   show_settings_proposal: z.object(CARD_INPUT_SHAPES.show_settings_proposal).strict(),
   show_skill_proposal: z.object(CARD_INPUT_SHAPES.show_skill_proposal).strict(),
+  show_feedback_draft: z.object(CARD_INPUT_SHAPES.show_feedback_draft).strict(),
 } as const;
 
 export type CardArgs<T extends CardTool> = z.infer<(typeof inputSchemas)[T]>;
@@ -439,6 +449,16 @@ const SNAPSHOTS = {
       by: z.enum(["manager", "worker"]),
       run: runId.optional(),
       proposed_at: time,
+    })
+    .strict(),
+  /** Feedback an agent drafted: its own words, since they are what the person decides to send; redacted when kept. */
+  show_feedback_draft: z
+    .object({
+      id: z.string().regex(FEEDBACK_DRAFT_ID_PATTERN),
+      type: z.enum(FEEDBACK_TYPES),
+      message: z.string().min(1).max(FEEDBACK_MESSAGE_MAX),
+      by: z.enum(["manager", "worker"]),
+      created_at: time,
     })
     .strict(),
   /**

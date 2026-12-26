@@ -448,7 +448,7 @@ without asking again. **Only what I choose** gives groups, in the words of the w
 | See runs and tasks | always on: the inbox and the watch, the runs and their history, the agents and the sessions with their logs, the gates' changes and attachments, the pipelines, the tasks |
 | Read the code | the files and the git of the working copies (`manager_files`, `manager_git_*`, …) |
 | Create and change tasks | `task_create`, `task_update`, `task_publish` |
-| Propose pipelines and plugins | `pipeline_propose_change`, `manager_propose_plugin`: they wait for you to accept them |
+| Propose pipelines and plugins | `pipeline_propose_change`, `manager_propose_plugin`: they wait for you to accept them; `feedback_propose`: a draft you send or discard (`docs/feedback.md`) |
 | Decide gates | `pipeline_decide_gate`, `pipeline_accept_change`, `pipeline_answer_question` |
 | Start work | `manager_start_task`, `manager_session_start`, `manager_session_send` |
 | Stop work | `manager_stop_agent`, `manager_session_stop` |
