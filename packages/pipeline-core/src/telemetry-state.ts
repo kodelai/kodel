@@ -30,6 +30,10 @@ const schema = z.object({
   summary_day: day.optional(),
   /** `waiting`: the node had no run when the person agreed, and none has ended since. */
   first_run: z.enum(["waiting", "done"]).optional(),
+  /** Until when the receiver's word holds that nothing is collected here. */
+  region_until: time.optional(),
+  /** The address the receiver named last, and until when it holds. */
+  receiver: z.object({ endpoint: z.string().max(200), until: time }).optional(),
   /** The last event sent about the runs, shown to the person as it went. */
   last: z.object({ at: time, event: z.record(z.unknown()) }).optional(),
 });

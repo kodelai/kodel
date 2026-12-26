@@ -45,6 +45,7 @@ import {
   type SkillProposalView,
   type SkillSaveBody,
   type SkillsAnswer,
+  type TaskAutomation,
   type TaskDraftView,
   type WebDiff,
   type WebDiffRow,
@@ -96,6 +97,7 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import type { AutomationsService } from "../node/automations";
 import type { EngineSignIn } from "../node/engine-sign-in";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
@@ -132,6 +134,7 @@ import {
   REF_CODE_CHARS,
   REF_NOTE_CHARS,
 } from "./ask";
+import { automationRoute } from "./automations";
 import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import type { ForwardCaller, ForwardPlacer } from "./forward-exposure";
@@ -161,6 +164,7 @@ import {
   CONNECTOR_ROUTES,
   DICTATION_ROUTES,
   INSTALLED_ROUTES,
+  isAutomationRoute,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
   matchRoute,
@@ -581,6 +585,8 @@ export interface HandlerOptions {
   };
   /** The node's update of its own kodel (`--self-update`); absent, the routes are not found. */
   selfUpdate?: SelfUpdate;
+  /** The automations of the node (`docs/automations.md`) and the state base their files are in; without them 404. */
+  automations?: { service: AutomationsService; base: string };
   /** The node's analyzer (TASK-JVAR); without it the routes of a project's analysis answer 404. */
   analysis?: AnalyzerService;
   /** The Queue of the node's projects (TASK-NBWQ); without it the routes of a project's Queue answer 404. */
@@ -1528,6 +1534,21 @@ function parseStrict<T>(schema: z.ZodType<T>, body: string | undefined): T | und
   return found === undefined || repeatsAKey(body ?? "") ? undefined : found;
 }
 
+/** Why a body is refused, as its schema says it: for a form whose fields a person fills. */
+function schemaWords(schema: z.ZodTypeAny, body: string | undefined): string {
+  let value: unknown;
+  try {
+    value = JSON.parse(body ?? "");
+  } catch {
+    return "The request is not JSON.";
+  }
+  const read = schema.safeParse(value);
+  const issue = read.success ? undefined : read.error.issues[0];
+  if (issue === undefined) return "The request repeats a key.";
+  const where = issue.path.filter((part) => part !== "spec").join(".");
+  return redactText(`${where === "" ? "" : `${where}: `}${issue.message}`);
+}
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -1692,6 +1713,8 @@ function projectRoutes(
   managers?: () => ManagerService | undefined,
   /** Where a forwarded port opens for the browser or client that asks (TASK-TH8Q). */
   placeFor?: (request: WebRequest, purpose: "link" | "share") => ForwardPlacer | undefined,
+  /** Which automation created a task (`docs/automations.md`). */
+  creatorOf?: (task: string) => TaskAutomation | undefined,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
@@ -2168,7 +2191,18 @@ function projectRoutes(
         if (!api.tasks || !api.task) return noTasks();
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
         if (key === "GET /v1/projects/{id}/tasks/{key}") {
-          return json(200, { ok: true, task: redactCard(await api.task(taskKey), redact) });
+          const made = creatorOf?.(taskKey);
+          const slot = redactCard(await api.task(taskKey), redact);
+          return json(200, {
+            ok: true,
+            task:
+              made === undefined || slot.status !== "ready"
+                ? slot
+                : {
+                    ...slot,
+                    card: { ...slot.card, automation: { ...made, name: redact(made.name) } },
+                  },
+          });
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/start") {
           return await startTask(request, device, taskKey);
@@ -4004,6 +4038,7 @@ export function createHandler(options: HandlerOptions): Handler {
             : "browser";
         return options.forwardPlacer?.(caller, purpose);
       },
+      (task) => options.automations?.service.creatorOf(project.id, task),
     );
     routes.set(project.id, { api: project.api, run });
     return run;
@@ -5943,6 +5978,24 @@ export function createHandler(options: HandlerOptions): Handler {
       if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
+      if (isAutomationRoute(key)) {
+        const automations = options.automations;
+        if (automations === undefined) {
+          return fail(404, "not_found", "This node has no automations.");
+        }
+        return await automationRoute({
+          ...automations,
+          key,
+          params,
+          query: request.query,
+          who: callerOf(device, request),
+          body: (schema) => parseStrict(schema, request.body),
+          why: (schema) => schemaWords(schema, request.body),
+          audit: (line) => options.audit(line),
+          json,
+          fail,
+        });
+      }
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       if (ANALYSIS_ROUTES.has(key)) {

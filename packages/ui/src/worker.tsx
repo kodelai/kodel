@@ -5,6 +5,12 @@
  */
 import type { WorkerView } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useState } from "preact/hooks";
+import {
+  AutomationNote,
+  AutomationTag,
+  sentByAutomation,
+  useSessionStart,
+} from "./automation-session";
 import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import { ScreenStatus } from "./live-screen";
@@ -42,6 +48,8 @@ export function WorkerScreen(props: {
     }),
     [api, project, wid],
   );
+  const listed = data.workers.get(project)?.find((w) => w.wid === wid);
+  const start = useSessionStart(data, listed?.automation);
   const [linking, setLinking] = useState<"link" | "create" | undefined>();
   const linkOps = useMemo<TaskLinkOps>(
     () => ({
@@ -69,7 +77,7 @@ export function WorkerScreen(props: {
         kind="worker"
         id={`${project}/${wid}`}
         project={project}
-        listed={data.workers.get(project)?.find((w) => w.wid === wid)}
+        listed={listed}
         ops={ops}
         data={data}
         fallback="Session"
@@ -88,39 +96,44 @@ export function WorkerScreen(props: {
           />
         }
         whom="the agent"
+        personNote={sentByAutomation(start)}
+        aboveComposer={<AutomationNote start={start} />}
         extra={(view) => (
-          <span class="ws-faint" id="ws-worker-where">
-            {project}
-            {view?.task ? (
-              <>
-                {" · "}
-                <a href={taskHash(view.task, project)}>{view.task}</a>
-              </>
-            ) : null}
-            {view ? ` · ${view.branch}` : ""}
-            {view && !view.task ? (
-              <>
-                {" · "}
-                <button
-                  type="button"
-                  class="link"
-                  id="ws-worker-link-task"
-                  onClick={() => setLinking("link")}
-                >
-                  Link to task
-                </button>
-                {" · "}
-                <button
-                  type="button"
-                  class="link"
-                  id="ws-worker-create-task"
-                  onClick={() => setLinking("create")}
-                >
-                  Create task from this
-                </button>
-              </>
-            ) : null}
-          </span>
+          <>
+            <AutomationTag start={start} data={data} />
+            <span class="ws-faint" id="ws-worker-where">
+              {project}
+              {view?.task ? (
+                <>
+                  {" · "}
+                  <a href={taskHash(view.task, project)}>{view.task}</a>
+                </>
+              ) : null}
+              {view && view.automation === undefined ? ` · ${view.branch}` : ""}
+              {view && !view.task && view.automation === undefined ? (
+                <>
+                  {" · "}
+                  <button
+                    type="button"
+                    class="link"
+                    id="ws-worker-link-task"
+                    onClick={() => setLinking("link")}
+                  >
+                    Link to task
+                  </button>
+                  {" · "}
+                  <button
+                    type="button"
+                    class="link"
+                    id="ws-worker-create-task"
+                    onClick={() => setLinking("create")}
+                  >
+                    Create task from this
+                  </button>
+                </>
+              ) : null}
+            </span>
+          </>
         )}
       />
     </>

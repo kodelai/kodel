@@ -27,6 +27,10 @@ Check it: `curl https://telemetry.kodel.ai/v1/config` answers `"enabled":true`.
 
 Deploy the receiver before a release whose clients send something new: it drops what it does not know.
 
+One address is held to 300 events and 5 deletions a minute, a day to 20 000 events and 5 000 deletions. Somebody with
+many addresses can still use up a day: then events of that day are lost and deletions are asked again the next day. A
+rule in the dashboard (Security › WAF) stops such a sender.
+
 ## Reports
 
 `queries/` holds one report per file; alphas are left out of each. Run one with

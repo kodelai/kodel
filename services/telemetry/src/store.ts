@@ -17,8 +17,15 @@ export interface EventStore {
   }): Promise<void>;
   /** How many events were taken on a day (UTC). */
   taken(day: string): Promise<number>;
-  /** Deletes everything of an install and remembers its hash. */
-  deleteInstall(input: { install_id: string; install_hash: string; at: string }): Promise<void>;
+  /** How many ids were remembered as deleted on a day (UTC). */
+  deleted(day: string): Promise<number>;
+  /** Deletes everything of an install and, with `remember`, keeps its hash. */
+  deleteInstall(input: {
+    install_id: string;
+    install_hash: string;
+    at: string;
+    remember: boolean;
+  }): Promise<void>;
   /** Deletes the events received before one time and the remembered hashes of before another. */
   deleteBefore(input: { events: string; deleted: string }): Promise<{ bytes?: number }>;
 }

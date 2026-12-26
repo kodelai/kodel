@@ -19,6 +19,12 @@ import type {
   AnswerCheck,
   AskRef,
   AskThread,
+  AutomationDetail,
+  AutomationSpec,
+  AutomationStartDetail,
+  AutomationStartView,
+  AutomationsView,
+  AutomationView,
   AutostartPause,
   BuiltinConnectorBody,
   CancelAnswer,
@@ -453,6 +459,8 @@ export function createNodeClient(options: NodeClientOptions) {
     return data as T;
   }
 
+  const automationApi = (id: string): string => `/v1/automations/${encodeURIComponent(id)}`;
+
   /**
    * A file of a chat the node serves at `path`: its bytes (a picture as its own type, any other file as
    * `application/octet-stream`), or the node's refusal.
@@ -464,7 +472,10 @@ export function createNodeClient(options: NodeClientOptions) {
       headers: authHeaders(),
     });
     const type = res.headers.get("content-type") ?? "";
-    if (res.ok && (type.startsWith("image/") || type.startsWith("application/octet-stream"))) {
+    if (
+      res.ok &&
+      ["image/", "video/", "text/plain", "application/octet-stream"].some((t) => type.startsWith(t))
+    ) {
       return await res.blob();
     }
     let data: { code?: string; message?: string } = {};
@@ -1605,6 +1616,63 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(head === undefined ? {} : { head }),
         ...(outdatedReason === undefined ? {} : { outdated_reason: outdatedReason }),
       }),
+    /** The automations of the node (`docs/automations.md`); `event: automations` says when they change. */
+    automations: () => call<AutomationsView & { ok: true }>("GET", "/v1/automations"),
+    /** One with its history, newest first; `before`: the page after that start. */
+    automation: (id: string, before?: string) =>
+      call<AutomationDetail & { ok: true }>(
+        "GET",
+        `${automationApi(id)}${before === undefined ? "" : `?before=${encodeURIComponent(before)}`}`,
+      ),
+    createAutomation: (spec: AutomationSpec, enabled: boolean) =>
+      call<{ automation: AutomationView }>("POST", "/v1/automations", { spec, enabled }).then(
+        (r) => r.automation,
+      ),
+    /** `rev`: the one the change was made from; `conflict` (409) when it is not the one kept now. */
+    changeAutomation: (id: string, rev: number, spec: AutomationSpec) =>
+      call<{ automation: AutomationView }>("POST", automationApi(id), { rev, spec }).then(
+        (r) => r.automation,
+      ),
+    enableAutomation: (id: string, enabled: boolean) =>
+      call<{ automation: AutomationView }>("POST", `${automationApi(id)}/enabled`, {
+        enabled,
+      }).then((r) => r.automation),
+    deleteAutomation: (id: string) =>
+      call<{ ok: true }>("DELETE", automationApi(id)).then(() => undefined),
+    /** Starts it now; `args` instead of the skill's arguments, for this start only. */
+    runAutomation: (id: string, args?: string) =>
+      call<{ start: AutomationStartView }>(
+        "POST",
+        `${automationApi(id)}/run`,
+        args === undefined ? {} : { arguments: args },
+      ).then((r) => r.start),
+    automationStart: (id: string, start: string) =>
+      call<{ start: AutomationStartDetail }>(
+        "GET",
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}`,
+      ).then((r) => r.start),
+    stopAutomationStart: (id: string, start: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}/stop`,
+        {},
+      ),
+    seenAutomationStart: (id: string, start: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}/seen`,
+        {},
+      ),
+    /** A part of a file kept with a start: at most 8 MiB an answer. */
+    artifactPiece: (
+      id: string,
+      start: string,
+      artifact: string,
+      piece: { version: number; offset: number; bytes: number },
+    ) =>
+      chatFile(
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}/artifacts/${encodeURIComponent(artifact)}/content?version=${piece.version}&offset=${piece.offset}&bytes=${piece.bytes}`,
+      ),
     /** What the analyzer of `project` keeps of its Backlog (TASK-JVAR). */
     analysis: (project: string) =>
       call<{ analysis: AnalysisView }>("GET", `${projectApi(project)}/analysis`).then(

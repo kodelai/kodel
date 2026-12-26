@@ -24,6 +24,11 @@ export const SCREENS = [
   "pipeline_proposal",
   "plugins",
   "plugin",
+  "automations",
+  "artifact",
+  "panel_automation",
+  "panel_automation_form",
+  "panel_automation_start",
   "panel_task",
   "panel_run",
   "panel_step",
@@ -110,6 +115,8 @@ export const DIALOGS = [
   "agent_restart",
   "agent_stop",
   "ask_agent",
+  "automation_enable",
+  "automation_run",
   "dictation_remove",
   "engine_sign_in",
   "gate_comment",
@@ -179,6 +186,16 @@ export const SETTING_IDS: readonly string[] = [...SETTINGS.map((s) => s.id), "ot
 export const OUTCOMES = ["completed", "failed", "canceled"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
+/** How a start of an automation ended; `skipped`: it never began. */
+export const AUTOMATION_OUTCOMES = [
+  "done",
+  "nothing",
+  "failed",
+  "no_result",
+  "skipped",
+  "stopped",
+] as const;
+
 export const STEP_KINDS = ["agent", "command", "human", "pr", "ci", "merge", "other"] as const;
 export const CHECK_KINDS = [
   "diff",
@@ -202,6 +219,8 @@ export const RUN_STARTERS = [
   "person_cli",
   "agent_manager",
   "unattended",
+  "person_automation",
+  "agent_automation",
   "other",
 ] as const;
 export type RunStarter = (typeof RUN_STARTERS)[number];
@@ -229,6 +248,7 @@ export const FEATURES = [
   "mcp_access",
   "workspaces",
   "github",
+  "automations",
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 

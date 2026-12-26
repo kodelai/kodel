@@ -124,7 +124,7 @@ describe("usage data: every place and control has a name", () => {
     );
     expect([...new Set([...named, ...wizards])].sort()).toEqual([...DIALOGS].sort());
     for (const { name, text } of sources)
-      for (const dialog of text.matchAll(/role="dialog"/g))
+      for (const dialog of text.matchAll(/ role="dialog"/g))
         expect(
           name === "packages/ui/src/ui.tsx" || KNOWN_DIALOGS.has(name),
           `${name}:${dialog.index}: a dialog of its own needs useDialog`,

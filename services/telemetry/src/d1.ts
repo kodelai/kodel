@@ -49,13 +49,28 @@ export function d1Store(db: D1Database): EventStore {
         .all<{ events: number }>();
       return found.results[0]?.events ?? 0;
     },
-    async deleteInstall({ install_id, install_hash, at }) {
-      await db.batch([
+    async deleted(day) {
+      const found = await db
+        .prepare("SELECT deletes FROM days WHERE day = ?1")
+        .bind(day)
+        .all<{ deletes: number }>();
+      return found.results[0]?.deletes ?? 0;
+    },
+    async deleteInstall({ install_id, install_hash, at, remember }) {
+      const kept = [
         db
           .prepare(
             "INSERT INTO deleted (install_hash, deleted_at) VALUES (?1, ?2) ON CONFLICT (install_hash) DO UPDATE SET deleted_at = ?2",
           )
           .bind(install_hash, at),
+        db
+          .prepare(
+            "INSERT INTO days (day, deletes) VALUES (?1, 1) ON CONFLICT (day) DO UPDATE SET deletes = deletes + 1",
+          )
+          .bind(at.slice(0, 10)),
+      ];
+      await db.batch([
+        ...(remember ? kept : []),
         db.prepare("DELETE FROM events WHERE install_id = ?1").bind(install_id),
       ]);
     },

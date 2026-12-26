@@ -72,6 +72,7 @@ class Usage {
   private opened = false;
   private agreed = false;
   private waiting = false;
+  private shown: { run: string; outcome: Outcome } | undefined;
   private readonly results = new Set<string>();
   private readonly listeners = new Set<() => void>();
 
@@ -107,7 +108,10 @@ class Usage {
     window.addEventListener("pagehide", () => void this.tracker.flush(true));
     // Another tab of this browser answered.
     window.addEventListener("storage", (e) => {
-      if ((e as StorageEvent).key === USAGE_KEY) this.set({ browser: this.stored() });
+      if ((e as StorageEvent).key !== USAGE_KEY) return;
+      this.set({ browser: this.stored() });
+      // The node was likely answered for along with it.
+      void this.refresh();
     });
     window.addEventListener("hashchange", () => {
       if (!this.agreed) return;
@@ -150,6 +154,13 @@ class Usage {
   /** The desktop's first run: no node is set up. */
   firstRun(): void {
     this.first ??= true;
+    this.sync();
+  }
+
+  /** The desktop opened on nodes set up before, whether or not one answers. */
+  returned(): void {
+    if (this.first !== undefined) return;
+    this.first = false;
     this.sync();
   }
 
@@ -242,8 +253,16 @@ class Usage {
     this.tracker.track("onboarding_step", choice === undefined ? { step } : { step, choice });
   }
 
-  runResult(run: string, outcome: Outcome): void {
-    if (!this.tracker.on || this.results.has(run)) return;
+  /** The run on the screen and how it ended; kept, as the record may start after the run was read. */
+  runShown(run: string | undefined, outcome: Outcome | undefined): void {
+    this.shown = run === undefined || outcome === undefined ? undefined : { run, outcome };
+    this.runResult();
+  }
+
+  private runResult(): void {
+    if (this.shown === undefined || !this.tracker.on) return;
+    const { run, outcome } = this.shown;
+    if (this.results.has(run)) return;
     this.results.add(run);
     const kept = this.stored();
     this.tracker.runResult(outcome, kept.seen_result !== true);
@@ -306,6 +325,7 @@ class Usage {
       this.opened = true;
       this.tracker.track("app_opened", { first: this.first });
     }
+    this.runResult();
   }
 
   private async send(id: string, events: UsageEvent[], leaving: boolean): Promise<SendResult> {

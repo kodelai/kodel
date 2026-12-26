@@ -73,7 +73,12 @@ function stand(
   const { db, d1 } = openSqlite();
   const store = d1Store(d1);
   const clock = { now: T0 };
-  const net = { down: false, calls: [] as string[] };
+  const net = {
+    down: false,
+    calls: [] as string[],
+    before: undefined as ((url: string) => Promise<void>) | undefined,
+  };
+  const place = { country: over.country };
   let runs: RunFacts[] = [];
   let had = false;
   const collect: Collector = {
@@ -83,6 +88,7 @@ function stand(
       projects: 1,
       features: ["autostart"],
       plugins: ["github", "other:github"],
+      automations: [{ at: T0 + 5000, outcome: "nothing" }],
     }),
   };
   const make = () =>
@@ -102,6 +108,7 @@ function stand(
         now: () => clock.now,
         fetch: async (url, init) => {
           net.calls.push(url);
+          await net.before?.(url);
           if (net.down) throw new Error("no network");
           expect(init.redirect).toBe("error");
           return receive(new Request(url, init), {
@@ -109,7 +116,7 @@ function stand(
             endpoint: "https://telemetry.kodel.ai/v1",
             now: () => clock.now,
             allowed: async () => true,
-            ...(over.country === undefined ? {} : { country: over.country }),
+            ...(place.country === undefined ? {} : { country: place.country }),
           });
         },
       }),
@@ -118,6 +125,7 @@ function stand(
     base,
     clock,
     net,
+    place,
     make,
     service: make(),
     setRuns: (next: RunFacts[], before = false) => {
@@ -224,12 +232,49 @@ describe("usage data of a node", () => {
       checks: { other: 2 },
       checks_failed: { other: 2 },
       errors: { CHECK_FAILED: 2 },
+      automations: { nothing: 1 },
       plugins: ["github"],
       other_plugins: 1,
       projects: "1",
     });
     expect(JSON.stringify(s.rows())).not.toContain("acme");
     expect((await s.service.status()).last?.event.name).toBe("daily_summary");
+  });
+
+  test("telemetry_a_no_in_the_middle_of_the_nodes_work_stops_the_rest_of_it", async () => {
+    const s = stand();
+    await s.service.decide(true, "terminal");
+    s.clock.now = T0 + 5 * DAY;
+    let sent = 0;
+    s.net.before = async (url) => {
+      if (!url.endsWith("/events")) return;
+      sent++;
+      // The person takes the answer back while the first summary is on its way.
+      if (sent === 1) await s.make().decide(false, "terminal");
+    };
+    await s.service.tick();
+    expect(sent).toBe(1);
+    await s.service.deletePending();
+    expect(s.rows()).toEqual([]);
+  });
+
+  test("telemetry_the_word_of_a_region_holds_for_every_process_and_runs_out", async () => {
+    const s = stand();
+    await s.service.decide(true, "terminal");
+    s.setRuns([run({ at: T0 + 1000, end: T0 + 60_000 })]);
+    s.place.country = "RU";
+    s.clock.now = T0 + 120_000;
+    await s.service.tick();
+    const calls = s.net.calls.length;
+    expect((await s.make().status()).blocked).toBe("region");
+    expect(await s.make().sendOwn(crypto.randomUUID(), [])).toBe("stop");
+    expect(s.net.calls.length).toBe(calls);
+    s.place.country = undefined;
+    s.clock.now += 25 * 3_600_000;
+    await s.make().tick();
+    expect((await s.make().status()).blocked).toBeUndefined();
+    // Nothing was lost to it: the first run is told after it.
+    expect(s.rows().map((r) => r.name)).toContain("first_run_finished");
   });
 
   test("telemetry_the_first_run_is_told_only_when_there_was_none_before", async () => {
@@ -426,7 +471,7 @@ describe("usage data: settings and format", () => {
   });
 
   test("telemetry_a_summary_is_a_whole_event_of_the_schema", () => {
-    const node = { projects: 0, features: [], plugins: [] };
+    const node = { projects: 0, features: [], plugins: [], automations: [] };
     expect(cleanProps("daily_summary", daySummary("2026-12-26", [], node))).toBeDefined();
   });
 });

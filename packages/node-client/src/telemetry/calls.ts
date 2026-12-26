@@ -43,6 +43,8 @@ export function choiceOf(path: string, body: unknown): Choice | undefined {
     if (body.autostart !== undefined || body.hold_new !== undefined) return "queue_autostart";
     return body.dispatcher === undefined ? "other" : "queue_dispatcher";
   }
+  if (path.endsWith("/enabled") && typeof body.enabled === "boolean")
+    return body.enabled ? "on" : "off";
   if (path.endsWith("/autostart")) {
     return typeof body.paused === "boolean" ? (body.paused ? "off" : "on") : undefined;
   }

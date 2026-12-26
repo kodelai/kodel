@@ -328,19 +328,23 @@ export function UsageSettingsSection() {
   const save = async () => {
     setBusy(true);
     setError(undefined);
-    try {
-      for (const line of changed) {
+    const failed: string[] = [];
+    // Each on its own: a node that does not answer must not hold back this browser's no.
+    for (const line of changed) {
+      try {
         if (line.id === "node") await usage.decideNode(shownOf(line));
         else await usage.decideApp(shownOf(line));
+        setDraft(({ [line.id]: _done, ...rest }) => rest);
+      } catch (e) {
+        failed.push(messageOf(e));
       }
-      setDraft({});
-      setSaved(true);
-    } catch (e) {
-      setError(messageOf(e));
-      void usage.refresh();
-    } finally {
-      setBusy(false);
     }
+    setSaved(failed.length === 0);
+    if (failed.length > 0) {
+      setError(failed.join(" "));
+      void usage.refresh();
+    }
+    setBusy(false);
   };
 
   const decided = (single ? machine : node)?.decided;

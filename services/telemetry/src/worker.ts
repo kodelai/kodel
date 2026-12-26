@@ -2,10 +2,16 @@
 import { type D1Database, d1Store } from "./d1";
 import { receive, sweep } from "./receiver";
 
+interface RateLimit {
+  limit(input: { key: string }): Promise<{ success: boolean }>;
+}
+
 interface Env {
   DB: D1Database;
   ENDPOINT: string;
-  PER_IP: { limit(input: { key: string }): Promise<{ success: boolean }> };
+  /** The senders' limits, by address: units of events, and deletions. */
+  PER_IP: RateLimit;
+  PER_IP_DELETE: RateLimit;
   /** Optional: an address that takes `{"text"}` (a chat's webhook), told when the database fills up. */
   ALERT_URL?: string;
   /** The size of the plan's database in bytes; 500 MB, the free plan, by default. */
@@ -29,9 +35,11 @@ export default {
         store: d1Store(env.DB),
         endpoint: env.ENDPOINT,
         now: Date.now,
-        allowed: async () => {
+        allowed: async (kind, units) => {
           const key = senderKey(request.headers.get("cf-connecting-ip") ?? "unknown");
-          return (await env.PER_IP.limit({ key })).success;
+          const limiter = kind === "delete" ? env.PER_IP_DELETE : env.PER_IP;
+          for (let n = 0; n < units; n++) if (!(await limiter.limit({ key })).success) return false;
+          return true;
         },
         ...(country === undefined ? {} : { country }),
       });

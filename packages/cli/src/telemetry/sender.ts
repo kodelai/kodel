@@ -46,6 +46,11 @@ export function createSender(deps: {
   now(): number;
   /** The receiver of this machine; absent: kodel's own. */
   local?: string;
+  /** Where the address is kept between processes: the desktop's relay is a new one for each call. */
+  kept?: {
+    read(): Promise<{ endpoint: string; until: number } | undefined>;
+    write(receiver: { endpoint: string; until: number } | undefined): Promise<void>;
+  };
 }): Sender {
   const { local } = deps;
   const configUrl = local === undefined ? CONFIG_URL : `${local}/v1/config`;
@@ -70,10 +75,20 @@ export function createSender(deps: {
 
   const config = async (): Promise<ReceiverConfig | undefined> => {
     if (known !== undefined && deps.now() < known.until) return known.config;
+    const kept = await deps.kept?.read();
+    if (kept !== undefined && deps.now() < kept.until && allowed(kept.endpoint)) {
+      const config = { enabled: true, endpoint: kept.endpoint, ttl_s: 0 };
+      known = { config, until: kept.until };
+      return config;
+    }
     const response = await call(configUrl, { method: "GET" });
     if (!response.ok) return undefined;
     const read = receiverConfig(await response.json(), allowed);
-    if (read !== undefined) known = { config: read, until: deps.now() + read.ttl_s * 1000 };
+    if (read !== undefined) {
+      const until = deps.now() + read.ttl_s * 1000;
+      known = { config: read, until };
+      if (read.enabled) await deps.kept?.write({ endpoint: read.endpoint, until });
+    }
     return read;
   };
 
@@ -82,11 +97,15 @@ export function createSender(deps: {
       try {
         const to = await config();
         if (to === undefined) return "retry";
-        if (!to.enabled) return "region";
+        if (!to.enabled) {
+          known = undefined;
+          return "region";
+        }
         const response = await post(`${to.endpoint}/events`, batch);
         if (response.ok) return "ok";
         if (response.status === 403) {
           known = undefined;
+          await deps.kept?.write(undefined);
           return "region";
         }
         return response.status === 429 || response.status >= 500 ? "retry" : "drop";

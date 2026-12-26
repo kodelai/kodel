@@ -25,8 +25,9 @@ CREATE TABLE deleted (
   deleted_at   TEXT NOT NULL
 ) WITHOUT ROWID;
 
--- How many events were taken each day (UTC): the budget of a day is read from one row.
+-- How many events were taken and ids deleted each day (UTC): the budget of a day is read from one row.
 CREATE TABLE days (
   day    TEXT PRIMARY KEY,
-  events INTEGER NOT NULL
+  events  INTEGER NOT NULL DEFAULT 0,
+  deletes INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;

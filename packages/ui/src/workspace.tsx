@@ -5,10 +5,23 @@
  * `App`.
  */
 
-import type { Me } from "@kodel-ai/node-client";
+import type { ManagerView, Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject, BrokenProject } from "./add-project";
+import { ArtifactScreen } from "./artifact-screen";
+import { dropForms, keepsForms } from "./automation-form";
+import {
+  AutomationPanel,
+  AutomationsScreen,
+  automationTitle,
+  freshAutomations,
+} from "./automations";
+import {
+  AUTOMATION_PANEL_EVENT,
+  type AutomationPanelDetail,
+  isAutomationWindow,
+} from "./automations-model";
 import { useProjectMe } from "./card-gate";
 import { CATALOG_WINDOW_EVENT, CatalogPluginPanel, type CatalogWindowDetail } from "./catalog";
 import { usePlatform } from "./context";
@@ -27,9 +40,11 @@ import { NodeSwitchTop } from "./node-switch-top";
 import { type PanelHead, Panels, type RefWords } from "./panels";
 import {
   CENTER_MIN,
+  closePanel,
   closeRef,
   EMPTY,
   fit,
+  hereOf,
   hidePanels,
   type Layout,
   openFromMain,
@@ -37,6 +52,7 @@ import {
   PANEL_MIN,
   panelCount,
   panelsOf,
+  replaceRef,
   roomForPanel,
   shownAnywhere,
   usedWidth,
@@ -482,6 +498,14 @@ function Left(props: {
           Pipelines
         </NavLink>
         <NavLink
+          id="ws-automations"
+          href="#/automations"
+          on={route.kind === "automations" || route.kind === "artifact"}
+          {...(data ? { count: freshAutomations(data, props.filter) } : {})}
+        >
+          Automations
+        </NavLink>
+        <NavLink
           id="ws-plugins"
           href="#/plugins"
           on={route.kind === "plugins" || route.kind === "plugin"}
@@ -534,6 +558,9 @@ function Sessions(props: {
   );
   // A tracker's task run is headed by a slug of its branch: its task's title is read for it.
   const [taskRows] = useTasks(data, slugTaskProjects(column.work));
+  // One an automation started is called by it: its first words are the same every time.
+  const titled = (m: ManagerView) =>
+    data.automations?.view.automations.find((a) => a.id === m.automation?.id)?.name ?? m.title;
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
   const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
@@ -557,11 +584,13 @@ function Sessions(props: {
           data-manager={manager.id}
           aria-current={manager.id === current}
           title={
-            manager.engine === undefined ? manager.title : `${manager.title} · ${manager.engine}`
+            manager.engine === undefined
+              ? titled(manager)
+              : `${titled(manager)} · ${manager.engine}`
           }
         >
           <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
-          <span class="ws-t">{manager.title}</span>
+          <span class="ws-t">{titled(manager)}</span>
           <VoiceMark manager={manager.id} />
           {manager.engine === undefined ? null : (
             <span class="ws-a ws-sess-engine">{manager.engine}</span>
@@ -817,6 +846,18 @@ function Center(props: {
           {platform.pairNode ?? null}
         </div>
       );
+    case "automations":
+      return <AutomationsScreen data={data} filter={props.filter} />;
+    case "artifact":
+      return (
+        <ArtifactScreen
+          key={`${route.automation}/${route.start}/${route.artifact}`}
+          automation={route.automation}
+          start={route.start}
+          artifact={route.artifact}
+          data={data}
+        />
+      );
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>
@@ -850,6 +891,9 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   skill: "Skill",
   "skill-proposal": "Skill",
   screen: "Browser",
+  automation: "Automation",
+  "automation-form": "Automation",
+  "automation-start": "Start",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -857,6 +901,12 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
   const kind = KIND_WORDS[ref.kind];
   const project = ref.project ?? data.project ?? "";
   switch (ref.kind) {
+    case "automation":
+    case "automation-form":
+    case "automation-start": {
+      const title = automationTitle(data, ref);
+      return { kind, title, tip: title };
+    }
     case "run": {
       const run = data.runs.get(project)?.sessions.find((s) => s.id === ref.id);
       const title = runWindowTitle(run, ref.id);
@@ -952,6 +1002,14 @@ function PanelBody(props: {
   const { data, route, at } = props;
   const project = at.project ?? data.project ?? "";
   const words = refWords(data, at);
+  if (isAutomationWindow(at)) {
+    return (
+      <>
+        {props.deep ? props.head(words.title, words.tip) : null}
+        <AutomationPanel key={`${at.kind}:${at.id}`} at={at} data={data} />
+      </>
+    );
+  }
   const file = at.kind === "file" ? fileRefOf(at.id) : undefined;
   const step = at.kind === "step" ? stepRefOf(at.id) : undefined;
   const wfile = at.kind === "wfile" ? wfileRefOf(at.id) : undefined;
@@ -1154,7 +1212,9 @@ export function Workspace(props: {
   const nodeKey = props.node ?? "";
   const platform = usePlatform();
   const start = targetOf(location.hash);
-  const [chosen, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
+  const [chosen, setRoute] = useState<WsRoute>(
+    "route" in start ? start.route : { kind: "automation" in start ? "automations" : "home" },
+  );
   // With no project, only the node's own places open besides adding one.
   const route: WsRoute =
     props.empty &&
@@ -1217,11 +1277,17 @@ export function Workspace(props: {
   // The panels open on this node are kept in the page's storage: a reload, an update of the app or a screen folded
   // to the phone's opens them again. The window the address names is shown among them.
   const layoutKey = `kodel.panels.${props.node ?? ""}`;
-  const [layout, setLayout] = useState<Layout>(() => {
+  const [layout, setRawLayout] = useState<Layout>(() => {
     const kept = readLayout(layoutKey);
     const first = windowOf(start);
     return first === undefined ? kept : openFromMain(kept, first, {}, roomNow());
   });
+  // An automation's form with changes is never closed under them: what would close it is refused, and the form says so.
+  const setLayout = (next: Layout | ((l: Layout) => Layout)) =>
+    setRawLayout((old) => {
+      const l = typeof next === "function" ? next(old) : next;
+      return keepsForms(old, l) ? l : old;
+    });
   // Set when the node changed: the layout drawn then is still the last node's, and is not saved under the new one.
   const nodeSwitched = useRef(false);
   useEffect(() => {
@@ -1317,7 +1383,8 @@ export function Workspace(props: {
     shownNode.current = props.node;
     firstWindow.current = undefined;
     nodeSwitched.current = true;
-    setLayout(readLayout(layoutKey));
+    dropForms();
+    setRawLayout(readLayout(layoutKey));
     setFilterState({ all: true });
   }, [props.node]);
 
@@ -1442,12 +1509,41 @@ export function Workspace(props: {
     return () => window.removeEventListener(STEP_WINDOW_EVENT, onStep);
   }, []);
 
+  // An automation's form gives its panel to what it saved, and Escape closes a panel of theirs.
+  useEffect(() => {
+    const onPanel = (e: Event) => {
+      const d = (e as CustomEvent<AutomationPanelDetail>).detail;
+      if (!d) return;
+      const { from, to } = d;
+      setLayout((l) => (to === undefined ? closeRef(l, from) : replaceRef(l, from, to)));
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [role="listbox"]') !== null) return;
+      const panel = panelsOf(layoutRef.current).find((p) => isAutomationWindow(hereOf(p)));
+      if (panel !== undefined) setLayout((l) => closePanel(l, panel.id));
+    };
+    window.addEventListener(AUTOMATION_PANEL_EVENT, onPanel);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener(AUTOMATION_PANEL_EVENT, onPanel);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
   useEffect(() => {
     const onHash = () => {
       const target = targetOf(location.hash);
       const win = windowOf(target);
       if (win === undefined) {
-        if ("route" in target) setRoute(target.route);
+        if ("route" in target) {
+          setRoute(target.route);
+          // On a phone a place opened from a panel is under it: the panel makes way.
+          const click = lastClick.current;
+          if (!matchMedia(WIDE_QUERY).matches && click?.panel !== undefined) {
+            if (Date.now() - click.at < 1500) setLayout((l) => hidePanels(l, true));
+          }
+        }
         return;
       }
       // A task or a run's panel opens beside the place, which stays: the address goes back to it.
@@ -1509,10 +1605,12 @@ export function Workspace(props: {
   }, [waiting]);
 
   // Usage data (`docs/telemetry.md`): the place, the panels that open beside it, and the result of a run once it is seen.
+  // While the node is away the app names its own screen; the place is told again once the node is back.
+  const away = props.offline !== undefined;
   const place = placeOf(route);
   useEffect(() => {
-    if (hasData) usage.tracker.screen(place.screen, place.section);
-  }, [hasData, place.screen, place.section]);
+    if (hasData && !away) usage.tracker.screen(place.screen, place.section);
+  }, [hasData, away, place.screen, place.section]);
   const tops = panelsOf(layout).flatMap((p) => p.tabs[p.on]?.trail.at(-1) ?? []);
   const topsKey = tops.map((r) => `${r.kind} ${r.project ?? ""} ${r.id}`).join("\n");
   const seenPanels = useRef<Set<string> | undefined>(undefined);
@@ -1534,7 +1632,7 @@ export function Workspace(props: {
           ?.sessions.find((s) => s.id === seenRun)?.status,
   );
   useEffect(() => {
-    if (seenRun !== undefined && seenOutcome !== undefined) usage.runResult(seenRun, seenOutcome);
+    usage.runShown(seenRun, seenOutcome);
   }, [seenRun, seenOutcome]);
 
   // A phone's panels put aside stay drawn, out of the screen, so that they slide away and back.

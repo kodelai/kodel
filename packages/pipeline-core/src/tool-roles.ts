@@ -346,3 +346,54 @@ export function resolveToolSet(input: {
   }
   return { names, unapplied };
 }
+
+/** The tools a session of an automation has besides its role's (`docs/automations.md`). */
+export const AUTOMATION_TOOLS = [
+  "automation_finish",
+  "artifact_write",
+  "artifact_list",
+  "artifact_read",
+] as const;
+
+/**
+ * All that a manager started by an automation is served, whatever `decisions.agent` allows: nobody is in its chat to
+ * ask for more. It reads, works with tasks and proposes; a tool that starts, stops, decides, runs a command, changes a
+ * queue or publishes outside is not here, and a new tool is not either until it is named.
+ */
+export const AUTOMATION_MANAGER_TOOLS: readonly string[] = [
+  "manager_projects",
+  "manager_inbox",
+  "manager_run_report",
+  "manager_gate_changes",
+  "manager_serve_status",
+  "manager_agents",
+  "manager_agent_log",
+  "manager_sessions",
+  "manager_session_log",
+  "manager_queue",
+  "manager_workspaces",
+  "manager_files",
+  "manager_file_read",
+  "manager_file_search",
+  "manager_git_log",
+  "manager_git_diff",
+  "manager_git_show",
+  ...HISTORY,
+  "pipeline_list",
+  "pipeline_resolve",
+  "pipeline_docs",
+  "pipeline_attachment_read",
+  "pipeline_attachment_list",
+  "skill_read",
+  "settings_docs",
+  "settings_get",
+  "task_schema",
+  "task_list",
+  "task_get",
+  "task_create",
+  "task_update",
+  "pipeline_propose_change",
+  "manager_propose_plugin",
+  "skill_propose_change",
+  "settings_propose_change",
+];

@@ -51,6 +51,9 @@ export interface TelemetryDeps {
   collect?: Collector;
 }
 
+/** How long "nothing is collected here" holds before it is asked again: a day abroad or a VPN ends it. */
+const REGION_MS = 86_400_000;
+
 const isOff = (value: string | undefined) => ["0", "false", "off", "no"].includes(value ?? "");
 const isSet = (value: string | undefined) => value !== undefined && value !== "" && !isOff(value);
 
@@ -65,7 +68,6 @@ const SYSTEMS: Readonly<Record<string, UsageContext["os"]>> = {
 };
 
 export class TelemetryService {
-  private region = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticking: Promise<void> | undefined;
   private notBefore = 0;
@@ -87,14 +89,15 @@ export class TelemetryService {
     };
   }
 
-  private blocked(): UsageBlock | undefined {
+  private blocked(state: TelemetryState): UsageBlock | undefined {
     if (blockedByEnv(this.deps.env)) return "env";
-    if (this.region || isBlockedZone(this.deps.zone)) return "region";
+    if (isBlockedZone(this.deps.zone) || this.deps.now() < (state.region_until ?? 0))
+      return "region";
     return this.context() === undefined ? "build" : undefined;
   }
 
   private viewOf(state: TelemetryState): UsageView {
-    const blocked = this.blocked();
+    const blocked = this.blocked(state);
     const context = this.context();
     // A text that changed since is asked again; until then nothing goes.
     const asked = state.consent === "on" && (state.consent_v ?? 0) < CONSENT_VERSION;
@@ -119,7 +122,7 @@ export class TelemetryService {
 
   /** The person's answer. Off forgets the id and asks the receiver to delete what is under it. */
   async decide(on: boolean, by: string): Promise<UsageView> {
-    const blocked = this.blocked();
+    const blocked = this.blocked(await readTelemetryState(this.deps.base));
     if (on && blocked !== undefined) {
       const why = {
         env: "DO_NOT_TRACK, KODEL_TELEMETRY or CI is set for this kodel",
@@ -140,7 +143,7 @@ export class TelemetryService {
             : { ...old, consent_v: CONSENT_VERSION, decided };
         }
         return {
-          v: old.v,
+          ...machineOf(old),
           consent: "on",
           consent_v: CONSENT_VERSION,
           decided,
@@ -151,7 +154,7 @@ export class TelemetryService {
         };
       }
       return {
-        v: old.v,
+        ...machineOf(old),
         consent: "off",
         consent_v: CONSENT_VERSION,
         decided,
@@ -258,7 +261,9 @@ export class TelemetryService {
   private async out(batch: UsageBatch): Promise<SendResult> {
     const result = await this.deps.sender.send(batch);
     if (result !== "region") return result;
-    this.region = true;
+    // Kept in the file: the desktop's relay is a new process for each call, and the word runs out by itself.
+    const region_until = this.deps.now() + REGION_MS;
+    await changeTelemetryState(this.deps.base, (old) => ({ ...old, region_until }));
     return "stop";
   }
 
@@ -276,15 +281,30 @@ export class TelemetryService {
     if (collect === undefined || since === undefined || install_id === undefined) return;
     if (!usageOn(this.viewOf(state))) return;
 
+    // The answer may be taken back while a call is on its way: it is read again before each.
+    const shares = async () => {
+      const now = await readTelemetryState(this.deps.base);
+      return now.install_id === install_id && usageOn(this.viewOf(now));
+    };
+    const report = async (
+      name: "first_run_finished" | "daily_summary",
+      props: Record<string, unknown>,
+      key: string,
+      done: Partial<TelemetryState>,
+    ): Promise<boolean> => {
+      if (!(await shares())) return false;
+      const sent = await this.own(install_id, name, props, key);
+      if (sent === "retry") this.notBefore = now + RETRY_MS;
+      if (sent === "retry" || sent === "stop") return false;
+      await this.keep(install_id, done);
+      return true;
+    };
+
     if (state.first_run === "waiting") {
       const props = firstRun(await collect.runs(since, since));
       if (props !== undefined) {
-        const sent = await this.own(install_id, "first_run_finished", props, "first");
-        if (sent === "retry") {
-          this.notBefore = now + RETRY_MS;
-          return;
-        }
-        await this.keep(install_id, { first_run: "done" });
+        const done = await report("first_run_finished", props, "first", { first_run: "done" });
+        if (!done) return;
       }
     }
 
@@ -296,14 +316,8 @@ export class TelemetryService {
     );
     for (; day < today; day += DAY_MS) {
       const name = dayOf(day);
-      const props = daySummary(name, await collect.runs(since, day), await collect.node());
-      const sent = await this.own(install_id, "daily_summary", props, name);
-      if (sent === "retry") {
-        this.notBefore = now + RETRY_MS;
-        return;
-      }
-      if (sent === "stop") return;
-      await this.keep(install_id, { summary_day: name });
+      const props = daySummary(name, await collect.runs(since, day), await collect.node(since));
+      if (!(await report("daily_summary", props, name, { summary_day: name }))) return;
     }
   }
 
@@ -344,6 +358,12 @@ export class TelemetryService {
     );
   }
 }
+
+/** What is of the machine and not of the answer: it stays through a yes and a no. */
+const machineOf = ({ v, region_until }: TelemetryState): Pick<TelemetryState, "v"> => ({
+  v,
+  ...(region_until === undefined ? {} : { region_until }),
+});
 
 const withDelete = (
   deletes: TelemetryState["deletes"],

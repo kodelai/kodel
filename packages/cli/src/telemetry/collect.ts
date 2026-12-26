@@ -6,8 +6,10 @@ import {
   InstalledPlugins,
   listWorkspaceRecords,
   placeOfRoot,
+  readAutomations,
   readGitHubCredential,
   readRegistry,
+  readStarts,
   stepKindsOf,
 } from "@kodel-ai/local";
 import type { Feature } from "@kodel-ai/node-client/telemetry";
@@ -21,7 +23,7 @@ export interface Collector {
   hasRuns(): Promise<boolean>;
   /** The runs started from `since` on that were still open at `openAt`, or ended later. */
   runs(since: number, openAt: number): Promise<RunFacts[]>;
-  node(): Promise<NodeFacts>;
+  node(since: number): Promise<NodeFacts>;
 }
 
 export function nodeCollector(options: {
@@ -69,7 +71,7 @@ export function nodeCollector(options: {
       }
       return found;
     },
-    async node() {
+    async node(since) {
       const registry = await readRegistry(base);
       const features: Feature[] = [];
       const add = (feature: Feature, on: boolean) => {
@@ -89,9 +91,22 @@ export function nodeCollector(options: {
       add("mcp_access", await new McpSwitch(join(base, "web"), options.mcpFlag ?? false).enabled());
       add("workspaces", listWorkspaceRecords(base).length > 0);
       add("github", (await readGitHubCredential(base).catch(() => undefined)) !== undefined);
+      const kept = (await readAutomations(base).catch(() => undefined))?.automations ?? [];
+      add(
+        "automations",
+        kept.some((a) => a.enabled),
+      );
+      const starts = (
+        await Promise.all(kept.map((a) => readStarts(base, a.id).catch(() => [])))
+      ).flat();
       const plugins = await new InstalledPlugins(base).list().catch(() => []);
       return {
         projects: registry.projects.length,
+        automations: starts.flatMap((s) =>
+          s.asked_at < since || s.closed_at === undefined || s.outcome === undefined
+            ? []
+            : [{ at: s.closed_at, outcome: s.outcome }],
+        ),
         features,
         plugins: plugins
           .filter((p) =>

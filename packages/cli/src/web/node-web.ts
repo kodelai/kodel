@@ -216,6 +216,8 @@ export interface NodeWebOptions {
   selfUpdate?: HandlerOptions["selfUpdate"];
   /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
   analysis?: HandlerOptions["analysis"];
+  /** The automations of the node; without it their routes answer 404. */
+  automations?: HandlerOptions["automations"];
   queue?: HandlerOptions["queue"];
 }
 
@@ -472,6 +474,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
     ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
+    ...(options.automations === undefined ? {} : { automations: options.automations }),
     ...(options.queue === undefined ? {} : { queue: options.queue }),
     ...(options.managerMcp === undefined
       ? {}
@@ -513,6 +516,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
                 .map((p) => p.id),
           },
         }),
+    ...(options.automations === undefined ? {} : { automations: options.automations }),
     forwards: forwardProxy,
     forwardPaths: {
       open: openForwardFor,

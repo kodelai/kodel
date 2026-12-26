@@ -559,6 +559,9 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/telemetry/events` (a window's events, passed on to kodel's receiver while the node shares), `/v1/telemetry/delete` (asks for the deletion under a window's id) | POST | a device |
 | `/v1/settings` (the settings of the node or a project, `docs/settings.md`), `/v1/settings/proposals`, `/v1/settings/proposals/<id>` | GET | a device |
 | `/v1/settings` (a change, each value from what was shown), `/v1/settings/proposals/<id>/accept`, `/v1/settings/proposals/<id>/discard` | POST | a device |
+| `/v1/automations`, `/v1/automations/<id>[?before=<start>]`, `/starts/<start>`, `/starts/<start>/artifacts/<file>/content[?version=&offset=&bytes=]` | GET | a device |
+| `/v1/automations` (create), `/v1/automations/<id>` (change, from a revision), `/enabled`, `/run`, `/starts/<start>/stop`, `/starts/<start>/seen` | POST | a device |
+| `/v1/automations/<id>` | DELETE | a device |
 | `/v1/node/mcp-tokens` (make one; the secret comes back once), `/v1/node/mcp-tokens/<id>` (change one) | POST | a device |
 | `/v1/node/mcp-tokens/<id>` (revoke one) | DELETE | a device |
 | `/v1/node/mcp` (while MCP access is on) | POST, GET, DELETE | a token |
@@ -632,6 +635,13 @@ an MCP token opens neither, and no MCP tool or config key makes them an agent's:
 The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into its registry, reads it at its next look (5
 s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
 gate resumes after your decision.
+
+### Automations
+
+The automations of the node (`docs/automations.md`) are the person's: the routes take a paired device or the node's local
+socket, never a token, and every change is in the audit. The list is sent on the event stream as `event: automations`
+when anything in it changed. A change names the revision it was made from (`rev`); another one now answers `409 conflict`.
+The content of an artifact is always an attachment, at most 8 MB an answer, with a type only for pictures and videos.
 
 ### The Queue of a project
 

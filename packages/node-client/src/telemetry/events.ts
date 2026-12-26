@@ -6,6 +6,7 @@
 import { ACTIONS } from "./actions";
 import { CODES } from "./codes";
 import {
+  AUTOMATION_OUTCOMES,
   BUILTIN_PLUGINS,
   CHECK_KINDS,
   CHOICES,
@@ -210,6 +211,11 @@ export const EVENTS = {
       },
       repeats: { type: "int", note: "steps entered again that day after their first attempt" },
       engines: { type: "counts", of: ENGINES, note: "the agents of the runs that ended" },
+      automations: {
+        type: "counts",
+        of: AUTOMATION_OUTCOMES,
+        note: "starts of automations that ended that day, by outcome",
+      },
       steps: { type: "counts", of: STEP_KINDS, note: "steps finished that day, by kind" },
       checks: { type: "counts", of: CHECK_KINDS, note: "checks finished that day, by kind" },
       checks_failed: { type: "counts", of: CHECK_KINDS, note: "of them, the failed ones" },

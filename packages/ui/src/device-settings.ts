@@ -22,8 +22,7 @@ const DEVICE: Readonly<Record<string, DeviceSetting>> = {
   "app.telemetry.activity": {
     read: () => usage.appOn(),
     write: (value) => {
-      // On the desktop with its own node the node's line of the same proposal is the one answer for both.
-      if (usage.view?.single !== true) void usage.decideApp(value === true).catch(() => undefined);
+      void usage.decideApp(value === true).catch(() => undefined);
     },
   },
 };

@@ -261,6 +261,14 @@ with a tool, and only under `decisions.agent` (the acting session tools above); 
 them. A narrower role for it is not made here; the `mcp.roles.worker` block applies to it as to any
 worker, and is read when the session starts.
 
+## A session of an automation
+
+A session an automation started (`docs/automations.md`) gets four tools more, `AUTOMATION_TOOLS`: `automation_finish`,
+`artifact_write`, `artifact_list`, `artifact_read`. They are served only inside the process of that session, for its own
+start, and refuse once the start is over. A worker keeps its other tools. A manager gets a list of its own instead of the
+ones its config allows, `AUTOMATION_MANAGER_TOOLS`: the reads, the `task_*` tools without `task_publish`, and the
+`*_propose_change` and `manager_propose_plugin` tools. No key of `decisions.agent` adds to it.
+
 ## The session that develops a plugin
 
 `kodel mcp --role plugin-dev --plugin <id>` is the server of a session that develops a plugin on the node (TASK-YX58,

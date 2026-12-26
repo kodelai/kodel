@@ -183,6 +183,7 @@ describe("usage data: the schema", () => {
       gates: 0,
       decisions: {},
       repeats: 0,
+      automations: {},
       engines: { claude: 1, "acme-agent": 1 },
       steps: { agent: 2, "acme.deploy": 3 },
       checks: {},

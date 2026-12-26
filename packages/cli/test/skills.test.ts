@@ -59,7 +59,7 @@ describe("skl2 kodel's own skills", () => {
       "kodel-run",
     ]);
     const manager = await skills?.catalog("manager");
-    expect(manager?.skills.map((s) => s.agent_name)).toEqual(["kodel-design"]);
+    expect(manager?.skills.map((s) => s.agent_name)).toEqual(["kodel-analyze", "kodel-design"]);
   });
 });
 

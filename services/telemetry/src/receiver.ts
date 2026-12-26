@@ -10,6 +10,10 @@ const DAY_MS = 86_400_000;
 export const DAY_BUDGET = 20_000;
 /** A client's clock within this of ours is believed. */
 const CLOCK_SKEW_MS = 5 * 60_000;
+/** Ids remembered as deleted in a day: an id costs nothing to make up, and each is a row. */
+export const DELETE_BUDGET = 5_000;
+/** This many events are one unit of a sender's limit. */
+const EVENTS_PER_UNIT = 10;
 export const KEEP_DELETED_MS = 30 * DAY_MS;
 /** Countries where nothing is collected. */
 const BLOCKED_COUNTRIES: ReadonlySet<string> = new Set(["RU"]);
@@ -19,8 +23,8 @@ export interface ReceiverDeps {
   /** The address events go to, named by the config call. */
   endpoint: string;
   now(): number;
-  /** Whether the sender's address may call now. */
-  allowed(): Promise<boolean>;
+  /** Whether the sender's address may do this much more now. */
+  allowed(kind: "events" | "delete", units: number): Promise<boolean>;
   /** Where the request comes from, looked at and not kept. */
   country?: string;
 }
@@ -74,7 +78,8 @@ export async function receive(request: Request, deps: ReceiverDeps): Promise<Res
     return answer(200, { v: 1, enabled: !blocked, endpoint: deps.endpoint, ttl_s: 86_400 });
   }
   if (route !== "POST /v1/events" && route !== "POST /v1/delete") return refuse(404, "not_found");
-  if (!(await deps.allowed())) return refuse(429, "too_many");
+  const kind = route === "POST /v1/delete" ? "delete" : "events";
+  if (!(await deps.allowed(kind, 1))) return refuse(429, "too_many");
   const read = await bodyOf(request);
   if (!read.ok) return refuse(413, "too_large");
   const now = deps.now();
@@ -83,12 +88,16 @@ export async function receive(request: Request, deps: ReceiverDeps): Promise<Res
     // The id is the right to delete: 122 random bits only the install has. The answer says nothing of what was there.
     const id = (read.body as { install_id?: unknown } | null | undefined)?.install_id;
     if (!isUuid(id)) return refuse(400, "bad_request");
+    const at = new Date(now).toISOString();
+    // Past the day's budget the events go all the same; the id is remembered when it is asked again.
+    const remember = (await deps.store.deleted(at.slice(0, 10))) < DELETE_BUDGET;
     await deps.store.deleteInstall({
       install_id: id,
       install_hash: await sha256(id),
-      at: new Date(now).toISOString(),
+      at,
+      remember,
     });
-    return answer(200, { ok: true });
+    return remember ? answer(200, { ok: true }) : refuse(503, "full");
   }
 
   if (blocked) return refuse(403, "region");
@@ -96,6 +105,8 @@ export async function receive(request: Request, deps: ReceiverDeps): Promise<Res
   if (!checked.ok) return refuse(400, checked.problem);
   const { batch } = checked;
   if (batch.events.length === 0) return answer(200, { ok: true });
+  const more = Math.ceil(batch.events.length / EVENTS_PER_UNIT) - 1;
+  if (more > 0 && !(await deps.allowed("events", more))) return refuse(429, "too_many");
   const received = new Date(now).toISOString();
   if ((await deps.store.taken(received.slice(0, 10))) >= DAY_BUDGET) return refuse(503, "full");
   const skew = now - Date.parse(batch.sent_at);

@@ -61,6 +61,12 @@ const isUsageProposal = (view: ProposalView): boolean =>
   );
 const USAGE_APP = "app.telemetry.activity";
 
+/** The desktop app has one answer with its own node, so of the two lines the node's is the one shown and applied. */
+const isDouble = (view: ProposalView, setting: string): boolean =>
+  setting === USAGE_APP &&
+  usage.view?.single === true &&
+  view.groups.some((g) => g.rows.some((r) => r.setting === "node.telemetry.runs"));
+
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The card in a manager's conversation. */
@@ -99,7 +105,9 @@ export function SettingsProposalBody(props: {
     ...v,
     groups: v.groups.map((g) => ({
       ...g,
-      rows: g.rows.map((r) => (r.device ? { ...r, was: readDeviceSetting(r.setting) } : r)),
+      rows: g.rows
+        .filter((r) => !isDouble(v, r.setting))
+        .map((r) => (r.device ? { ...r, was: readDeviceSetting(r.setting) } : r)),
     })),
   });
   // A decision made here since a read began makes that read stale: its answer may be from before the decision.

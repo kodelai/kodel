@@ -34,6 +34,7 @@ import {
 } from "./live-screen-model";
 import type { VoiceSocket } from "./platform";
 import { CONNECTORS_CHANGED_EVENT } from "./plugin-screen-model";
+import { usage } from "./usage";
 
 /** How often a screen that is not there is asked for again on its own, and how long between. */
 const RETRIES = 20;
@@ -75,9 +76,11 @@ function useScreen(path: string, profile: "full" | "status") {
     setConn("connecting");
     setView(EMPTY_SCREEN);
     const ws = platform.voiceSocket(path);
+    const asked = Date.now();
     socket.current = ws;
     ws.onopen = () => {
       setConn("open");
+      usage.tracker.action("plugin_screen_open", { ok: true, ms: Date.now() - asked });
       ws.send(JSON.stringify({ t: "watch", profile } satisfies ScreenIn));
     };
     ws.onmessage = (event) => {

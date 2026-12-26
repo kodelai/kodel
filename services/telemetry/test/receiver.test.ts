@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { type UsageEvent, uuidV7 } from "@kodel-ai/node-client/telemetry";
 import { openSqlite } from "../scripts/sqlite";
 import { d1Store } from "../src/d1";
-import { DAY_BUDGET, receive, sweep } from "../src/receiver";
+import { DAY_BUDGET, DELETE_BUDGET, receive, sweep } from "../src/receiver";
 import { senderKey } from "../src/worker";
 
 const NOW = Date.parse("2026-12-26T12:00:00.000Z");
@@ -41,7 +41,13 @@ const batch = (events: unknown[], over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function stand(over: { country?: string; allowed?: boolean; now?: number } = {}) {
+function stand(
+  over: {
+    country?: string;
+    allowed?: boolean | ((kind: string, units: number) => boolean);
+    now?: number;
+  } = {},
+) {
   const { db, d1 } = openSqlite();
   const store = d1Store(d1);
   const call = (method: string, path: string, body?: unknown) =>
@@ -56,7 +62,8 @@ function stand(over: { country?: string; allowed?: boolean; now?: number } = {})
         store,
         endpoint: "https://telemetry.kodel.ai/v1",
         now: () => over.now ?? NOW,
-        allowed: async () => over.allowed ?? true,
+        allowed: async (kind, units) =>
+          typeof over.allowed === "function" ? over.allowed(kind, units) : (over.allowed ?? true),
         ...(over.country === undefined ? {} : { country: over.country }),
       },
     );
@@ -135,9 +142,34 @@ describe("the receiver of usage data", () => {
     );
   });
 
+  test("telemetry_a_sender_is_held_by_its_events_and_by_its_deletions_apart", async () => {
+    const asked: string[] = [];
+    const s = stand({
+      allowed: (kind, units) => {
+        asked.push(`${kind} ${units}`);
+        return true;
+      },
+    });
+    const many = Array.from({ length: 35 }, () => event("app_opened", { first: true }));
+    expect((await s.call("POST", "/v1/events", batch(many))).status).toBe(200);
+    await s.call("POST", "/v1/delete", { install_id: crypto.randomUUID() });
+    expect(asked).toEqual(["events 1", "events 3", "delete 1"]);
+  });
+
+  test("telemetry_past_the_days_deletions_the_events_go_and_the_id_is_asked_again", async () => {
+    const s = stand();
+    const sent = batch([event("app_opened", { first: true })]);
+    await s.call("POST", "/v1/events", sent);
+    s.db.run("UPDATE days SET deletes = ?", [DELETE_BUDGET]);
+    const refused = await s.call("POST", "/v1/delete", { install_id: sent.install_id });
+    expect(refused.status).toBe(503);
+    expect(s.rows()).toEqual([]);
+    expect(s.db.query("SELECT * FROM deleted").all()).toEqual([]);
+  });
+
   test("telemetry_past_the_budget_of_a_day_only_a_deletion_is_taken", async () => {
     const s = stand();
-    s.db.run("INSERT INTO days VALUES ('2026-12-26', ?)", [DAY_BUDGET]);
+    s.db.run("INSERT INTO days (day, events) VALUES ('2026-12-26', ?)", [DAY_BUDGET]);
     const got = await s.call("POST", "/v1/events", batch([event("app_opened", { first: true })]));
     expect(got.status).toBe(503);
     expect((await s.call("POST", "/v1/delete", { install_id: INSTALL })).status).toBe(200);

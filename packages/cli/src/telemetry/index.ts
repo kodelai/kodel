@@ -5,6 +5,7 @@ import { BUILD, IS_RELEASE } from "../build-info";
 import type { Collector } from "./collect";
 import { createSender, localReceiver } from "./sender";
 import { TelemetryService } from "./service";
+import { changeTelemetryState, readTelemetryState } from "./state-file";
 
 export { TelemetryService } from "./service";
 
@@ -34,7 +35,21 @@ export function createTelemetry(options: {
     sender: createSender({
       fetch: (url, init) => fetch(url, init),
       now: Date.now,
-      ...(local === undefined ? {} : { local }),
+      ...(local === undefined
+        ? {
+            kept: {
+              read: async () => (await readTelemetryState(options.base)).receiver,
+              write: async (receiver) => {
+                // Only beside an answer that is still a yes.
+                await changeTelemetryState(options.base, ({ receiver: _old, ...rest }) =>
+                  rest.consent !== "on"
+                    ? undefined
+                    : { ...rest, ...(receiver === undefined ? {} : { receiver }) },
+                );
+              },
+            },
+          }
+        : { local }),
     }),
     ...(options.collect === undefined ? {} : { collect: options.collect }),
   });

@@ -40,6 +40,8 @@ export interface NodeFacts {
   features: readonly Feature[];
   /** The ids of the plugins turned on; only kodel's own are named. */
   plugins: readonly string[];
+  /** The starts of automations that ended, those asked for before the person agreed left out. */
+  automations: readonly { at: number; outcome: string }[];
 }
 
 const bump = (counts: Record<string, number>, word: string) => {
@@ -124,6 +126,9 @@ export function daySummary(
     bump(durations, durationBand(end.at - run.startedAt));
     bump(engines, run.engine ?? "other");
   }
+  const automations: Record<string, number> = {};
+  for (const { at, outcome } of node.automations)
+    if (at >= from && at < to) bump(automations, outcome);
   const own = BUILTIN_PLUGINS.filter((p) => node.plugins.includes(p));
   return {
     day,
@@ -136,6 +141,7 @@ export function daySummary(
     decisions,
     repeats,
     engines,
+    automations,
     steps,
     checks,
     checks_failed: failed,

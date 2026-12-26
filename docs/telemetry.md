@@ -213,13 +213,14 @@ Does Kodel work without a person, and what is it used for?
 | `day` | a day | the day the summary is of (UTC) |
 | `runs` | numbers by: `completed`, `failed`, `canceled` | runs that ended that day, by outcome |
 | `waiting` | number | runs that waited for a person at the end of the day |
-| `started_by` | numbers by: `person_web`, `person_local`, `person_tui`, `person_cli`, `agent_manager`, `unattended`, `other` | who started the runs that ended |
+| `started_by` | numbers by: `person_web`, `person_local`, `person_tui`, `person_cli`, `agent_manager`, `unattended`, `person_automation`, `agent_automation`, `other` | who started the runs that ended |
 | `durations` | numbers by: `under_1m`, `1m_5m`, `5m_15m`, `15m_1h`, `1h_4h`, `4h_1d`, `over_1d` | how long those runs took |
 | `waits` | numbers by: `under_1m`, `1m_5m`, `5m_15m`, `15m_1h`, `1h_4h`, `4h_1d`, `over_1d` | how long each decision made that day was waited for |
 | `gates` | number | gates that began to wait that day |
 | `decisions` | numbers by: `approved`, `rejected` | decisions at gates made that day |
 | `repeats` | number | steps entered again that day after their first attempt |
 | `engines` | numbers by: `claude`, `codex`, `opencode`, `other` | the agents of the runs that ended |
+| `automations` | numbers by: `done`, `nothing`, `failed`, `no_result`, `skipped`, `stopped` | starts of automations that ended that day, by outcome |
 | `steps` | numbers by: `agent`, `command`, `human`, `pr`, `ci`, `merge`, `other` | steps finished that day, by kind |
 | `checks` | numbers by: `diff`, `command`, `result`, `agent`, `attachment`, `pr_current`, `ci_green`, `other` | checks finished that day, by kind |
 | `checks_failed` | numbers by: `diff`, `command`, `result`, `agent`, `attachment`, `pr_current`, `ci_green`, `other` | of them, the failed ones |
@@ -235,7 +236,7 @@ Does Kodel work without a person, and what is it used for?
 
 `screen` of an event of a window. `panel_…` opens beside another; `app_…` is the desktop app's.
 
-`home`, `run`, `work`, `step`, `manager`, `worker`, `tasks`, `settings`, `node_settings`, `node_add`, `task_new`, `onboarding`, `pipelines`, `pipeline`, `pipeline_new`, `pipeline_proposal`, `plugins`, `plugin`, `panel_task`, `panel_run`, `panel_step`, `panel_file`, `panel_workspace`, `panel_files`, `panel_history`, `panel_terminal`, `panel_browser`, `panel_plugin`, `panel_skill`, `panel_skill_proposal`, `panel_pipeline_change`, `app_consent`, `app_first_run`, `app_choose_node`, `app_connecting`, `app_node_down`, `usage_details`
+`home`, `run`, `work`, `step`, `manager`, `worker`, `tasks`, `settings`, `node_settings`, `node_add`, `task_new`, `onboarding`, `pipelines`, `pipeline`, `pipeline_new`, `pipeline_proposal`, `plugins`, `plugin`, `automations`, `artifact`, `panel_automation`, `panel_automation_form`, `panel_automation_start`, `panel_task`, `panel_run`, `panel_step`, `panel_file`, `panel_workspace`, `panel_files`, `panel_history`, `panel_terminal`, `panel_browser`, `panel_plugin`, `panel_skill`, `panel_skill_proposal`, `panel_pipeline_change`, `app_consent`, `app_first_run`, `app_choose_node`, `app_connecting`, `app_node_down`, `usage_details`
 
 ### Sections
 
@@ -255,7 +256,7 @@ In their order.
 
 ### Dialogs
 
-`agent_restart`, `agent_stop`, `ask_agent`, `dictation_remove`, `engine_sign_in`, `gate_comment`, `gate_decide`, `mcp_token_edit`, `mcp_token_revoke`, `node_pair`, `node_ssh`, `registry_sign_in`, `run_cancel`, `run_stop`, `session_start`, `task_link`, `task_new`, `task_start`, `task_start_blocked`, `voice_provider_remove`
+`agent_restart`, `agent_stop`, `ask_agent`, `automation_enable`, `automation_run`, `dictation_remove`, `engine_sign_in`, `gate_comment`, `gate_decide`, `mcp_token_edit`, `mcp_token_revoke`, `node_pair`, `node_ssh`, `registry_sign_in`, `run_cancel`, `run_stop`, `session_start`, `task_link`, `task_new`, `task_start`, `task_start_blocked`, `voice_provider_remove`
 
 ### Controls
 
@@ -267,7 +268,7 @@ Controls that change nothing on the node.
 
 What a person does by a call to the node, a live connection or the desktop app.
 
-`device_pair`, `pair_code_create`, `node_autostart_set`, `project_autostart_set`, `manager_start`, `manager_send`, `file_attach`, `file_detach`, `manager_interrupt`, `manager_options_set`, `manager_stop`, `voice_provider_remove`, `voice_sample_play`, `dictation_settings_set`, `dictation_check`, `dictation_start`, `dictation_finish`, `dictation_cancel`, `github_connect`, `github_disconnect`, `registry_sign_in`, `registry_sign_out`, `engine_sign_in`, `engine_sign_in_cancel`, `node_update`, `project_clone`, `project_add`, `project_remove`, `task_sources_set`, `serve_rules_set`, `plugin_add`, `plugin_remove`, `plugin_update`, `plugin_options_set`, `plugin_trust`, `plugin_untrust`, `plugin_permissions_set`, `plugin_secret_set`, `plugin_secret_remove`, `plugin_sign_in`, `plugin_sign_out`, `plugin_sign_in_client_set`, `connector_add`, `connector_remove`, `connector_check`, `connector_approve`, `connector_unapprove`, `connector_grant_manager`, `connector_revoke_manager`, `plugin_install`, `plugin_uninstall`, `plugin_sidecar_install`, `plugin_sidecar_cancel`, `plugin_enable`, `plugin_disable`, `plugin_proposal_discard`, `plugin_dev_create`, `plugin_dev_accept`, `plugin_dev_restore`, `plugin_dev_session_start`, `plugin_dev_session_send`, `plugin_dev_session_interrupt`, `plugin_dev_session_stop`, `node_secret_set`, `node_secret_remove`, `connector_grant`, `connector_revoke`, `task_source_policies_set`, `task_source_selection_set`, `project_secret_set`, `project_secret_remove`, `run_ask`, `gate_comment_add`, `gate_comment_remove`, `gate_decide`, `question_answer`, `run_ack`, `pipeline_change_accept`, `pipeline_change_discard`, `run_cancel`, `run_stop`, `run_intervene`, `check_override`, `checks_rerun`, `step_skip`, `run_link_task`, `agent_stop`, `agent_restart`, `agent_interrupt`, `agent_send`, `agent_question_answer`, `repository_add`, `repository_change`, `repository_remove`, `port_open`, `port_close`, `port_share`, `port_unshare`, `workspace_setup_add`, `workspace_setup_try`, `workspace_setup_try_stop`, `workspace_setup_change`, `workspace_setup_remove`, `workspace_remove`, `plugin_screen_start`, `terminal_open`, `terminal_close`, `session_start`, `session_send`, `session_interrupt`, `session_model_set`, `session_stop`, `session_link_task`, `skill_accept`, `skill_save`, `pipeline_save`, `pipeline_proposal_accept`, `pipeline_proposal_discard`, `analysis_start`, `analysis_stop`, `queue_change`, `task_create`, `task_comment`, `task_publish`, `task_approve`, `task_start`, `mcp_token_add`, `mcp_token_change`, `mcp_token_revoke`, `settings_change`, `skill_proposal_accept`, `skill_proposal_discard`, `settings_proposal_accept`, `settings_proposal_discard`, `voice_talk`, `plugin_screen_open`, `app_node_setup`, `app_node_start`, `app_node_pair`, `app_node_install_ssh`, `app_node_select`, `app_node_forget`, `app_window_open`, `app_update_install`, `app_cli_install`, `app_folder_pick`, `other`
+`device_pair`, `pair_code_create`, `node_autostart_set`, `project_autostart_set`, `automation_create`, `automation_change`, `automation_delete`, `automation_set`, `automation_run`, `automation_stop`, `manager_start`, `manager_send`, `file_attach`, `file_detach`, `manager_interrupt`, `manager_options_set`, `manager_stop`, `voice_provider_remove`, `voice_sample_play`, `dictation_settings_set`, `dictation_check`, `dictation_start`, `dictation_finish`, `dictation_cancel`, `github_connect`, `github_disconnect`, `registry_sign_in`, `registry_sign_out`, `engine_sign_in`, `engine_sign_in_cancel`, `node_update`, `project_clone`, `project_add`, `project_remove`, `task_sources_set`, `serve_rules_set`, `plugin_add`, `plugin_remove`, `plugin_update`, `plugin_options_set`, `plugin_trust`, `plugin_untrust`, `plugin_permissions_set`, `plugin_secret_set`, `plugin_secret_remove`, `plugin_sign_in`, `plugin_sign_out`, `plugin_sign_in_client_set`, `connector_add`, `connector_remove`, `connector_check`, `connector_approve`, `connector_unapprove`, `connector_grant_manager`, `connector_revoke_manager`, `plugin_install`, `plugin_uninstall`, `plugin_sidecar_install`, `plugin_sidecar_cancel`, `plugin_enable`, `plugin_disable`, `plugin_proposal_discard`, `plugin_dev_create`, `plugin_dev_accept`, `plugin_dev_restore`, `plugin_dev_session_start`, `plugin_dev_session_send`, `plugin_dev_session_interrupt`, `plugin_dev_session_stop`, `node_secret_set`, `node_secret_remove`, `connector_grant`, `connector_revoke`, `task_source_policies_set`, `task_source_selection_set`, `project_secret_set`, `project_secret_remove`, `run_ask`, `gate_comment_add`, `gate_comment_remove`, `gate_decide`, `question_answer`, `run_ack`, `pipeline_change_accept`, `pipeline_change_discard`, `run_cancel`, `run_stop`, `run_intervene`, `check_override`, `checks_rerun`, `step_skip`, `run_link_task`, `agent_stop`, `agent_restart`, `agent_interrupt`, `agent_send`, `agent_question_answer`, `repository_add`, `repository_change`, `repository_remove`, `port_open`, `port_close`, `port_share`, `port_unshare`, `workspace_setup_add`, `workspace_setup_try`, `workspace_setup_try_stop`, `workspace_setup_change`, `workspace_setup_remove`, `workspace_remove`, `plugin_screen_start`, `terminal_open`, `terminal_close`, `session_start`, `session_send`, `session_interrupt`, `session_model_set`, `session_stop`, `session_link_task`, `skill_accept`, `skill_save`, `pipeline_save`, `pipeline_proposal_accept`, `pipeline_proposal_discard`, `analysis_start`, `analysis_stop`, `queue_change`, `task_create`, `task_comment`, `task_publish`, `task_approve`, `task_start`, `mcp_token_add`, `mcp_token_change`, `mcp_token_revoke`, `settings_change`, `skill_proposal_accept`, `skill_proposal_discard`, `settings_proposal_accept`, `settings_proposal_discard`, `voice_talk`, `plugin_screen_open`, `app_node_setup`, `app_node_start`, `app_node_pair`, `app_node_install_ssh`, `app_node_select`, `app_node_forget`, `app_window_open`, `app_update_install`, `app_cli_install`, `app_folder_pick`, `other`
 
 ### Choices of an action
 
@@ -281,7 +282,7 @@ By their id in the catalog (`docs/settings.md`); never the value.
 
 ### Features
 
-`autostart`, `sandbox_disk`, `sandbox_docker`, `voice`, `mcp_access`, `workspaces`, `github`
+`autostart`, `sandbox_disk`, `sandbox_docker`, `voice`, `mcp_access`, `workspaces`, `github`, `automations`
 
 ### Plugins
 
@@ -301,6 +302,7 @@ The actions of the desktop app are `app_node_setup`, `app_node_start`, `app_node
 
 ## Calls that are not counted
 
+- the window marks a result as seen by itself; its panel is counted: `POST /v1/automations/{automation}/starts/{start}/seen`
 - a form reads what it offers: `POST /v1/node/voice/{provider}/models`, `POST /v1/projects/{id}/source-query/fields`, `POST /v1/projects/{id}/source-query/values`, `POST /v1/projects/{id}/source-query/count`
 - a part of an action that is counted once: `POST /v1/dictation/{recording}/audio`
 - a check before the action, which is counted itself: `POST /v1/projects/check`, `POST /v1/projects/{id}/runs/{run}/decisions/check`, `POST /v1/projects/{id}/runs/{run}/answers/check`, `POST /v1/projects/{id}/runs/{run}/ack/check`, `POST /v1/projects/{id}/runs/{run}/cancel/check`, `POST /v1/projects/{id}/runs/{run}/override/check`, `POST /v1/projects/{id}/runs/{run}/rerun/check`, `POST /v1/projects/{id}/runs/{run}/skip/check`, `POST /v1/projects/{id}/pipelines/check`

@@ -25,6 +25,7 @@ export interface ScopeRoute {
 const P = "/v1/projects/{id}";
 const R = `${P}/runs/{run}`;
 const W = `${P}/workers/{wid}`;
+const A = "/v1/automations/{automation}";
 
 export const SCOPE = [
   { method: "GET", path: "/", auth: "none" },
@@ -369,6 +370,18 @@ export const SCOPE = [
   { method: "POST", path: "/v1/telemetry/delete", auth: "device" },
   { method: "GET", path: "/v1/settings", auth: "device" },
   { method: "POST", path: "/v1/settings", auth: "device" },
+  // The automations of the node (`docs/automations.md`): what an agent nobody watches is told, so a person's only.
+  { method: "GET", path: "/v1/automations", auth: "device" },
+  { method: "POST", path: "/v1/automations", auth: "device" },
+  { method: "GET", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "DELETE", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/enabled", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/run", auth: "device" },
+  { method: "GET", path: "/v1/automations/{automation}/starts/{start}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/starts/{start}/stop", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/starts/{start}/seen", auth: "device" },
+  { method: "GET", path: `${A}/starts/{start}/artifacts/{artifact}/content`, auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
   // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
   { method: "GET", path: "/v1/skills/proposals", auth: "device" },
@@ -593,6 +606,9 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/mcp-tokens/{token}",
   "DELETE /v1/node/mcp-tokens/{token}",
 ]);
+
+/** The routes of the automations: answered by `web/automations.ts`. */
+export const isAutomationRoute = (key: RouteKey): boolean => key.includes(" /v1/automations");
 
 /** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
 export const TELEMETRY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

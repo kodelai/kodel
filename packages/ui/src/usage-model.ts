@@ -158,6 +158,8 @@ const SCREEN_OF: Record<WsRoute["kind"], Screen> = {
   proposal: "pipeline_proposal",
   plugins: "plugins",
   plugin: "plugin",
+  automations: "automations",
+  artifact: "artifact",
   usage: "usage_details",
 };
 
@@ -179,6 +181,9 @@ const PANEL_OF: Record<WinRef["kind"], Screen> = {
   skill: "panel_skill",
   "skill-proposal": "panel_skill_proposal",
   "pipeline-change": "panel_pipeline_change",
+  automation: "panel_automation",
+  "automation-form": "panel_automation_form",
+  "automation-start": "panel_automation_start",
 };
 
 const sectionOf = (name: string): Section => SECTIONS.find((s) => s === name) ?? "other";

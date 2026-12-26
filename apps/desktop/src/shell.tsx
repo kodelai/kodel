@@ -732,12 +732,15 @@ export function Shell() {
   // Usage data: the steps of the first run, and what the window shows while no node does.
   const onboarding = list?.setup.onboarding === true;
   const { ask, undecided } = useUsage();
-  const asks = ask !== undefined;
+  // Once the first run is on the screen it is not taken away; the question then waits in the left column.
+  const begun = useRef(false);
+  const asks = ask !== undefined && !begun.current;
   const wasOnboarding = useRef(false);
   useEffect(() => {
     if (!onboarding || undecided) return;
     wasOnboarding.current = true;
     usage.firstRun();
+    if (!asks) begun.current = true;
     usage.tracker.screen(asks ? "app_consent" : "app_first_run");
   }, [onboarding, asks, undecided]);
   const choosing = list !== undefined && list.current === "";
@@ -750,6 +753,7 @@ export function Shell() {
     } else if (node.kind === "connecting" || node.kind === "starting")
       usage.tracker.screen("app_connecting");
     else if (shownFor === currentId) {
+      usage.returned();
       usage.tracker.screen("app_node_down");
       const code = node.kind === "start_failed" || node.kind === "error" ? node.code : node.kind;
       usage.tracker.errorShown(code === "unreachable" ? "NODE_UNREACHABLE" : code, "node");
