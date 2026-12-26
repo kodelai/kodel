@@ -587,6 +587,12 @@ describe("replay without terminal queries", () => {
     work();
     return performance.now() - began;
   };
+  /** The best of three: a busy machine slows one measurement, a quadratic pattern slows them all. */
+  const bestTimed = (work: () => void, limit: number): number => {
+    let best = timed(work);
+    for (let again = 0; again < 2 && best >= limit; again++) best = Math.min(best, timed(work));
+    return best;
+  };
   /** Everything output goes through: the replay, the held end joined with live chunks, the tracker, the chord. */
   const throughTerminal = (source: string): void => {
     const data = bytes(source);
@@ -611,7 +617,7 @@ describe("replay without terminal queries", () => {
     test(`tA_terminal_patterns_stay_linear: ${label}`, () => {
       for (const [name, make] of Object.entries(HOSTILE)) {
         // Small first: a quadratic pattern fails here in seconds, and is not given the megabyte to chew on.
-        const small = timed(() => path(make(64 * KIB)));
+        const small = bestTimed(() => path(make(64 * KIB)), 1_000);
         expect(small, `${name}, 64 KiB`).toBeLessThan(1_000);
         // Absolute, not a ratio: this runs under Bun, whose regular expression engine is not the holder's (Node's
         // is linear on every family here, measured; a newer Bun is not, by a factor that costs a few hundred
@@ -627,7 +633,7 @@ describe("replay without terminal queries", () => {
     for (const [name, make] of Object.entries(HOSTILE)) {
       const source = make(64 * KIB);
       expect(
-        timed(() => throughTerminal(source)),
+        bestTimed(() => throughTerminal(source), 1_000),
         `${name}, 64 KiB`,
       ).toBeLessThan(1_000);
       const whole = make(1024 * KIB);

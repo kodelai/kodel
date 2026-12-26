@@ -24,11 +24,12 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
-  createWriteStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -360,14 +361,16 @@ cp "$b"/appimage/*.AppImage.sig "$b"/deb/*.deb.sig /out/ 2>/dev/null || true
     "-c",
     script,
   ];
-  const log = createWriteStream(join(out, "..", `linux-${version}.log`));
-  const child = spawn("docker", args, {
-    env: { ...process.env, ...sign.env },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  child.stdout?.pipe(log);
-  child.stderr?.pipe(log);
-  return child;
+  // The file itself, not a pipe: this process is busy with the macOS build meanwhile, and the log is whole on exit.
+  const log = openSync(join(out, "..", `linux-${version}.log`), "w");
+  try {
+    return spawn("docker", args, {
+      env: { ...process.env, ...sign.env },
+      stdio: ["ignore", log, log],
+    });
+  } finally {
+    closeSync(log);
+  }
 }
 
 function waitFor(child: ChildProcess): Promise<number> {
