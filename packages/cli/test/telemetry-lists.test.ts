@@ -2,11 +2,14 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AutostartView } from "@kodel-ai/node-client";
 import {
   API_CODES,
   APP_CODES,
   BUILTIN_PLUGINS,
   CHECK_KINDS,
+  CODES,
+  choiceOf,
   endOf,
   REFUSAL_CODES,
   ROUTE_ACTIONS,
@@ -14,6 +17,7 @@ import {
   STEP_KINDS,
 } from "@kodel-ai/node-client/telemetry";
 import { defaultRegistry } from "@kodel-ai/pipeline-core";
+import { stopProblem } from "../../ui/src/board-model";
 import type { ManualRestartWhy } from "../src/manual-restart";
 import type { ManualRefusalWhy } from "../src/manual-start";
 import type { ManualStopWhy } from "../src/manual-stop";
@@ -106,4 +110,32 @@ test("telemetry_every_reason_a_start_a_restart_or_a_stop_is_refused_for_is_in_th
   expect(endOf({ result: { ...refused, code: "sandbox_not_signed_in" } }).refused).toBe(
     "sandbox_not_signed_in",
   );
+});
+
+test("telemetry_every_reason_the_board_stops_for_has_a_code", () => {
+  const view = { on: true, setting: true };
+  const codes = (
+    [
+      { ...view, stop: { kind: "limit", line: "x" } },
+      { ...view, stop: { kind: "launch", line: "x" } },
+      { ...view, stop: { kind: "dead", line: "x" } },
+      { ...view, why: "x", stop: { kind: "blocked", line: "x", code: "sandbox_not_signed_in" } },
+      { ...view, why: "no pipeline loads, so no task can start" },
+      { ...view, why: "acme" },
+    ] as AutostartView[]
+  ).map((a) => stopProblem(a)?.code ?? "none");
+  expect(codes).toEqual([
+    "engine_limit",
+    "not_started",
+    "agents_failed",
+    "sandbox_not_signed_in",
+    "no_pipeline",
+    "not_ready",
+  ]);
+  for (const code of codes) expect(CODES).toContain(code);
+});
+
+test("telemetry_the_engine_a_person_signs_in_is_the_choice", () => {
+  expect(choiceOf("/v1/node/engines/codex/login", undefined)).toBe("codex");
+  expect(choiceOf("/v1/node/engines/acme/login", {})).toBe("other");
 });

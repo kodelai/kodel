@@ -189,6 +189,14 @@ export const REFUSAL_CODES = [
   "waiting",
 ] as const;
 
+/** What the window itself says, where the node answers in words only: the banner of the board, a form. */
+export const WINDOW_CODES = [
+  "agents_failed",
+  "engine_limit",
+  "no_rule",
+  "path_not_usable",
+] as const;
+
 /** The codes of the desktop app (`apps/desktop/src-tauri/src/error.rs`) and of its window. */
 export const APP_CODES = [
   "API_MISMATCH",
@@ -237,5 +245,12 @@ export const APP_CODES = [
 
 /** Every code an event may carry; one that is not here is sent as `other`. */
 export const CODES: readonly string[] = [
-  ...new Set([...API_CODES, ...REFUSAL_CODES, ...ERROR_CODES, ...APP_CODES, "other"]),
+  ...new Set([
+    ...API_CODES,
+    ...REFUSAL_CODES,
+    ...WINDOW_CODES,
+    ...ERROR_CODES,
+    ...APP_CODES,
+    "other",
+  ]),
 ];

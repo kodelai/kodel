@@ -254,8 +254,8 @@ export type Feature = (typeof FEATURES)[number];
 
 export const BUILTIN_PLUGINS = ["github", "browser"] as const;
 
-/** Where an error was shown: a screen that could not be read, or the node itself. */
-export const ERROR_PLACES = ["screen", "node"] as const;
+/** Where an error was shown: a screen that could not be read, the node itself, the board's banner, or a form. */
+export const ERROR_PLACES = ["screen", "node", "board", "form"] as const;
 export type ErrorPlace = (typeof ERROR_PLACES)[number];
 
 /** What a crash of the window was: the class of the error, never its text. */

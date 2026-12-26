@@ -339,6 +339,8 @@ export interface QueueHead {
 
 /** Why the starts stop, in the board's words: one short line for the lane, the whole of it and what to do for its banner. */
 export interface StopProblem {
+  /** Why, by a code of the list of usage data; the words are never sent. */
+  code: string;
   short: string;
   long: string;
   /**
@@ -379,6 +381,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
   if (stop?.kind === "limit") {
     const until = stop.until === undefined ? "" : ` until ${timeWords(stop.until, now)}`;
     return {
+      code: "engine_limit",
       short: `Engine limit${until}`,
       long: `An agent hit its engine's usage limit: ${stop.line}. Nothing new starts${until}; then the node starts that agent again by itself.`,
       action: { kind: "pass_limit" },
@@ -389,6 +392,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
     const again =
       stop.until === undefined ? "" : ` It is tried again at ${timeWords(stop.until, now)}.`;
     return {
+      code: "not_started",
       short: "Agent did not start",
       long: `The last agent did not start: ${stop.line.replace(/^the agent's command was not started: /, "")}.${again} No new task starts until it does.`,
       ...(command === undefined ? {} : { action: { kind: "command", command } }),
@@ -396,6 +400,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
   }
   if (stop?.kind === "dead" || a.why?.includes("in a row ended outside a wait") === true) {
     return {
+      code: "agents_failed",
       short: "Paused: agents failed",
       long: "Three agents in a row ended before they reached a step that waits for you, so the node paused this project. Open their runs to see why, then turn the queue on again.",
       action: { kind: "resume" },
@@ -405,13 +410,25 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
   if (why === undefined) return undefined;
   const needs = connectorsOfRefusal(why);
   if (needs !== undefined) {
-    return { short: needsShort(needs), long: needsLong(needs), connectors: needs };
+    return {
+      code: "connectors",
+      short: needsShort(needs),
+      long: needsLong(needs),
+      connectors: needs,
+    };
   }
   const command = stop?.kind === "blocked" ? commandOf(stop.command) : undefined;
   const signIn = /(\w+) is not signed in for the agents' sandbox/.exec(why);
   // A reason short enough for the lane is said as it is; a long one gets a few words, and the whole of it in the banner.
   const shortWhy = why.replace(/; nothing is started$/, "");
   return {
+    code:
+      stop?.code ??
+      (why.startsWith("no pipeline loads")
+        ? "no_pipeline"
+        : isNoStartRule(why)
+          ? "no_rule"
+          : "not_ready"),
     short:
       signIn?.[1] !== undefined
         ? `${signIn[1]} is not signed in`

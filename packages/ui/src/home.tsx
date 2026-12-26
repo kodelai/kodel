@@ -77,6 +77,7 @@ import {
 import { Refreshing, useAgainWhile } from "./refreshing";
 import { useSkills } from "./skills";
 import { RestartButton, useOpenSession } from "./start";
+import { usage } from "./usage";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
 import {
@@ -840,7 +841,8 @@ function StopBanner(props: {
 }) {
   const api = useClient();
   const [busy, setBusy] = useState(false);
-  const action = props.problem.action;
+  const { action, code } = props.problem;
+  useEffect(() => usage.tracker.errorShown(code, "board"), [code]);
   return (
     <div class="ws-stopban" id="ws-stop-banner" role="status">
       <span class="ws-stopban-t">
@@ -928,6 +930,7 @@ function StopBanner(props: {
             type="button"
             class="ws-btn"
             id="ws-stop-copy"
+            data-track="copy"
             title="Copy the command; run it in a terminal of the node's machine"
             onClick={() => {
               void navigator.clipboard?.writeText(action.command);

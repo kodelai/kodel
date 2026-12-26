@@ -37,6 +37,8 @@ const settingIds = (ids: readonly unknown[]): string[] => [
 
 /** The choice of a call, from its body, by the end of its path. */
 export function choiceOf(path: string, body: unknown): Choice | undefined {
+  const signIn = /\/engines\/([^/]+)\/login$/.exec(path);
+  if (signIn !== null) return engineOf(signIn[1]);
   if (!isObject(body)) return undefined;
   if (path.endsWith("/queue")) {
     if (typeof body.op === "string") return QUEUE_OPS[body.op] ?? "other";

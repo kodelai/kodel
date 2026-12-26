@@ -15,6 +15,8 @@ export const FLUSH_EVENTS = 50;
 export const MAX_ATTEMPTS = 5;
 export const SESSION_IDLE_MS = 30 * 60_000;
 export const SESSION_MAX_MS = 24 * 3_600_000;
+/** A screen begins to read at once; a first read later than this is not its loading but something done in it. */
+const READY_START_MS = 1000;
 /** Reads that follow each other closer than this are one loading of a screen. */
 export const READY_SETTLE_MS = 150;
 /** A screen that takes longer than this is not measured: it waits for something, not loads. */
@@ -171,6 +173,12 @@ export class UsageTracker {
     }
     const loading = this.loading;
     if (loading === undefined) return;
+    if (loading.reads === 0 && loading.lastEnd === 0) {
+      if (this.deps.now() - loading.since > READY_START_MS) {
+        this.loading = undefined;
+        return;
+      }
+    }
     loading.reads++;
     loading.cancel?.();
     delete loading.cancel;

@@ -361,6 +361,17 @@ describe("usage data: the tracker", () => {
     expect(ready.map((e) => e.props.ms)).toEqual([400]);
   });
 
+  test("telemetry_a_read_made_long_after_a_screen_opened_is_not_its_loading", async () => {
+    const s = stand();
+    s.tracker.start(CONTEXT);
+    s.tracker.screen("home");
+    await s.pass(5000);
+    s.tracker.callStarted("GET");
+    s.tracker.callEnded(call({ method: "GET" }));
+    await s.pass(30_000);
+    expect(s.events().some((e) => e.name === "screen_ready")).toBe(false);
+  });
+
   test("telemetry_the_same_error_of_a_screen_is_told_once", async () => {
     const s = stand();
     s.tracker.start(CONTEXT);

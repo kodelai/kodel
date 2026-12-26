@@ -228,36 +228,57 @@ describe("the reports", () => {
           event("app_opened", { first: true }),
           event("screen_opened", {}, { screen: "onboarding" }),
           event("onboarding_step", { step: "project" }),
-          event("action_failed", { action: "project_clone", code: "clone_auth", ms: 1 }),
+          event("error_shown", { code: "sandbox_not_signed_in", place: "board" }),
+          event("action_failed", { action: "task_start", code: "sandbox_not_signed_in", ms: 1 }),
         ],
         { install_id: other },
       ),
     );
-    expect(report(s, "01_first_run_funnel")[0]).toMatchObject({
+    const reached = report(s, "01_first_run_funnel").map((row) => [row.step, row.installs]);
+    expect(Object.fromEntries(reached)).toEqual({
       opened: 2,
       added_project: 1,
-      saw_result: 1,
+      made_pipeline: 0,
+      made_task: 0,
+      pressed_start: 1,
+      start_worked: 0,
+      opened_run: 0,
+      decided_gate: 0,
       saw_completed: 1,
     });
     expect(report(s, "02_first_run_left_at")).toEqual([
-      { screen: "onboarding", step: "project", error: "clone_auth", installs: 1 },
+      {
+        screen: "onboarding",
+        last_done: null,
+        refused: "task_start: sandbox_not_signed_in",
+        blocked: "sandbox_not_signed_in",
+        installs: 1,
+      },
     ]);
   });
 
-  test("telemetry_a_control_clicked_twice_in_two_seconds_is_found", async () => {
+  test("telemetry_a_refused_action_tells_whether_it_worked_later", async () => {
     const s = stand();
-    const at = (ms: number) => ({ time: new Date(NOW - 60_000 + ms).toISOString() });
+    const at = (ms: number) => ({ time: new Date(Date.now() - 60_000 + ms).toISOString() });
+    const start = { action: "task_start", ms: 1 };
     await s.call(
       "POST",
       "/v1/events",
       batch([
-        event("clicked", { control: "copy" }, at(0)),
-        event("clicked", { control: "copy" }, at(900)),
-        event("clicked", { control: "copy" }, at(9000)),
+        event("action_failed", { ...start, code: "no_pipeline" }, at(0)),
+        event("action_failed", { ...start, code: "no_pipeline" }, at(900)),
+        event("action_done", start, at(9000)),
       ]),
     );
-    expect(report(s, "07_repeated_clicks")).toEqual([
-      { what: "copy", screen: "home", times: 1, installs: 1 },
+    expect(report(s, "07_refused_again")).toEqual([
+      {
+        action: "task_start",
+        code: "no_pipeline",
+        installs: 1,
+        refusals: 2,
+        tried_again: 1,
+        worked_later: 1,
+      },
     ]);
   });
 });

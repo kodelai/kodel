@@ -1438,6 +1438,8 @@ export interface AutostartView {
     agent?: string;
     line: string;
     command?: string;
+    /** `blocked`: the launcher's code of the reason, when it has one. */
+    code?: string;
   };
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];

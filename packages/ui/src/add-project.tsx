@@ -155,7 +155,9 @@ export function AddProject(props: AddProjectProps) {
     setBusy("Checking the folder…");
     setError(undefined);
     try {
-      setCheck(await api.checkProject(folder.trim()));
+      const checked = await api.checkProject(folder.trim());
+      setCheck(checked);
+      if (checked.problem !== undefined) usage.tracker.errorShown("path_not_usable", "form");
     } catch (e) {
       setCheck(undefined);
       setError(messageOf(e));
