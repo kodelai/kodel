@@ -8,6 +8,11 @@
  * card shows comes from the snapshot, which the server builds from the node's own reads, redacted.
  */
 import { z } from "zod/v3";
+import {
+  AUTOMATION_ID,
+  AUTOMATION_PROPOSAL_ID,
+  AUTOMATION_PROPOSAL_KINDS,
+} from "./automations/ids";
 import { PROJECT_ID_PATTERN } from "./node/project-id";
 import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
@@ -27,6 +32,8 @@ export const CARD_TOOLS = [
   "show_plugin_proposal",
   "show_settings_proposal",
   "show_skill_proposal",
+  "show_automation_proposal",
+  "show_automation",
 ] as const;
 export type CardTool = (typeof CARD_TOOLS)[number];
 
@@ -39,6 +46,8 @@ export const CARD_URIS = {
   show_plugin_proposal: "ui://kodel/plugin-proposal",
   show_settings_proposal: "ui://kodel/settings-proposal",
   show_skill_proposal: "ui://kodel/skill-proposal",
+  show_automation_proposal: "ui://kodel/automation-proposal",
+  show_automation: "ui://kodel/automation",
 } as const satisfies Record<CardTool, string>;
 export type CardUri = (typeof CARD_URIS)[CardTool];
 export const CARD_URI_LIST = Object.values(CARD_URIS) as [CardUri, ...CardUri[]];
@@ -66,6 +75,7 @@ export const INBOX_KINDS = [
   "worker_outdated",
   "unreadable",
   "settings_proposal",
+  "automation_proposal",
   "intervention",
 ] as const;
 
@@ -174,6 +184,18 @@ export const CARD_INPUT_SHAPES = {
       .regex(SKILL_PROPOSAL_ID, "not the id of a skill proposal (`skp_…`)")
       .describe("The proposal's id (`skp_…`), as skill_propose_change answered it."),
   },
+  show_automation_proposal: {
+    proposal: z
+      .string()
+      .regex(AUTOMATION_PROPOSAL_ID, "not the id of a proposal of an automation (`aup_…`)")
+      .describe("The proposal's id (`aup_…`), as automation_propose_change answered it."),
+  },
+  show_automation: {
+    automation: z
+      .string()
+      .regex(AUTOMATION_ID, "not the id of an automation (`a-…`)")
+      .describe("The automation's id (`a-…`), as automation_list names it."),
+  },
 } as const satisfies Record<CardTool, z.ZodRawShape>;
 
 const inputSchemas = {
@@ -185,6 +207,8 @@ const inputSchemas = {
   show_plugin_proposal: z.object(CARD_INPUT_SHAPES.show_plugin_proposal).strict(),
   show_settings_proposal: z.object(CARD_INPUT_SHAPES.show_settings_proposal).strict(),
   show_skill_proposal: z.object(CARD_INPUT_SHAPES.show_skill_proposal).strict(),
+  show_automation_proposal: z.object(CARD_INPUT_SHAPES.show_automation_proposal).strict(),
+  show_automation: z.object(CARD_INPUT_SHAPES.show_automation).strict(),
 } as const;
 
 export type CardArgs<T extends CardTool> = z.infer<(typeof inputSchemas)[T]>;
@@ -340,6 +364,19 @@ const settingRow = z
   })
   .strict();
 
+/** What an automation does in a few words (`automationFacts`): the node's, from its definition. */
+const automationFactsCard = z
+  .object({
+    when: z.array(title).max(20),
+    time_zone: name,
+    skill: name.optional(),
+    as: z.enum(["worker", "manager"]),
+    project: projectId.optional(),
+    budget_start: z.number().optional(),
+    budget_day: z.number().optional(),
+  })
+  .strict();
+
 const SNAPSHOTS = {
   show_gate: z
     .object({
@@ -490,6 +527,34 @@ const SNAPSHOTS = {
       /** The files of the skill, `SKILL.md` among them. */
       files: count,
       proposed_at: time,
+    })
+    .strict(),
+  /**
+   * What a manager proposed about an automation (`docs/automations.md`, "Proposals"): what it does and what changes
+   * are the node's words, from the definition; only `reason` is the agent's, and the card says so.
+   */
+  show_automation_proposal: z
+    .object({
+      id: z.string().regex(AUTOMATION_PROPOSAL_ID),
+      kind: z.enum(AUTOMATION_PROPOSAL_KINDS),
+      automation: z.string().regex(AUTOMATION_ID),
+      name: title,
+      reason: z.string().max(CARD_LIMITS.proposal),
+      facts: automationFactsCard.optional(),
+      changes: z
+        .array(z.object({ field: name, was: title.optional(), becomes: title.optional() }).strict())
+        .max(20)
+        .optional(),
+      proposed_at: z.number().int().nonnegative(),
+    })
+    .strict(),
+  /** An automation the person may start: read again from the node when the card is drawn and when Run now is pressed. */
+  show_automation: z
+    .object({
+      id: z.string().regex(AUTOMATION_ID),
+      name: title,
+      facts: automationFactsCard,
+      enabled: z.boolean(),
     })
     .strict(),
 } as const satisfies Record<CardTool, z.ZodTypeAny>;
@@ -673,18 +738,36 @@ const settingsNoteSchema = z
   })
   .strict();
 
-const cardNoteSchema = z.union([runNoteSchema, settingsNoteSchema]);
+/** A proposal about an automation the person decided in its card or its form: ids and the names of fields. */
+const automationNoteSchema = z
+  .object({
+    card: z.string().regex(UUID_PATTERN),
+    kind: z.literal("automation"),
+    outcome: z.enum(["accepted", "discarded"]),
+    change: z.enum(AUTOMATION_PROPOSAL_KINDS),
+    proposal: z.string().regex(AUTOMATION_PROPOSAL_ID),
+    automation: z.string().regex(AUTOMATION_ID),
+    /** Whether a new one was turned on with it. */
+    enabled: z.boolean().optional(),
+    /** The fields the person accepted other than they were proposed. */
+    edited: z.array(name).max(20),
+    at: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const cardNoteSchema = z.union([runNoteSchema, settingsNoteSchema, automationNoteSchema]);
 
 export type CardNote = z.infer<typeof cardNoteSchema>;
 export type RunCardNote = z.infer<typeof runNoteSchema>;
 export type SettingsCardNote = z.infer<typeof settingsNoteSchema>;
+export type AutomationCardNote = z.infer<typeof automationNoteSchema>;
 
 export function checkCardNote(raw: unknown): CardCheck<CardNote> {
   const parsed = cardNoteSchema.safeParse(raw);
   return parsed.success ? { ok: true, value: parsed.data } : problemOf("note", parsed.error);
 }
 
-/** Whether a card is the one of this proposal of settings. */
+/** Whether a card is the one of this proposal. */
 export function cardNamesProposal(card: { args: unknown }, proposal: string): boolean {
   return (card.args as { proposal?: unknown } | null)?.proposal === proposal;
 }
@@ -715,7 +798,25 @@ const settingsLine = (note: SettingsCardNote): string => {
   return `the person applied the settings proposal ${note.proposal} at ${timeOf(note.at)}: ${rows.join("; ") || "nothing to apply"}`;
 };
 
+const automationLine = (note: AutomationCardNote): string => {
+  const what = `the proposal ${note.proposal} (${note.change} of the automation ${note.automation})`;
+  if (note.outcome === "discarded") {
+    return `the person discarded ${what} at ${timeOf(note.at)}`;
+  }
+  const on = note.enabled === undefined ? "" : note.enabled ? ", turned on" : ", left off";
+  const edited =
+    note.edited.length === 0
+      ? ""
+      : `; they changed ${note.edited.join(", ")} (read it with automation_get)`;
+  return `the person accepted ${what} at ${timeOf(note.at)}${on}${edited}`;
+};
+
+/** What a note is about, for the audit. */
+export const cardNoteSubject = (note: CardNote): string =>
+  "proposal" in note ? note.proposal : `${note.run} ${note.node}`;
+
 const noteLine = (note: CardNote): string => {
+  if (note.kind === "automation") return automationLine(note);
   if (note.kind === "settings") return settingsLine(note);
   const verb =
     note.outcome === "approved"

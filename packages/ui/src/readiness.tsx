@@ -12,6 +12,7 @@ import { useClient, usePlatform } from "./context";
 import { CopyIconButton } from "./github-sign-in";
 import { ManagerSettingsSection } from "./manager-settings";
 import { McpAccessSection } from "./mcp-access";
+import type { NodeData } from "./node-data";
 import { NodeSettingsSection } from "./node-settings";
 import { NodeUpdateSection } from "./node-update";
 import { pairLinkOf } from "./pair-link";
@@ -51,7 +52,12 @@ const SAID: Record<ReadinessState, string> = {
 };
 
 /** The node's settings: one section of them in the frame of the settings. */
-export function ReadinessScreen(props: { section?: string; project?: string; projects: string[] }) {
+export function ReadinessScreen(props: {
+  section?: string;
+  project?: string;
+  projects: string[];
+  data?: NodeData;
+}) {
   const platform = usePlatform();
   const section: NodeSection = nodeSection(props.section, platform.nodeSettings !== undefined);
   // The project a connector's "Plugin" opens its panel in: only the one at hand, never one picked for the person.
@@ -65,7 +71,9 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
     >
       <div id="ws-readiness" data-section={section}>
         {section === "readiness" ? <ReadinessSection /> : null}
-        {section === "proposals" ? <ProposalsSection /> : null}
+        {section === "proposals" ? (
+          <ProposalsSection {...(props.data === undefined ? {} : { data: props.data })} />
+        ) : null}
         {section === "sandbox" ? <SandboxSection /> : null}
         {Object.hasOwn(CATALOG_SECTIONS, section) && section !== "sandbox" ? (
           <SettingsForm

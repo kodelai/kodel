@@ -7,7 +7,7 @@ import { ApiError, type AutomationView } from "@kodel-ai/node-client";
 import type { ModelChoice } from "@kodel-ai/pipeline-core";
 import { AUTOMATION_ENGINES, WEEKDAYS } from "@kodel-ai/pipeline-core/automations";
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { messageOf } from "./automation-parts";
 import {
   AUTOMATION_PANEL_EVENT,
@@ -17,8 +17,11 @@ import {
   blankDraft,
   browserZone,
   comingOf,
+  DAY_WORDS,
+  type DraftField,
   draftOfSpec,
   draftProblem,
+  type FieldMark,
   momentWords,
   otherWords,
   runsOnOf,
@@ -80,16 +83,71 @@ export function Field(props: {
   label: string;
   id?: string;
   tip?: string;
+  /** What a proposal changes in it. */
+  mark?: FieldMark;
   children: ComponentChildren;
 }) {
   return (
-    <div class="au-f">
+    <div class={`au-f${props.mark?.on === true ? " chg" : ""}`}>
       <span class="au-lab">
         {props.id === undefined ? props.label : <label for={props.id}>{props.label}</label>}
         {props.tip === undefined ? null : <InfoTip tip={props.tip} />}
       </span>
       {props.children}
+      {props.mark === undefined ? null : <WasNote label={props.label} mark={props.mark} />}
     </div>
+  );
+}
+
+/** What a changed field had before: over the field on hover, and by the mark above it. */
+function WasNote(props: { label: string; mark: FieldMark }) {
+  const { mark } = props;
+  const id = useId();
+  return (
+    <span class="au-was">
+      <button
+        type="button"
+        class="au-cm"
+        aria-label={`${props.label}: what it was`}
+        aria-describedby={id}
+        // A press gives a button no focus in every browser, and the note stays while it has it.
+        onClick={(e) => e.currentTarget.focus()}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          e.currentTarget.blur();
+        }}
+      />
+      <span class="au-pop" role="tooltip" id={id}>
+        {mark.words === undefined ? (
+          <>
+            <b>Was</b>
+            <span class="txt">{mark.was}</span>
+            {mark.proposed === undefined ? null : (
+              <>
+                <b>Proposed</b>
+                <span class="txt">{mark.proposed}</span>
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <b>{mark.on ? "What changes" : "What was proposed"}</b>
+            <span class="txt">
+              {mark.words.map((part, i) =>
+                part.kind === "same" ? (
+                  part.text
+                ) : part.kind === "ins" ? (
+                  <ins key={i}>{part.text}</ins>
+                ) : (
+                  <del key={i}>{part.text}</del>
+                ),
+              )}
+            </span>
+          </>
+        )}
+      </span>
+    </span>
   );
 }
 
@@ -141,18 +199,28 @@ export function useEngines(as: AutomationDraft["as"], project: string): Automati
   return list;
 }
 
+/** The words of the form's foot, when the engine must be told a model. */
+export const modelProblem = (
+  engines: readonly AutomationEngine[],
+  on: ReturnType<typeof runsOnOf>,
+): string | undefined =>
+  on.model === "" && engines.some((e) => e.name === on.engine && (e.models?.length ?? 0) > 0)
+    ? "Choose a model"
+    : undefined;
+
 /** The options, with the value in use among them though the engine offers it no more. */
 const withKept = (options: PickerOption[], value: string): PickerOption[] =>
   value === "" || options.some((o) => o.value === value)
     ? options
     : [...options, { value, label: value, note: "Not offered now" }];
 
-const DAY = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+const FORM = "ws-auform";
 
 // ── the form ────────────────────────────────────────────────────────────────
 
 export function AutomationForm(props: { id: string; data: NodeData }) {
   const { id, data } = props;
+  const pre = FORM;
   const api = useClient();
   const fresh = id === "new";
   const known = data.automations?.view.automations.find((a) => a.id === id);
@@ -175,10 +243,10 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
   }
   const kept = forms.get(id);
   const dirty = isDirty(id);
-  const set = (change: Partial<AutomationDraft>) => {
+  const set = (change: (draft: AutomationDraft) => AutomationDraft) => {
     const now = forms.get(id);
     if (now === undefined) return;
-    forms.set(id, { ...now, draft: { ...now.draft, ...change } });
+    forms.set(id, { ...now, draft: change(now.draft) });
     setRefused(false);
     setError(undefined);
     redraw((n) => n + 1);
@@ -209,17 +277,6 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
 
   const d = kept?.draft;
   const engines = useEngines(d?.as ?? "worker", d?.project ?? "");
-  const skills = useSkills(
-    d === undefined
-      ? undefined
-      : d.as === "manager"
-        ? { kind: "manager" }
-        : { kind: "worker", project: d.project },
-  );
-  const zones = useMemo(
-    () => zonesOf(d?.zone ?? "UTC").map((z) => ({ value: z, label: z })),
-    [d?.zone],
-  );
   if (kept === undefined || d === undefined) {
     return (
       <div class="ws-wbody">
@@ -238,10 +295,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
   // What is shown is what is saved: a start runs on it whatever the project's settings say later.
   const on = runsOnOf(engines, d);
   const problem =
-    draftProblem(d, data.now, fresh ? undefined : kept.base) ??
-    (on.model === "" && engines.some((e) => e.name === on.engine && (e.models?.length ?? 0) > 0)
-      ? "Choose a model"
-      : undefined);
+    draftProblem(d, data.now, fresh ? undefined : kept.base) ?? modelProblem(engines, on);
   const why = saving
     ? "Saving…"
     : !data.live
@@ -293,19 +347,6 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
     }
   };
 
-  const engine = engines.find((e) => e.name === on.engine);
-  const models: readonly ModelChoice[] = engine?.models ?? [];
-  const efforts = models.find((m) => m.id === on.model)?.efforts ?? [];
-  const skill = skills.find((s) => s.agent_name === d.skill);
-  const coming = comingOf(d, data.now);
-  const projects = data.projects.map((p) => ({ value: p.id, label: p.id }));
-  const text = (key: keyof AutomationDraft) => ({
-    value: d[key] as string,
-    onInput: (e: Event) =>
-      set({ [key]: (e.currentTarget as HTMLInputElement | HTMLTextAreaElement).value }),
-  });
-  const pre = "ws-auform";
-
   return (
     <>
       <div class="ws-wbody au-form" id={pre} data-automation={id}>
@@ -318,7 +359,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
                 id={`${pre}-on`}
                 label="Turn on when saved"
                 checked={d.enabled}
-                onChange={(enabled) => set({ enabled })}
+                onChange={(enabled) => set((old) => ({ ...old, enabled }))}
               />
             </span>
           </div>
@@ -353,305 +394,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
             </div>
           </div>
         )}
-        <Field label="Name" id={`${pre}-name`}>
-          <input id={`${pre}-name`} maxLength={80} autoComplete="off" {...text("name")} />
-        </Field>
-
-        <section class="au-box">
-          <h3>When</h3>
-          <Field label="Repeat">
-            <Seg
-              label="Repeat"
-              value={d.repeat}
-              options={[
-                ["hourly", "Hourly"],
-                ["daily", "Daily"],
-                ["weekly", "Weekly"],
-                ["once", "Once"],
-              ]}
-              onChange={(repeat) => set({ repeat })}
-            />
-          </Field>
-          {d.repeat === "weekly" ? (
-            <Field label="On days">
-              <fieldset class="au-days" aria-label="On days">
-                {WEEKDAYS.map((day) => {
-                  const on = d.days.includes(day);
-                  return (
-                    <button
-                      type="button"
-                      key={day}
-                      class="au-chip"
-                      data-day={day}
-                      aria-pressed={on}
-                      onClick={() =>
-                        set({ days: on ? d.days.filter((x) => x !== day) : [...d.days, day] })
-                      }
-                    >
-                      {DAY[day]}
-                    </button>
-                  );
-                })}
-              </fieldset>
-            </Field>
-          ) : null}
-          {d.repeat === "hourly" ? null : (
-            <div class="au-two">
-              {d.repeat === "once" ? (
-                <Field label="Date" id={`${pre}-date`}>
-                  <input id={`${pre}-date`} type="date" {...text("date")} />
-                </Field>
-              ) : null}
-              <Field label="Time" id={`${pre}-time`}>
-                <input id={`${pre}-time`} type="time" {...text("time")} />
-              </Field>
-            </div>
-          )}
-          <Field label="Time zone">
-            <Picker
-              id={`${pre}-zone`}
-              label="Time zone"
-              value={d.zone}
-              options={zones}
-              search="Search"
-              onChange={(zone) => set({ zone })}
-            />
-          </Field>
-          {coming.length > 0 ? (
-            <p class="au-coming" id={`${pre}-coming`}>
-              <b>{momentWords(coming[0] as number, d.zone, data.now)}</b>
-              {coming.length > 1
-                ? `, then ${coming
-                    .slice(1)
-                    .map((ms) => momentWords(ms, d.zone, data.now))
-                    .join("; ")}`
-                : ""}
-              {zoneNote(d.zone)}
-            </p>
-          ) : null}
-          {d.others.length > 0 ? (
-            <p class="ws-faint">Also starts: {otherWords(d.others).join("; ")}. Kept as it is.</p>
-          ) : null}
-        </section>
-
-        <section class="au-box">
-          <h3>What</h3>
-          <Field label="Start a">
-            <Seg
-              label="Start a"
-              value={d.kind}
-              options={[
-                ["skill", "Skill"],
-                ["prompt", "Prompt"],
-              ]}
-              onChange={(kind) => set({ kind })}
-            />
-          </Field>
-          {d.kind === "skill" ? (
-            <>
-              <Field label="Skill">
-                <Picker
-                  id={`${pre}-skill`}
-                  label="Skill"
-                  value={d.skill === "" ? undefined : d.skill}
-                  placeholder={skills.length === 0 ? "No skills" : "Choose"}
-                  options={withKept(
-                    skills.map((s) => ({
-                      value: s.agent_name,
-                      label: `/${s.agent_name}`,
-                      note: s.description,
-                    })),
-                    d.skill,
-                  )}
-                  search="Search"
-                  onChange={(name) => set({ skill: name })}
-                />
-              </Field>
-              <Field
-                label="Arguments"
-                id={`${pre}-args`}
-                tip="Sent to the skill after its name, as you would type it."
-              >
-                <input
-                  id={`${pre}-args`}
-                  autoComplete="off"
-                  placeholder={skill?.args ?? ""}
-                  {...text("arguments")}
-                />
-              </Field>
-            </>
-          ) : (
-            <Field label="Prompt" id={`${pre}-prompt`}>
-              <textarea
-                id={`${pre}-prompt`}
-                rows={6}
-                placeholder="What to do, what counts as nothing to do, what to leave behind"
-                {...text("prompt")}
-              />
-            </Field>
-          )}
-        </section>
-
-        <section class="au-box">
-          <h3>Who</h3>
-          <Field label="Session">
-            <Seg
-              label="Session"
-              value={d.as}
-              options={[
-                ["worker", "Worker"],
-                ["manager", "Manager"],
-              ]}
-              onChange={(as) =>
-                // Each has skills and engines of its own.
-                set({
-                  as,
-                  skill: "",
-                  engine: "",
-                  model: "",
-                  effort: "",
-                  ...(as === "worker" && d.project === "" ? { project: data.project ?? "" } : {}),
-                })
-              }
-            />
-          </Field>
-          <Field
-            label="Project"
-            {...(d.as === "manager"
-              ? {
-                  tip: "It reads, keeps tasks and makes proposals. It starts, stops and decides nothing.",
-                }
-              : { tip: "It works in a folder of its own, on a branch of its own." })}
-          >
-            <Picker
-              id={`${pre}-project`}
-              label="Project"
-              value={d.project}
-              options={[
-                ...(d.as === "manager" ? [{ value: "", label: "All projects" }] : []),
-                ...withKept(projects, d.project),
-              ]}
-              onChange={(project) => {
-                const { uuid: _uuid, ...rest } = d;
-                forms.set(id, { ...kept, draft: rest });
-                set({ project, ...(d.as === "worker" ? { skill: "" } : {}) });
-              }}
-            />
-          </Field>
-          <div class="au-three">
-            <Field label="Engine">
-              <Picker
-                id={`${pre}-engine`}
-                label="Engine"
-                value={on.engine}
-                placeholder="Loading…"
-                options={withKept(
-                  engines
-                    .filter((e) => (AUTOMATION_ENGINES as readonly string[]).includes(e.name))
-                    .map((e) => ({
-                      value: e.name,
-                      label: e.name,
-                      ...(e.ready === false && e.why !== undefined ? { note: e.why } : {}),
-                    })),
-                  on.engine,
-                )}
-                onChange={(name) => set({ engine: name, model: "", effort: "" })}
-              />
-            </Field>
-            {models.length > 0 || on.model !== "" ? (
-              <Field label="Model">
-                <Picker
-                  id={`${pre}-model`}
-                  label="Model"
-                  value={on.model}
-                  placeholder="Choose a model"
-                  options={withKept(
-                    models.map((m) => ({ value: m.id, label: m.label ?? m.id })),
-                    on.model,
-                  )}
-                  {...(models.length > 12 ? { search: "Search" } : {})}
-                  onChange={(model) => set({ engine: on.engine, model, effort: "" })}
-                />
-              </Field>
-            ) : null}
-            {efforts.length > 0 || on.effort !== "" ? (
-              <Field label="Effort">
-                <Picker
-                  id={`${pre}-effort`}
-                  label="Effort"
-                  value={on.effort}
-                  options={withKept(
-                    efforts.map((e) => ({ value: e as string, label: effortLabel(e) })),
-                    on.effort,
-                  )}
-                  onChange={(effort) => set({ ...on, effort })}
-                />
-              </Field>
-            ) : null}
-          </div>
-          {engine?.ready === false && engine.why !== undefined ? (
-            <p class="au-warn">{engine.why}</p>
-          ) : null}
-        </section>
-
-        <section class="au-box">
-          <h3>Limits</h3>
-          <div class="au-two">
-            <Field
-              label="Budget per start, $"
-              id={`${pre}-budget`}
-              tip="Checked after each turn of the agent, so a start can pass it by one turn."
-            >
-              <input id={`${pre}-budget`} inputMode="decimal" {...text("budgetStart")} />
-            </Field>
-            <Field
-              label="Budget per day, $"
-              id={`${pre}-day`}
-              tip="Once it is spent nothing more starts that day."
-            >
-              <input id={`${pre}-day`} inputMode="decimal" {...text("budgetDay")} />
-            </Field>
-          </div>
-          {engine?.name === "codex" ? (
-            <p class="au-warn">
-              codex tells no cost: a budget in dollars cannot stop it, only the time limit.
-            </p>
-          ) : null}
-          <Field label="If the last one is still going">
-            <Seg
-              label="If the last one is still going"
-              value={d.overlap}
-              options={[
-                ["wait", "Wait for it"],
-                ["fail", "Fail"],
-              ]}
-              onChange={(overlap) => set({ overlap })}
-            />
-          </Field>
-          <Field label="Time limit, minutes" id={`${pre}-minutes`}>
-            <input id={`${pre}-minutes`} inputMode="numeric" {...text("minutes")} />
-          </Field>
-          <details>
-            <summary>More settings</summary>
-            <Field
-              label="If the node was off"
-              tip="A start missed by more than 24 hours is always skipped."
-            >
-              <Seg
-                label="If the node was off"
-                value={d.missed}
-                options={[
-                  ["start", "Start once when it is back"],
-                  ["skip", "Skip"],
-                ]}
-                onChange={(missed) => set({ missed })}
-              />
-            </Field>
-            <Field label="Pause after failures in a row" id={`${pre}-pause`}>
-              <input id={`${pre}-pause`} inputMode="numeric" {...text("pauseAfter")} />
-            </Field>
-          </details>
-        </section>
+        <FormFields draft={d} data={data} engines={engines} set={set} />
         {d.as === "worker" &&
         data.automations?.view.no_sandbox === true &&
         (fresh ? d.enabled : known?.enabled) ? (
@@ -695,6 +438,352 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
           Save
         </button>
       </div>
+    </>
+  );
+}
+
+/** The fields of an automation, the same in every form of it. `marks`: what a proposal changes in each. */
+export function FormFields(props: {
+  draft: AutomationDraft;
+  data: NodeData;
+  engines: readonly AutomationEngine[];
+  set: (change: (draft: AutomationDraft) => AutomationDraft) => void;
+  marks?: (key: DraftField) => FieldMark | undefined;
+  /** What the ids of its fields begin with: two forms can be open at once. */
+  pre?: string;
+}) {
+  const { draft: d, data, engines, pre = FORM } = props;
+  const set = (change: Partial<AutomationDraft>) => props.set((old) => ({ ...old, ...change }));
+  const mark = (key: DraftField): { mark?: FieldMark } => {
+    const found = props.marks?.(key);
+    return found === undefined ? {} : { mark: found };
+  };
+  // Unfolded for what it hides: a change must be seen before it is accepted.
+  const folded = mark("missed").mark !== undefined || mark("pauseAfter").mark !== undefined;
+  const on = runsOnOf(engines, d);
+  const skills = useSkills(
+    d.as === "manager" ? { kind: "manager" } : { kind: "worker", project: d.project },
+  ).filter((s) => s.with_person === undefined);
+  const zones = useMemo(() => zonesOf(d.zone).map((z) => ({ value: z, label: z })), [d.zone]);
+  const engine = engines.find((e) => e.name === on.engine);
+  const models: readonly ModelChoice[] = engine?.models ?? [];
+  const efforts = models.find((m) => m.id === on.model)?.efforts ?? [];
+  const skill = skills.find((s) => s.agent_name === d.skill);
+  const coming = comingOf(d, data.now);
+  const projects = data.projects.map((p) => ({ value: p.id, label: p.id }));
+  const text = (key: keyof AutomationDraft) => ({
+    value: d[key] as string,
+    onInput: (e: Event) =>
+      set({ [key]: (e.currentTarget as HTMLInputElement | HTMLTextAreaElement).value }),
+  });
+  return (
+    <>
+      <Field label="Name" {...mark("name")} id={`${pre}-name`}>
+        <input id={`${pre}-name`} maxLength={80} autoComplete="off" {...text("name")} />
+      </Field>
+
+      <section class="au-box">
+        <h3>When</h3>
+        <Field label="Repeat" {...mark("repeat")}>
+          <Seg
+            label="Repeat"
+            value={d.repeat}
+            options={[
+              ["hourly", "Hourly"],
+              ["daily", "Daily"],
+              ["weekly", "Weekly"],
+              ["once", "Once"],
+            ]}
+            onChange={(repeat) => set({ repeat })}
+          />
+        </Field>
+        {d.repeat === "weekly" ? (
+          <Field label="On days" {...mark("days")}>
+            <fieldset class="au-days" aria-label="On days">
+              {WEEKDAYS.map((day) => {
+                const on = d.days.includes(day);
+                return (
+                  <button
+                    type="button"
+                    key={day}
+                    class="au-chip"
+                    data-day={day}
+                    aria-pressed={on}
+                    onClick={() =>
+                      set({ days: on ? d.days.filter((x) => x !== day) : [...d.days, day] })
+                    }
+                  >
+                    {DAY_WORDS[day]}
+                  </button>
+                );
+              })}
+            </fieldset>
+          </Field>
+        ) : null}
+        {d.repeat === "hourly" ? null : (
+          <div class="au-two">
+            {d.repeat === "once" ? (
+              <Field label="Date" {...mark("date")} id={`${pre}-date`}>
+                <input id={`${pre}-date`} type="date" {...text("date")} />
+              </Field>
+            ) : null}
+            <Field label="Time" {...mark("time")} id={`${pre}-time`}>
+              <input id={`${pre}-time`} type="time" {...text("time")} />
+            </Field>
+          </div>
+        )}
+        <Field label="Time zone" {...mark("zone")}>
+          <Picker
+            id={`${pre}-zone`}
+            label="Time zone"
+            value={d.zone}
+            options={zones}
+            search="Search"
+            onChange={(zone) => set({ zone })}
+          />
+        </Field>
+        {coming.length > 0 ? (
+          <p class="au-coming" id={`${pre}-coming`}>
+            <b>{momentWords(coming[0] as number, d.zone, data.now)}</b>
+            {coming.length > 1
+              ? `, then ${coming
+                  .slice(1)
+                  .map((ms) => momentWords(ms, d.zone, data.now))
+                  .join("; ")}`
+              : ""}
+            {zoneNote(d.zone)}
+          </p>
+        ) : null}
+        {d.others.length > 0 ? (
+          <p class="ws-faint">Also starts: {otherWords(d.others).join("; ")}. Kept as it is.</p>
+        ) : null}
+      </section>
+
+      <section class="au-box">
+        <h3>What</h3>
+        <Field label="Start a" {...mark("kind")}>
+          <Seg
+            label="Start a"
+            value={d.kind}
+            options={[
+              ["skill", "Skill"],
+              ["prompt", "Prompt"],
+            ]}
+            onChange={(kind) => set({ kind })}
+          />
+        </Field>
+        {d.kind === "skill" ? (
+          <>
+            <Field label="Skill" {...mark("skill")}>
+              <Picker
+                id={`${pre}-skill`}
+                label="Skill"
+                value={d.skill === "" ? undefined : d.skill}
+                placeholder={skills.length === 0 ? "No skills" : "Choose"}
+                options={withKept(
+                  skills.map((s) => ({
+                    value: s.agent_name,
+                    label: `/${s.agent_name}`,
+                    note: s.description,
+                  })),
+                  d.skill,
+                )}
+                search="Search"
+                onChange={(name) => set({ skill: name })}
+              />
+            </Field>
+            <Field
+              label="Arguments"
+              {...mark("arguments")}
+              id={`${pre}-args`}
+              tip="Sent to the skill after its name, as you would type it."
+            >
+              <input
+                id={`${pre}-args`}
+                autoComplete="off"
+                placeholder={skill?.args ?? ""}
+                {...text("arguments")}
+              />
+            </Field>
+          </>
+        ) : (
+          <Field label="Prompt" {...mark("prompt")} id={`${pre}-prompt`}>
+            <textarea
+              id={`${pre}-prompt`}
+              rows={6}
+              placeholder="What to do, what counts as nothing to do, what to leave behind"
+              {...text("prompt")}
+            />
+          </Field>
+        )}
+      </section>
+
+      <section class="au-box">
+        <h3>Who</h3>
+        <Field label="Session" {...mark("as")}>
+          <Seg
+            label="Session"
+            value={d.as}
+            options={[
+              ["worker", "Worker"],
+              ["manager", "Manager"],
+            ]}
+            onChange={(as) =>
+              // Each has skills and engines of its own.
+              set({
+                as,
+                skill: "",
+                engine: "",
+                model: "",
+                effort: "",
+                ...(as === "worker" && d.project === "" ? { project: data.project ?? "" } : {}),
+              })
+            }
+          />
+        </Field>
+        <Field
+          label="Project"
+          {...mark("project")}
+          {...(d.as === "manager"
+            ? {
+                tip: "It reads, keeps tasks and makes proposals. It starts, stops and decides nothing.",
+              }
+            : { tip: "It works in a folder of its own, on a branch of its own." })}
+        >
+          <Picker
+            id={`${pre}-project`}
+            label="Project"
+            value={d.project}
+            options={[
+              ...(d.as === "manager" ? [{ value: "", label: "All projects" }] : []),
+              ...withKept(projects, d.project),
+            ]}
+            onChange={(project) => {
+              props.set(({ uuid: _uuid, ...rest }) => ({
+                ...rest,
+                project,
+                ...(rest.as === "worker" ? { skill: "" } : {}),
+              }));
+            }}
+          />
+        </Field>
+        <div class="au-three">
+          <Field label="Engine" {...mark("engine")}>
+            <Picker
+              id={`${pre}-engine`}
+              label="Engine"
+              value={on.engine}
+              placeholder="Loading…"
+              options={withKept(
+                engines
+                  .filter((e) => (AUTOMATION_ENGINES as readonly string[]).includes(e.name))
+                  .map((e) => ({
+                    value: e.name,
+                    label: e.name,
+                    ...(e.ready === false && e.why !== undefined ? { note: e.why } : {}),
+                  })),
+                on.engine,
+              )}
+              onChange={(name) => set({ engine: name, model: "", effort: "" })}
+            />
+          </Field>
+          {models.length > 0 || on.model !== "" ? (
+            <Field label="Model" {...mark("model")}>
+              <Picker
+                id={`${pre}-model`}
+                label="Model"
+                value={on.model}
+                placeholder="Choose a model"
+                options={withKept(
+                  models.map((m) => ({ value: m.id, label: m.label ?? m.id })),
+                  on.model,
+                )}
+                {...(models.length > 12 ? { search: "Search" } : {})}
+                onChange={(model) => set({ engine: on.engine, model, effort: "" })}
+              />
+            </Field>
+          ) : null}
+          {efforts.length > 0 || on.effort !== "" ? (
+            <Field label="Effort" {...mark("effort")}>
+              <Picker
+                id={`${pre}-effort`}
+                label="Effort"
+                value={on.effort}
+                options={withKept(
+                  efforts.map((e) => ({ value: e as string, label: effortLabel(e) })),
+                  on.effort,
+                )}
+                onChange={(effort) => set({ ...on, effort })}
+              />
+            </Field>
+          ) : null}
+        </div>
+        {engine?.ready === false && engine.why !== undefined ? (
+          <p class="au-warn">{engine.why}</p>
+        ) : null}
+      </section>
+
+      <section class="au-box">
+        <h3>Limits</h3>
+        <div class="au-two">
+          <Field
+            label="Budget per start, $"
+            {...mark("budgetStart")}
+            id={`${pre}-budget`}
+            tip="Checked after each turn of the agent, so a start can pass it by one turn."
+          >
+            <input id={`${pre}-budget`} inputMode="decimal" {...text("budgetStart")} />
+          </Field>
+          <Field
+            label="Budget per day, $"
+            {...mark("budgetDay")}
+            id={`${pre}-day`}
+            tip="Once it is spent nothing more starts that day."
+          >
+            <input id={`${pre}-day`} inputMode="decimal" {...text("budgetDay")} />
+          </Field>
+        </div>
+        {engine?.name === "codex" ? (
+          <p class="au-warn">
+            codex tells no cost: a budget in dollars cannot stop it, only the time limit.
+          </p>
+        ) : null}
+        <Field label="If the last one is still going" {...mark("overlap")}>
+          <Seg
+            label="If the last one is still going"
+            value={d.overlap}
+            options={[
+              ["wait", "Wait for it"],
+              ["fail", "Fail"],
+            ]}
+            onChange={(overlap) => set({ overlap })}
+          />
+        </Field>
+        <Field label="Time limit, minutes" {...mark("minutes")} id={`${pre}-minutes`}>
+          <input id={`${pre}-minutes`} inputMode="numeric" {...text("minutes")} />
+        </Field>
+        <details open={folded}>
+          <summary>More settings</summary>
+          <Field
+            label="If the node was off"
+            {...mark("missed")}
+            tip="A start missed by more than 24 hours is always skipped."
+          >
+            <Seg
+              label="If the node was off"
+              value={d.missed}
+              options={[
+                ["start", "Start once when it is back"],
+                ["skip", "Skip"],
+              ]}
+              onChange={(missed) => set({ missed })}
+            />
+          </Field>
+          <Field label="Pause after failures in a row" {...mark("pauseAfter")} id={`${pre}-pause`}>
+            <input id={`${pre}-pause`} inputMode="numeric" {...text("pauseAfter")} />
+          </Field>
+        </details>
+      </section>
     </>
   );
 }

@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "id": "aup_0123456789ab",
+  "kind": "change",
+  "automation": "a-7kq2m9xd",
+  "name": "Morning digest",
+  "rev": 3,
+  "projects": [
+    "shop",
+    "docs"
+  ],
+  "fields": {
+    "schedule": {
+      "repeat": "weekly",
+      "days": [
+        "mon",
+        "fri"
+      ],
+      "time": "08:00",
+      "time_zone": "Europe/Madrid"
+    },
+    "project": "docs",
+    "arguments": null,
+    "budget_day": 3
+  },
+  "reason": "You read it at 08:15.",
+  "by": {
+    "role": "manager",
+    "session": "km-2",
+    "conversation": "km-1"
+  },
+  "proposed_at": 1798446600000,
+  "decision": {
+    "outcome": "accepted",
+    "at": 1798446900000,
+    "by": "device phone",
+    "edited": [
+      "budget_day"
+    ]
+  }
+}

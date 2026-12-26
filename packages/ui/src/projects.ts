@@ -72,6 +72,13 @@ export function inboxLink(entry: InboxView): string {
  * in a project: it is shown, but it is not counted and not drawn as waiting.
  */
 export const isWaiting = (entry: InboxView): boolean => entry.kind !== "node_serving";
+/** How many things wait: a proposal of the whole node is one, though each project lists it. */
+export const waitingCount = (inbox: readonly InboxView[]): number =>
+  inbox.filter(
+    (entry, i) =>
+      isWaiting(entry) &&
+      (entry.id === undefined || inbox.findIndex((other) => other.id === entry.id) === i),
+  ).length;
 
 /** What an entry is about, in a few words. */
 export function inboxText(entry: InboxView): string {
@@ -82,6 +89,7 @@ export function inboxText(entry: InboxView): string {
     pipeline_change: "Pipeline change",
     proposal: "Pipeline proposal",
     settings_proposal: "Settings proposal",
+    automation_proposal: "Automation proposal",
     task_approval: "Approve task",
     task_open: "Close task",
     run_failed: "Run failed",

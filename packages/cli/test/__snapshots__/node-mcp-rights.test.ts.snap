@@ -25,6 +25,8 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "pipeline_decide_gate",
   ],
   "local only": [
+    "show_automation",
+    "show_automation_proposal",
     "show_gate",
     "show_inbox",
     "show_plugin_proposal",
@@ -34,6 +36,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "show_tasks",
   ],
   "propose": [
+    "automation_propose_change",
     "manager_propose_plugin",
     "pipeline_propose_change",
     "settings_propose_change",
@@ -46,6 +49,10 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "manager_dispatcher_rules",
   ],
   "see": [
+    "automation_check",
+    "automation_docs",
+    "automation_get",
+    "automation_list",
     "history_agent_log",
     "history_run_details",
     "history_runs",

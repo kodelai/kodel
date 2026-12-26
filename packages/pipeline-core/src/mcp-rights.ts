@@ -63,7 +63,7 @@ export const MCP_RIGHT_INFO: readonly McpRightInfo[] = [
   },
   {
     id: "propose",
-    label: "Propose pipelines, plugins and settings",
+    label: "Propose pipelines, plugins, settings and automations",
     description: "They wait for you to accept them.",
   },
   {
@@ -145,6 +145,11 @@ export const MCP_TOOL_RIGHTS: Readonly<Record<string, McpRight>> = {
   settings_docs: "see",
   settings_get: "see",
   settings_propose_change: "propose",
+  automation_docs: "see",
+  automation_list: "see",
+  automation_get: "see",
+  automation_check: "see",
+  automation_propose_change: "propose",
   pipeline_decide_gate: "gates",
   pipeline_accept_change: "gates",
   pipeline_answer_question: "gates",
@@ -161,6 +166,8 @@ export const LOCAL_ONLY_TOOLS: readonly string[] = [
   "show_plugin_proposal",
   "show_settings_proposal",
   "show_skill_proposal",
+  "show_automation_proposal",
+  "show_automation",
   "debug_sleep",
 ];
 

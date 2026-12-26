@@ -560,6 +560,8 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/automations`, `/v1/automations/<id>[?before=<start>]`, `/starts/<start>`, `/starts/<start>/artifacts/<file>/content[?version=&offset=&bytes=]` | GET | a device |
 | `/v1/automations` (create), `/v1/automations/<id>` (change, from a revision), `/enabled`, `/run`, `/starts/<start>/stop`, `/starts/<start>/seen` | POST | a device |
 | `/v1/automations/<id>` | DELETE | a device |
+| `/v1/automation-proposals/<id>` | GET | a device |
+| `/v1/automation-proposals/<id>/accept`, `/discard` | POST | a device |
 | `/v1/node/mcp-tokens` (make one; the secret comes back once), `/v1/node/mcp-tokens/<id>` (change one) | POST | a device |
 | `/v1/node/mcp-tokens/<id>` (revoke one) | DELETE | a device |
 | `/v1/node/mcp` (while MCP access is on) | POST, GET, DELETE | a token |
@@ -640,6 +642,12 @@ The automations of the node (`docs/automations.md`) are the person's: the routes
 socket, never a token, and every change is in the audit. The list is sent on the event stream as `event: automations`
 when anything in it changed. A change names the revision it was made from (`rev`); another one now answers `409 conflict`.
 The content of an artifact is always an attachment, at most 8 MB an answer, with a type only for pictures and videos.
+
+`GET /v1/automations` also lists the proposals of managers that wait or were just decided (`proposals`). One of them,
+with what it would make (`spec`), what there was (`was`) and what differs (`changes`), is read at its own address.
+`…/accept` takes `{"spec"?, "enabled"?}`: the form as the person left it, and, for a new one, whether it is on. It
+answers `409` when the proposal was decided, replaced, outdated or cannot be accepted now. `/v1/automations/<id>/run`
+takes `rev` when a card started it, and refuses an automation that changed since the card was drawn.
 
 ### The Queue of a project
 

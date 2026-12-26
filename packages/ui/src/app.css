@@ -11744,6 +11744,140 @@ button.au-made:hover {
   border-top: 1px solid var(--ws-line);
 }
 
+/* What a proposal changes: the field's own colour, and what it was in a note over it. */
+.au-f {
+  position: relative;
+}
+.au-f.chg > input,
+.au-f.chg > textarea,
+.au-f.chg .ws-picker-btn,
+.au-f.chg > .ws-seg {
+  border-color: var(--ws-mgr);
+  background-color: var(--ws-mgr-soft);
+}
+.au-f.chg > .au-days {
+  border-radius: 8px;
+  background: var(--ws-mgr-soft);
+  box-shadow: 0 0 0 1px var(--ws-mgr);
+}
+.au-cm {
+  position: absolute;
+  top: -3px;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+.au-cm::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--ws-faint);
+  transform: rotate(45deg);
+}
+.au-f.chg .au-cm::before {
+  background: var(--ws-mgr);
+}
+.au-cm:hover {
+  background: var(--ws-hover);
+}
+.au-pop {
+  display: none;
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  left: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(400px, calc(100vw - 32px));
+  max-height: 320px;
+  padding: 8px 11px;
+  overflow-y: auto;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 9px;
+  background: var(--ws-bg);
+  box-shadow: 0 8px 24px rgba(20, 22, 30, 0.16);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.au-two > :last-child .au-pop,
+.au-three > :last-child .au-pop {
+  right: 0;
+  left: auto;
+}
+.au-f:hover:not(:focus-within) > .au-was .au-pop,
+.au-cm:hover + .au-pop,
+.au-cm:focus + .au-pop {
+  display: block;
+}
+.au-pop b {
+  display: block;
+  color: var(--ws-muted);
+  font-weight: 500;
+}
+.au-pop .txt {
+  display: block;
+  white-space: pre-wrap;
+}
+.au-pop ins {
+  background: color-mix(in srgb, var(--ws-done) 20%, var(--ws-bg));
+  text-decoration: none;
+}
+.au-pop del {
+  background: color-mix(in srgb, var(--ws-fail) 18%, var(--ws-bg));
+}
+
+/* A proposal: its card, its panel and its row. */
+.au-badge.off {
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+}
+.au-dot {
+  justify-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--ws-mgr);
+  transform: rotate(45deg);
+}
+.au-cardname {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.uc-automation .au-dl {
+  margin: 0;
+}
+.uc-automation .uc-acts .ws-btn {
+  text-decoration: none;
+}
+.au-about {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.au-form > .uc-lbl {
+  margin-top: 14px;
+}
+.au-changes > div {
+  display: contents;
+}
+.au-changes del {
+  color: var(--ws-muted);
+}
+.au-changes b {
+  font-weight: 500;
+}
+
 /* A file of a start in the centre. */
 .au-art {
   display: flex;
@@ -11846,6 +11980,13 @@ button.au-made:hover {
 }
 .ws.phone .au-foot .ws-btn {
   padding: 8px 14px;
+}
+.ws.phone .au > .ws-head {
+  gap: 8px;
+  padding: 0 12px;
+}
+.ws.phone .au > .ws-head .ws-btn {
+  padding-inline: 10px;
 }
 .ws.phone .au-art .ws-head {
   flex-wrap: wrap;

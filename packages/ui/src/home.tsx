@@ -43,6 +43,7 @@ import { BoardStart } from "./board-start";
 import { needsLink } from "./connector-needs";
 import { useClient, usePlatform } from "./context";
 import { useDraft } from "./draft";
+import { writeDraft } from "./draft-store";
 import { Icon } from "./icons";
 import {
   effortsOf,
@@ -1012,6 +1013,12 @@ function Composer(props: {
   const [text, setText] = useDraft(COMPOSER_DRAFT, "", (t) => t.trim() === "");
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!focusComposer) return;
+    focusComposer = false;
+    field.current?.focus();
+    field.current?.setSelectionRange(text.length, text.length);
+  }, []);
   const platform = usePlatform();
   // The first message's files wait in a draft of their own until the session exists (`docs/attachments.md`).
   // Kept for the tab: a start that fails, or a reload, brings the same draft's files back as chips.
@@ -1408,6 +1415,14 @@ const engineOf = (engines: readonly ManagerEngine[], name: string | undefined) =
 
 /** The draft of the field that starts a session. */
 export const COMPOSER_DRAFT = "composer";
+
+let focusComposer = false;
+/** Open the start field with these words in it, for the person to finish. */
+export function openComposer(text: string): void {
+  writeDraft(COMPOSER_DRAFT, text);
+  focusComposer = true;
+  window.location.hash = "#/";
+}
 
 export function Home(props: {
   data: NodeData;

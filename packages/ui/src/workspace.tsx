@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { AddProject, BrokenProject } from "./add-project";
 import { ArtifactScreen } from "./artifact-screen";
 import { dropForms, keepsForms } from "./automation-form";
+import { dropProposals } from "./automation-proposal";
 import {
   AutomationPanel,
   AutomationsScreen,
@@ -76,7 +77,7 @@ import {
 import { PluginScreen, PluginsScreen, usePluginProposalCount } from "./plugin-dev";
 import { PLUGIN_PANEL_EVENT, type PluginPanelDetail, PluginPanelView } from "./plugin-places";
 import { PLUGIN_WINDOW_EVENT, PluginPanel, type PluginWindowDetail } from "./plugin-screen";
-import { isServed, isWaiting } from "./projects";
+import { isServed, waitingCount } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { ScreenWindow } from "./screen-window";
 import { SessionPlace } from "./session-place";
@@ -796,6 +797,7 @@ function Center(props: {
       const project = open ?? data.projects[0]?.id;
       return (
         <ReadinessScreen
+          data={data}
           projects={data.projects.map((p) => p.id)}
           {...(route.section === undefined ? {} : { section: route.section })}
           {...(project === undefined ? {} : { project })}
@@ -1352,6 +1354,7 @@ export function Workspace(props: {
     firstWindow.current = undefined;
     nodeSwitched.current = true;
     dropForms();
+    dropProposals();
     setRawLayout(readLayout(layoutKey));
     setFilterState({ all: true });
   }, [props.node]);
@@ -1578,7 +1581,7 @@ export function Workspace(props: {
     if (p === undefined || isServed(p)) data.choose(f.project);
   };
 
-  const waiting = data?.inbox.filter(isWaiting).length ?? 0;
+  const waiting = data === undefined ? 0 : waitingCount(data.inbox);
   useEffect(() => {
     document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
   }, [waiting]);

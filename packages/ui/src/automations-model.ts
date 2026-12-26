@@ -5,6 +5,7 @@
  */
 import type {
   ArtifactKind,
+  AutomationProposalView,
   AutomationSessionRef,
   AutomationSpec,
   AutomationStartView,
@@ -13,8 +14,13 @@ import type {
   WorkerEngine,
 } from "@kodel-ai/node-client";
 import {
+  AUTOMATION_PROPOSAL_ID,
+  type AutomationChange,
+  type AutomationField,
   type AutomationTrigger,
+  automationChanges,
   DEFAULT_AUTOMATION_LIMITS,
+  editedTrigger,
   localDay,
   nextOf,
   readTrigger,
@@ -33,6 +39,8 @@ export const automationHash = (id: string, start?: string): string =>
   `#/automation/${encodeURIComponent(id)}${start === undefined ? "" : `/${encodeURIComponent(start)}`}`;
 export const automationFormHash = (id = "new"): string =>
   `#/automation-form/${encodeURIComponent(id)}`;
+/** The id of a proposal, not of an automation: its form decides it. */
+export const isProposalId = (id: string): boolean => AUTOMATION_PROPOSAL_ID.test(id);
 export const artifactHash = (id: string, start: string, artifact: string): string =>
   `#/artifact/${[id, start, artifact].map(encodeURIComponent).join("/")}`;
 export const sessionHash = (session: AutomationSessionRef): string =>
@@ -42,7 +50,7 @@ export const sessionHash = (session: AutomationSessionRef): string =>
 
 /** The window an address of an automation opens; nothing for any other address. */
 export function automationWindowOf(hash: string): WinRef | undefined {
-  const at = /^#\/(automation|automation-form)\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?$/.exec(hash);
+  const at = /^#\/(automation|automation-form)\/([a-z0-9_-]+)(?:\/([a-z0-9-]+))?$/.exec(hash);
   if (at?.[2] === undefined) return undefined;
   if (at[1] !== "automation") {
     return at[3] === undefined ? { kind: "automation-form", id: at[2] } : undefined;
@@ -249,7 +257,7 @@ export function runsOnOf(
 
 // ── the list ────────────────────────────────────────────────────────────────
 
-export type Badge = { text: string; tone: "run" | "fail" | "done" | "wait" };
+export type Badge = { text: string; tone: "run" | "fail" | "done" | "wait" | "off" };
 
 /** The one badge of an automation, the most pressing first. */
 export function badgeOf(a: AutomationView): Badge | undefined {
@@ -290,12 +298,17 @@ export const pausedWords = (failures: number): string =>
 
 export interface AutomationGroups {
   waiting: Waiting[];
+  proposals: AutomationProposalView[];
   /** A project's own; then `undefined`: the managers that look after every project. */
   groups: { project: string | undefined; automations: AutomationView[] }[];
 }
 
 /** The list as the project filter narrows it. */
-export function groupsOf(all: readonly AutomationView[], filter: ProjectFilter): AutomationGroups {
+export function groupsOf(
+  all: readonly AutomationView[],
+  filter: ProjectFilter,
+  proposals: readonly AutomationProposalView[] = [],
+): AutomationGroups {
   const seen = all
     .filter((a) => filter.all || a.run.project === undefined || a.run.project.id === filter.project)
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
@@ -303,6 +316,9 @@ export function groupsOf(all: readonly AutomationView[], filter: ProjectFilter):
     ...new Set(seen.flatMap((a) => (a.run.project === undefined ? [] : [a.run.project.id]))),
   ].sort();
   return {
+    proposals: proposals
+      .filter((p) => filter.all || p.node === true || p.projects.includes(filter.project))
+      .sort((a, b) => a.proposed_at - b.proposed_at || a.id.localeCompare(b.id)),
     waiting: seen.flatMap((automation): Waiting[] => {
       if (automation.paused !== undefined) {
         return [{ automation, why: pausedWords(automation.paused.failures), button: "Open" }];
@@ -324,6 +340,231 @@ export function groupsOf(all: readonly AutomationView[], filter: ProjectFilter):
     ].filter((g) => g.automations.length > 0),
   };
 }
+
+// ── proposals ───────────────────────────────────────────────────────────────
+
+type Kind = AutomationProposalView["kind"];
+
+export const PROPOSAL_TITLES: Record<Kind, string> = {
+  create: "Proposed automation",
+  change: "Proposed change",
+  delete: "Proposed deletion",
+  enable: "Proposed turning on",
+  disable: "Proposed turning off",
+};
+
+/** What a row of Waiting for you says of a proposal. */
+export function proposalWords(p: AutomationProposalView): string {
+  if (p.state === "outdated") {
+    return p.gone === true
+      ? "Outdated: the automation is gone"
+      : "Outdated: the automation changed";
+  }
+  const who = p.by.access === undefined ? "the manager" : "an MCP client";
+  const what: Record<Kind, string> = {
+    create: "New, proposed",
+    change: "Change proposed",
+    delete: "Deletion proposed",
+    enable: "Turning on proposed",
+    disable: "Turning off proposed",
+  };
+  return `${what[p.kind]} by ${who}`;
+}
+
+/** What became of a proposal, as its badge says it. */
+export function proposalBadge(p: AutomationProposalView): Badge {
+  switch (p.state) {
+    case "waits":
+      return { text: "Waiting for you", tone: "wait" };
+    case "outdated":
+      return { text: "Outdated", tone: "fail" };
+    case "discarded":
+      return { text: "Discarded", tone: "off" };
+    case "replaced":
+      return { text: "Replaced", tone: "off" };
+    case "accepted":
+      return {
+        text:
+          p.kind === "create"
+            ? `Accepted, ${p.decision?.enabled === true ? "on" : "off"}`
+            : "Accepted",
+        tone: "done",
+      };
+  }
+}
+
+export const OUTDATED_WORDS = "The automation changed since. Ask for a new proposal.";
+export const GONE_WORDS = "The automation was deleted.";
+export const REPLACED_WORDS = "A newer proposal replaced this one";
+
+export const FIELD_WORDS: Record<AutomationField, string> = {
+  name: "Name",
+  schedule: "When",
+  as: "Session",
+  project: "Project",
+  skill: "Skill",
+  arguments: "Arguments",
+  prompt: "Prompt",
+  engine: "Engine",
+  model: "Model",
+  effort: "Effort",
+  budget_start: "Per start",
+  budget_day: "Per day",
+  overlap: "If one is going",
+  time_minutes: "Time limit",
+  missed: "If the node was off",
+  pause_after: "Pause after failures",
+};
+
+/** The person's fields a draft holds, the ones a proposal can change. */
+export type DraftField = Exclude<keyof AutomationDraft, "enabled" | "trigger" | "others" | "uuid">;
+
+/** A value as the form words it; nothing where the draft has no such field (the days of a daily one). */
+function fieldValue(d: AutomationDraft, key: DraftField): string | undefined {
+  switch (key) {
+    case "repeat":
+      return { hourly: "Hourly", daily: "Daily", weekly: "Weekly", once: "Once" }[d.repeat];
+    case "days":
+      return d.repeat === "weekly"
+        ? WEEKDAYS.filter((day) => d.days.includes(day))
+            .map((day) => DAY_WORDS[day])
+            .join(", ")
+        : undefined;
+    case "date":
+      return d.repeat === "once" ? d.date : undefined;
+    case "time":
+      return d.repeat === "hourly" ? undefined : d.time;
+    case "kind":
+      return d.kind === "skill" ? "Skill" : "Prompt";
+    case "skill":
+      return d.kind === "skill" ? `/${d.skill}` : undefined;
+    case "arguments":
+      return d.kind === "skill" ? d.arguments.trim() : undefined;
+    case "prompt":
+      return d.kind === "prompt" ? d.prompt : undefined;
+    case "as":
+      return d.as === "worker" ? "Worker" : "Manager";
+    case "project":
+      return d.project === "" ? "All projects" : d.project;
+    case "overlap":
+      return d.overlap === "wait" ? "Wait for it" : "Fail";
+    case "missed":
+      return d.missed === "start" ? "Start once when it is back" : "Skip";
+    case "budgetStart":
+    case "budgetDay":
+      return d[key].trim() === "" ? "" : `$${amount(d[key]).toFixed(2)}`;
+    default:
+      return d[key].trim();
+  }
+}
+
+export const DAY_WORDS: Record<Weekday, string> = {
+  mon: "Mon",
+  tue: "Tue",
+  wed: "Wed",
+  thu: "Thu",
+  fri: "Fri",
+  sat: "Sat",
+  sun: "Sun",
+};
+
+/** A field a proposal changes, beside its value in the form. */
+export interface FieldMark {
+  /** The form still has what was proposed. */
+  on: boolean;
+  was: string;
+  /** Said once the person changed it. */
+  proposed?: string;
+  /** A text: its words that go and that come. */
+  words?: WordPart[];
+}
+
+export function fieldMark(
+  was: AutomationDraft,
+  proposed: AutomationDraft,
+  now: AutomationDraft,
+  key: DraftField,
+): FieldMark | undefined {
+  const [a, b] = [fieldValue(was, key), fieldValue(proposed, key)];
+  if (a === b) return undefined;
+  const on = fieldValue(now, key) === b;
+  const text = (key === "prompt" || key === "arguments") && a !== undefined && b !== undefined;
+  return {
+    on,
+    was: a || "None",
+    ...(on ? {} : { proposed: b || "None" }),
+    ...(text ? { words: wordDiff(a, b) } : {}),
+  };
+}
+
+export interface WordPart {
+  kind: "same" | "del" | "ins";
+  text: string;
+}
+/** Past this many comparisons the two texts are shown one after the other. */
+const DIFF_WORK = 1_000_000;
+
+/** How a text became another, by words. */
+export function wordDiff(from: string, to: string): WordPart[] {
+  const [a, b] = [from, to].map((t) => t.split(/(\s+)/).filter((w) => w !== "")) as [
+    string[],
+    string[],
+  ];
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (
+    tail < Math.min(a.length, b.length) - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  )
+    tail++;
+  const [x, y] = [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
+  const middle: WordPart[] = [];
+  if (x.length * y.length > DIFF_WORK) {
+    middle.push({ kind: "del", text: x.join("") }, { kind: "ins", text: y.join("") });
+  } else {
+    // The longest run of words both have, from each place to the end.
+    const long = Array.from({ length: x.length + 1 }, () => new Uint32Array(y.length + 1));
+    const at = (i: number, j: number) => long[i]?.[j] ?? 0;
+    for (let i = x.length - 1; i >= 0; i--) {
+      for (let j = y.length - 1; j >= 0; j--) {
+        (long[i] as Uint32Array)[j] =
+          x[i] === y[j] ? at(i + 1, j + 1) + 1 : Math.max(at(i + 1, j), at(i, j + 1));
+      }
+    }
+    let [i, j] = [0, 0];
+    while (i < x.length || j < y.length) {
+      if (i < x.length && j < y.length && x[i] === y[j]) {
+        middle.push({ kind: "same", text: x[i] as string });
+        i++;
+        j++;
+      } else if (i < x.length && (j >= y.length || at(i + 1, j) >= at(i, j + 1))) {
+        middle.push({ kind: "del", text: x[i++] as string });
+      } else {
+        middle.push({ kind: "ins", text: y[j++] as string });
+      }
+    }
+  }
+  const out: WordPart[] = [];
+  for (const part of [
+    { kind: "same" as const, text: a.slice(0, head).join("") },
+    ...middle,
+    { kind: "same" as const, text: a.slice(a.length - tail).join("") },
+  ]) {
+    const last = out.at(-1);
+    if (part.text === "") continue;
+    if (last?.kind === part.kind) last.text += part.text;
+    else out.push({ ...part });
+  }
+  return out;
+}
+
+/** What a form of a proposed change would change as it stands, computed from the automation itself. */
+export const draftChanges = (was: AutomationSpec, draft: AutomationDraft): AutomationChange[] =>
+  automationChanges(was, specOfDraft(draft)).map((c) =>
+    // An amount half typed is no value yet; the form says what is wrong with it.
+    c.becomes?.includes("NaN") === true ? { field: c.field, ...(c.was && { was: c.was }) } : c,
+  );
 
 // ── the form ────────────────────────────────────────────────────────────────
 
@@ -401,9 +642,7 @@ export const blankDraft = (project: string, zone: string): AutomationDraft => ({
 });
 
 export function draftOfSpec(spec: AutomationSpec, zone: string): AutomationDraft {
-  const at = spec.on.findIndex(
-    (t) => t.trigger === "schedule" && scheduleSettingsSchema.safeParse(t.settings).success,
-  );
+  const at = editedTrigger(spec.on);
   const trigger = spec.on[at];
   const read = scheduleSettingsSchema.safeParse(trigger?.settings);
   const settings = read.success ? read.data : undefined;

@@ -23,6 +23,7 @@ export async function skillsAnswer(
         version: s.hash.slice(0, 12),
         ...(own?.args === undefined ? {} : { args: own.args }),
         ...(own === undefined ? {} : { title: own.title }),
+        ...(own?.with_person === undefined ? {} : { with_person: true as const }),
       };
     }),
     shadowed: catalog.shadowed,

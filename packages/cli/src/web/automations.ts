@@ -1,9 +1,11 @@
 /** The routes of the node's automations (`docs/automations.md`): a person's, from a paired device or the local socket. */
 import { artifactFiles, openArtifact, readArtifactVersions } from "@kodel-ai/local";
+import type { AutomationProposalDetail } from "@kodel-ai/node-client";
 import { redactText } from "@kodel-ai/pipeline-core";
 import {
   AUTOMATION_ARGUMENTS_MAX,
   AUTOMATION_ID,
+  AUTOMATION_PROPOSAL_ID,
   automationSpecSchema,
   isTextKind,
   START_ID,
@@ -22,9 +24,17 @@ const changeBody = z
   .strict();
 const enabledBody = z.object({ enabled: z.boolean() }).strict();
 const runBody = z
-  .object({ arguments: z.string().max(AUTOMATION_ARGUMENTS_MAX).optional() })
+  .object({
+    arguments: z.string().max(AUTOMATION_ARGUMENTS_MAX).optional(),
+    rev: z.number().int().positive().optional(),
+  })
   .strict();
 const emptyBody = z.object({}).strict();
+const via = z.string().max(64).optional();
+const acceptBody = z
+  .object({ spec: automationSpecSchema.optional(), enabled: z.boolean().optional(), via })
+  .strict();
+const discardBody = z.object({ via }).strict();
 
 export interface AutomationRouteInput {
   service: AutomationsService;
@@ -38,6 +48,8 @@ export interface AutomationRouteInput {
   /** Why the body was refused, in the schema's words. */
   why(schema: z.ZodTypeAny): string;
   audit(line: string): void;
+  /** Tell the manager whose card this decision came through (`via`). */
+  note(via: string | undefined, proposal: AutomationProposalDetail): void;
   json(status: number, value: unknown): WebResponse;
   fail(status: number, code: string, message: string): WebResponse;
 }
@@ -53,6 +65,10 @@ export async function automationRoute(input: AutomationRouteInput): Promise<WebR
   }
   if (params.start !== undefined && !START_ID.test(start)) {
     return fail(404, "not_found", "There is no such start.");
+  }
+  const proposal = params.proposal ?? "";
+  if (params.proposal !== undefined && !AUTOMATION_PROPOSAL_ID.test(proposal)) {
+    return fail(404, "not_found", "There is no such proposal.");
   }
   const bad = (schema: z.ZodTypeAny) => fail(400, "bad_request", input.why(schema));
   try {
@@ -94,9 +110,37 @@ export async function automationRoute(input: AutomationRouteInput): Promise<WebR
       case "POST /v1/automations/{automation}/run": {
         const body = input.body(runBody);
         if (body === undefined) return bad(runBody);
-        const made = await service.run(id, body.arguments);
+        const made = await service.run(id, body.arguments, body.rev);
         audit(`${who} started the automation ${id} (${made.id})`);
         return json(200, { ok: true, start: made });
+      }
+      case "GET /v1/automation-proposals/{proposal}":
+        return json(200, { ok: true, proposal: await service.proposal(proposal) });
+      case "POST /v1/automation-proposals/{proposal}/accept": {
+        const body = input.body(acceptBody);
+        if (body === undefined) return bad(acceptBody);
+        const done = await service.accept(
+          proposal,
+          {
+            ...(body.spec === undefined ? {} : { spec: body.spec }),
+            ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+          },
+          who,
+        );
+        const edited = done.decision?.edited ?? [];
+        audit(
+          `${who} accepted ${proposal}: ${done.kind} of the automation ${done.automation}${done.decision?.enabled === true ? ", on" : ""}${edited.length === 0 ? "" : `, with ${edited.join(", ")} changed`}`,
+        );
+        input.note(body.via, done);
+        return json(200, { ok: true, proposal: done });
+      }
+      case "POST /v1/automation-proposals/{proposal}/discard": {
+        const body = input.body(discardBody);
+        if (body === undefined) return bad(discardBody);
+        const done = await service.discard(proposal, who);
+        audit(`${who} discarded ${proposal} about the automation ${done.automation}`);
+        input.note(body.via, done);
+        return json(200, { ok: true, proposal: done });
       }
       case "GET /v1/automations/{automation}/starts/{start}":
         return json(200, { ok: true, start: await service.start(id, start) });

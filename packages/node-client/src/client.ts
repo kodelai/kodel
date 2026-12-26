@@ -20,6 +20,7 @@ import type {
   AskRef,
   AskThread,
   AutomationDetail,
+  AutomationProposalDetail,
   AutomationSpec,
   AutomationStartDetail,
   AutomationStartView,
@@ -382,6 +383,8 @@ export function createNodeClient(options: NodeClientOptions) {
     return data as T;
   }
 
+  const automationProposalApi = (id: string): string =>
+    `/v1/automation-proposals/${encodeURIComponent(id)}`;
   const automationApi = (id: string): string => `/v1/automations/${encodeURIComponent(id)}`;
 
   /**
@@ -1542,13 +1545,36 @@ export function createNodeClient(options: NodeClientOptions) {
       }).then((r) => r.automation),
     deleteAutomation: (id: string) =>
       call<{ ok: true }>("DELETE", automationApi(id)).then(() => undefined),
-    /** Starts it now; `args` instead of the skill's arguments, for this start only. */
-    runAutomation: (id: string, args?: string) =>
-      call<{ start: AutomationStartView }>(
+    /** What a manager proposed, for its card and its form. */
+    automationProposal: (id: string) =>
+      call<{ proposal: AutomationProposalDetail }>("GET", automationProposalApi(id)).then(
+        (r) => r.proposal,
+      ),
+    /** Accepts what is in the form (`spec`), or what was proposed; `via` is the mark of the card it came through. */
+    acceptAutomationProposal: (
+      id: string,
+      body: { spec?: AutomationSpec; enabled?: boolean; via?: string },
+    ) =>
+      call<{ proposal: AutomationProposalDetail }>(
         "POST",
-        `${automationApi(id)}/run`,
-        args === undefined ? {} : { arguments: args },
-      ).then((r) => r.start),
+        `${automationProposalApi(id)}/accept`,
+        body,
+      ).then((r) => r.proposal),
+    discardAutomationProposal: (id: string, via?: string) =>
+      call<{ proposal: AutomationProposalDetail }>(
+        "POST",
+        `${automationProposalApi(id)}/discard`,
+        via === undefined ? {} : { via },
+      ).then((r) => r.proposal),
+    /**
+     * Starts it now; `args` instead of the skill's arguments, for this start only. With `rev` it is refused when the
+     * automation is not the one the person was shown.
+     */
+    runAutomation: (id: string, args?: string, rev?: number) =>
+      call<{ start: AutomationStartView }>("POST", `${automationApi(id)}/run`, {
+        ...(args === undefined ? {} : { arguments: args }),
+        ...(rev === undefined ? {} : { rev }),
+      }).then((r) => r.start),
     automationStart: (id: string, start: string) =>
       call<{ start: AutomationStartDetail }>(
         "GET",
