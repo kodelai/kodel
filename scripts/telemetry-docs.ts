@@ -122,7 +122,7 @@ free text: a value is a word of a list on this page, a number, a yes or no, or a
 
 ## Turning it on and off
 
-- Kodel asks once, in the window. **Settings › Usage data** changes the answer and shows your ID and what went last.
+- Kodel asks once, in the window. **Settings › Usage data** changes the answer.
 - \`kodel telemetry status\` says what is on and why; \`kodel telemetry on\` and \`off\` change the answer of the node's
   machine (a person's commands, at a terminal). A manager may propose it as a setting; it takes effect only when you accept.
 - \`DO_NOT_TRACK=1\` or \`KODEL_TELEMETRY=0\` in the environment of kodel keeps it off, whatever was answered, and nobody

@@ -152,7 +152,6 @@ export const CONTROLS = [
   "external_link",
   "usage_details",
   "usage_settings",
-  "usage_json",
   "tracker_connect",
   "first_task",
 ] as const;

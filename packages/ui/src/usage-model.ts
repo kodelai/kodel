@@ -222,16 +222,3 @@ export function systemOf(userAgent: string): UsageContext["os"] {
   if (/Windows/.test(userAgent)) return "windows";
   return /Linux|X11/.test(userAgent) ? "linux" : "other";
 }
-
-/** What was sent, in one line of the settings: the action or the screen, then what tells it apart. */
-export function eventLine(event: { screen?: string; props: Record<string, unknown> }): string {
-  const { props } = event;
-  const words = [props.action, props.control, props.dialog, props.step, props.day]
-    .concat(props.choice, props.code, props.result, props.outcome, props.section)
-    .filter((w): w is string => typeof w === "string");
-  // What a screen says is about itself; an action is told by its own name.
-  if (event.screen !== undefined && (words.length === 0 || props.section !== undefined))
-    words.unshift(event.screen);
-  if (typeof props.ms === "number") words.push(`${props.ms} ms`);
-  return words.join(" · ");
-}

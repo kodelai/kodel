@@ -77,8 +77,6 @@ export class UsageTracker {
   private dialogSeq = 0;
   private writes = 0;
   private readonly errors = new Map<string, number>();
-  /** The last events handed over, for "Show JSON" in the settings. */
-  private shown: UsageEvent[] = [];
   /** Counts the starts, so an answer that comes after a stop changes nothing of the next one. */
   private life = 0;
 
@@ -86,11 +84,6 @@ export class UsageTracker {
 
   get on(): boolean {
     return this.context !== undefined;
-  }
-
-  /** What was sent since the window opened, the newest last (at most a hundred). */
-  sent(): readonly UsageEvent[] {
-    return this.shown;
   }
 
   start(context: UsageContext): void {
@@ -113,7 +106,6 @@ export class UsageTracker {
     this.batch = undefined;
     this.sending = false;
     this.session = undefined;
-    this.shown = [];
     this.errors.clear();
     this.cancelTimer?.();
     this.cancelTimer = undefined;
@@ -252,7 +244,6 @@ export class UsageTracker {
       return;
     }
     this.batch = undefined;
-    if (result === "ok") this.shown = [...this.shown, ...batch.events].slice(-100);
     if (this.queue.length >= FLUSH_EVENTS) void this.flush();
     else this.arm();
   }

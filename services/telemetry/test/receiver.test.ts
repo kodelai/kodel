@@ -7,7 +7,8 @@ import { d1Store } from "../src/d1";
 import { DAY_BUDGET, DELETE_BUDGET, receive, sweep } from "../src/receiver";
 import { senderKey } from "../src/worker";
 
-const NOW = Date.parse("2026-12-26T12:00:00.000Z");
+// The reports look back from the real clock, so the receiver of the tests lives by it too.
+const NOW = Date.now();
 const INSTALL = "00000000-0000-4000-8000-0000000000aa";
 let n = 0;
 const uuid = () => `00000000-0000-4000-8000-${(++n).toString(16).padStart(12, "0")}`;
@@ -169,7 +170,10 @@ describe("the receiver of usage data", () => {
 
   test("telemetry_past_the_budget_of_a_day_only_a_deletion_is_taken", async () => {
     const s = stand();
-    s.db.run("INSERT INTO days (day, events) VALUES ('2026-12-26', ?)", [DAY_BUDGET]);
+    s.db.run("INSERT INTO days (day, events) VALUES (?, ?)", [
+      new Date(NOW).toISOString().slice(0, 10),
+      DAY_BUDGET,
+    ]);
     const got = await s.call("POST", "/v1/events", batch([event("app_opened", { first: true })]));
     expect(got.status).toBe(503);
     expect((await s.call("POST", "/v1/delete", { install_id: INSTALL })).status).toBe(200);
@@ -259,7 +263,7 @@ describe("the reports", () => {
 
   test("telemetry_a_refused_action_tells_whether_it_worked_later", async () => {
     const s = stand();
-    const at = (ms: number) => ({ time: new Date(Date.now() - 60_000 + ms).toISOString() });
+    const at = (ms: number) => ({ time: new Date(NOW - 60_000 + ms).toISOString() });
     const start = { action: "task_start", ms: 1 };
     await s.call(
       "POST",

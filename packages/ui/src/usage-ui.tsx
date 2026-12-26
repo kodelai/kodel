@@ -3,13 +3,12 @@
  * What a person sees of usage data (`docs/telemetry.md`): the question at the foot of the left column, the page that
  * says what is sent, and the section of the node's settings.
  */
-import { type UsageEvent, type UsageView, usageOn } from "@kodel-ai/node-client/telemetry";
+import { usageOn } from "@kodel-ai/node-client/telemetry";
 import { useEffect, useState } from "preact/hooks";
 import { usePlatform } from "./context";
-import { CopyIconButton } from "./github-sign-in";
 import { Row, SectionHead } from "./settings-frame";
 import { useUsage } from "./usage";
-import { askWords, blockedWords, browserOn, eventLine } from "./usage-model";
+import { askWords, blockedWords, browserOn } from "./usage-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -21,8 +20,6 @@ const useNames = () => {
     app: desktop ? "this computer" : "this browser",
   };
 };
-
-const upper = (text: string) => `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`;
 
 /** The two answers, alike: neither is picked for the person. */
 function Answers(props: { onDone?: () => void }) {
@@ -215,48 +212,6 @@ export function UsageFirstRun(props: { drag: boolean }) {
 
 const RUNS_TIP = "How many runs ended how, their timings and error codes. Once a day.";
 const APP_TIP = "Screens, actions and error codes.";
-const ID_TIP = "Send it to us to delete the data if this browser or computer is gone.";
-
-/** `device <id> (<name>)` as the node keeps it: the name is what a person knows. */
-const whoOf = (by: string) => /^device \S+ \((.+)\)$/.exec(by)?.[1] ?? by;
-
-const timeOf = (time: string) =>
-  new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-
-function Sent(props: { events: readonly UsageEvent[] }) {
-  const [open, setOpen] = useState(false);
-  if (props.events.length === 0) return null;
-  return (
-    <section>
-      <h3 class="ud-h">
-        Last sent
-        <button
-          type="button"
-          class="ud-link ws-faint"
-          id="usage-json"
-          data-track="usage_json"
-          onClick={() => setOpen(!open)}
-        >
-          {open ? "Hide JSON" : "Show JSON"}
-        </button>
-      </h3>
-      {open ? (
-        <pre class="ud-json">{JSON.stringify(props.events, null, 2)}</pre>
-      ) : (
-        <div class="ud-sent">
-          {props.events.slice(0, 10).map((e) => (
-            <div class="ud-ev" key={e.id}>
-              <span>{timeOf(e.time)}</span>
-              <span class="ws-mono">{e.name}</span>
-              <span>{eventLine(e)}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
 interface SwitchLine {
   id: "node" | "app";
   label: string;
@@ -264,10 +219,9 @@ interface SwitchLine {
   on: boolean;
   note: string;
   blocked: string | undefined;
-  installId: string | undefined;
 }
 
-/** The node's settings, "Usage data": who shares, under which id, and what went last. */
+/** The node's settings, "Usage data": what is shared, on or off. */
 export function UsageSettingsSection() {
   const usage = useUsage();
   const names = useNames();
@@ -294,9 +248,8 @@ export function UsageSettingsSection() {
       label: "Run totals",
       tip: RUNS_TIP,
       on: node.consent === "on",
-      note: names.node,
+      note: names.node === "this node" ? "This node" : names.node,
       blocked: blockedWords(node),
-      installId: node.install_id,
     });
   if (machine !== undefined)
     lines.push({
@@ -306,7 +259,6 @@ export function UsageSettingsSection() {
       on: machine.consent === "on",
       note: single ? "App and node" : "This computer",
       blocked: blockedWords(machine),
-      installId: machine.install_id,
     });
   else if (browser !== undefined)
     lines.push({
@@ -320,7 +272,6 @@ export function UsageSettingsSection() {
           : "This browser",
       // What was agreed to can always be taken back, whatever the node says.
       blocked: browser.consent === "on" ? undefined : blockedWords(node),
-      installId: browser.install_id,
     });
 
   const shownOf = (line: SwitchLine) => draft[line.id] ?? line.on;
@@ -347,15 +298,6 @@ export function UsageSettingsSection() {
     setBusy(false);
   };
 
-  const decided = (single ? machine : node)?.decided;
-  const deleting =
-    node?.deleting === true || machine?.deleting === true || (browser?.deletes.length ?? 0) > 0;
-  const events = [
-    ...[...usage.tracker.sent()].reverse(),
-    ...((single ? machine : node)?.last === undefined
-      ? []
-      : [((single ? machine : node) as UsageView & { last: { event: UsageEvent } }).last.event]),
-  ];
   return (
     <form
       id="ws-set-usage"
@@ -400,36 +342,11 @@ export function UsageSettingsSection() {
               />
               <span class="ws-src">{line.blocked ?? line.note}</span>
               {line.on && !shownOf(line) ? (
-                <span class="uc-warn">Stops sending and deletes what was sent under this ID.</span>
+                <span class="uc-warn">Stops sending and deletes what was sent.</span>
               ) : null}
             </Row>
-            {line.installId === undefined ? null : (
-              <Row
-                name={
-                  lines.length > 1 ? `ID of ${line.id === "node" ? names.node : names.app}` : "ID"
-                }
-                tip={ID_TIP}
-              >
-                <span class="ws-mono ud-id">{line.installId}</span>
-                <CopyIconButton text={line.installId} label="Copy the ID" />
-              </Row>
-            )}
           </div>
         ))}
-      </section>
-      {decided === undefined ? null : (
-        <p class="ws-faint ud-who">
-          {single ? "Turned" : `${upper(names.node)} turned`}{" "}
-          {(single ? machine : node)?.consent === "on" ? "on" : "off"} by {whoOf(decided.by)},{" "}
-          {new Date(decided.at).toLocaleDateString([], { day: "numeric", month: "short" })}
-        </p>
-      )}
-      {deleting ? <p class="ws-faint ud-who">Deleting what was sent before…</p> : null}
-      <Sent events={events} />
-      <section>
-        <h3 class="ud-h">What is sent</h3>
-        <UsageLists />
-        <p class="ws-faint ud-who">{KEPT}</p>
       </section>
     </form>
   );
