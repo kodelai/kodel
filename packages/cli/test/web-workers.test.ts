@@ -309,7 +309,10 @@ describe("a session started by hand, through the API", () => {
     // the model and the effort the project names are said, for a form that shows what a start runs on
     f.engines.found = {
       state: "committed",
-      engines: { claude: { worker: "sdk", model: "opus", effort: "low" }, codex: { worker: "sdk" } },
+      engines: {
+        claude: { worker: "sdk", model: "opus", effort: "low" },
+        codex: { worker: "sdk" },
+      },
     };
     expect((await list()).map((e) => [e.model, e.effort])).toEqual([
       ["opus", "low"],
