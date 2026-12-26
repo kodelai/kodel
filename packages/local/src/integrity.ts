@@ -141,6 +141,31 @@ export class FileIntegrity implements IntegrityStore {
   }
 }
 
+/** How often a file that keeps changing is read again before it is called not trusted. */
+const MAX_READS = 20;
+
+/**
+ * Read a file outside the run's lock and hold it against its trusted hash. A write of kodel's own between the read and
+ * the look leaves old bytes in hand and a newer hash trusted, which is no tampering: the file is read again, and only
+ * bytes that are still there and still not trusted answer `false`.
+ */
+export async function readTrusted<T>(
+  integrity: IntegrityStore,
+  name: string,
+  read: () => Promise<T>,
+  hashOf: (value: T) => string | undefined,
+): Promise<{ value: T; trusted: boolean | undefined }> {
+  let refused: string | undefined;
+  for (let reads = 1; ; reads++) {
+    const value = await read();
+    const hash = hashOf(value);
+    if (hash === undefined) return { value, trusted: undefined };
+    const trusted = await integrity.trusts(name, hash);
+    if (trusted !== false || hash === refused || reads >= MAX_READS) return { value, trusted };
+    refused = hash;
+  }
+}
+
 /** For tests and for hosts that do not want the check. */
 export class MemoryIntegrity implements IntegrityStore {
   readonly hashes = new Map<string, string>();
