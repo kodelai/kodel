@@ -5,18 +5,19 @@
  * flight.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   type Caller,
   ChoiceNeeded,
+  type ConnectorAccess,
   canonicalPipeline,
   commandsOf,
   connectorPlan,
-  connectorsOfPipeline,
   connectorsUnavailableError,
   diffNodes,
-  evaluateConnectorAccess,
+  evaluateToolAccess,
   type HistoryAgentLogData,
   type HistoryConfig,
   type HistoryRunData,
@@ -28,6 +29,7 @@ import {
   MAX_PIPELINE_PROPOSALS,
   measurePatch,
   type NodeDiff,
+  type PinnedSkill,
   type PipelineChoice,
   type PipelineHost,
   type PipelineInfo,
@@ -51,9 +53,13 @@ import {
   type ServedSurface,
   type StartOutcome,
   type StartWorkspace,
-  sessionConnectors,
+  skillListsOfPipeline,
   summarizeRun,
+  type ToolList,
+  toolListsOfPipeline,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
+import { withPluginKinds } from "@kodel-ai/pipeline-core/plugins";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
 import { codeHostRunner } from "./code-runner";
@@ -63,6 +69,7 @@ import { GitSnapshotter, git } from "./git";
 import {
   engineStepsRefusal,
   extraChecksOf,
+  extraNodesOf,
   type HostOptions,
   hashSource,
   hashSpec,
@@ -82,6 +89,7 @@ import {
   type VersionAuthor,
   withPipelineLock,
 } from "./pipeline-store";
+import { skillsUnavailableError } from "./skills";
 import { resolveBase, type StoragePlace, samePlace } from "./storage-paths";
 import {
   FileStore,
@@ -285,6 +293,9 @@ export interface PipelineProposalView {
 export class LocalPipelineHost implements PipelineHost {
   /** Runs keep attachments in their own folder (T-45). */
   readonly attachments = true;
+  get givesSkills(): boolean {
+    return this.options.skills !== undefined;
+  }
   /** Runs reach the code host of their repository: the agent's CI tools are offered. */
   readonly code: boolean;
   /** The work of the code-host nodes and the agent's CI tools, unless the caller gave its own. */
@@ -307,10 +318,16 @@ export class LocalPipelineHost implements PipelineHost {
   constructor(private readonly options: LocalPipelineHostOptions) {
     if (options.proposePlugin !== undefined) this.proposePlugin = options.proposePlugin;
     this.storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
-    this.registry = options.engine?.registry ?? localRegistry();
+    this.registry =
+      options.engine?.registry ??
+      withPluginKinds(
+        localRegistry(),
+        options.pluginSteps?.kinds ?? options.pluginSteps?.manifests ?? [],
+      );
     this.store = new FileStore({
       root: this.storeRoot,
       extraChecks: extraChecksOf(this.registry),
+      extraNodes: extraNodesOf(this.registry),
       ...(options.storage ? { place: options.storage } : {}),
       ...(options.rules ? { rules: options.rules } : {}),
       ...options.workerStartLock,
@@ -504,9 +521,19 @@ export class LocalPipelineHost implements PipelineHost {
 
   async resolveSource(name: string) {
     const found = await this.find(name);
-    return found
-      ? { spec: found.spec, yaml: found.source, hash: hashSource(found.source) }
-      : undefined;
+    if (!found) return undefined;
+    const place = await this.pipelinePlace();
+    return {
+      spec: found.spec,
+      yaml: found.source,
+      hash: hashSource(found.source),
+      source: {
+        kind: "file" as const,
+        store: place.store,
+        path: join(found.dir, found.file),
+        chosen: place.chosen,
+      },
+    };
   }
 
   async proposePipeline(input: {
@@ -582,8 +609,10 @@ export class LocalPipelineHost implements PipelineHost {
         `${waiting.length} proposals already wait for a person; they have to accept or drop some first`,
       );
     }
+    const id = randomUUID();
     await this.store.writePipelineProposal({
       v: 1,
+      id,
       name: spec.name,
       kind: existing ? "change" : "new",
       yaml: input.yaml,
@@ -595,6 +624,7 @@ export class LocalPipelineHost implements PipelineHost {
       ok: true,
       status: "proposed",
       proposal: {
+        id,
         name: spec.name,
         kind: existing ? "change" : "new",
         ...(existing ? { changes: diffNodes(existing.spec, spec) } : {}),
@@ -1057,6 +1087,7 @@ export class LocalPipelineHost implements PipelineHost {
       }
     }
     await this.assertConnectors(found.spec, { task: input.task, restart });
+    const skills = await this.pinSkills(found.spec, { task: input.task, restart });
     const { run, reused, terminal, workdir } = await this.hostFor(
       found.spec,
       found.source,
@@ -1064,6 +1095,9 @@ export class LocalPipelineHost implements PipelineHost {
     ).start(input.task, {
       restart,
       ...(prepared?.key === undefined ? {} : { taskKey: prepared.key }),
+      ...(prepared?.key === undefined || prepared.title === undefined
+        ? {}
+        : { taskTitle: prepared.title }),
       ...(prepared === undefined
         ? {}
         : {
@@ -1082,6 +1116,7 @@ export class LocalPipelineHost implements PipelineHost {
       ...(input.driver_engine === undefined ? {} : { driverEngine: input.driver_engine }),
       ...(input.surface === undefined ? {} : { surface: input.surface }),
       ...(input.origin === undefined ? {} : { origin: input.origin }),
+      ...(skills === undefined ? {} : { skills }),
     });
     // An existing run goes on with the pipeline it started with, which may no longer be the file's.
     const known = reused || terminal ? await this.open(run.runId) : this.guard(run);
@@ -1166,7 +1201,7 @@ export class LocalPipelineHost implements PipelineHost {
   }
 
   /**
-   * Wait for what this process still writes about its runs (the patch of a run that has just ended),
+   * Wait for what this process still writes about its runs (the patch of a run that has just ended, the note of its task),
    * but no longer than `ms`. Called when the server goes away, so the record is not cut off by the exit.
    */
   async settle(ms: number): Promise<void> {
@@ -1193,19 +1228,62 @@ export class LocalPipelineHost implements PipelineHost {
    * (`CONNECTOR_UNAVAILABLE`, naming each and what the person does), TASK-YX58. A run that goes on is not.
    */
   private async assertConnectors(spec: PipelineSpec, input: { task: string; restart: boolean }) {
-    const asked = connectorsOfPipeline(spec, this.registry);
-    if (asked.length === 0) return;
-    const required = sessionConnectors(asked).filter((ref) => ref.optional !== true);
-    if (required.length === 0) return;
+    if (this.blockingLists(spec).length === 0) return;
     if (await this.runExists(spec.name, input)) return;
-    const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
-    const facts = await place.source.facts(
-      required.map((r) => r.name),
-      place.scope,
-      { signal: AbortSignal.timeout(30_000) },
-    );
-    const { blocking } = connectorPlan(evaluateConnectorAccess(required, facts));
+    const blocking = await this.blockingOf(spec);
     if (blocking.length > 0) throw connectorsUnavailableError(blocking);
+  }
+
+  /**
+   * The connectors a new run of `pipeline` needs and cannot have now, the same check as a start's (F33 of the GitHub
+   * e2e): asked before a start, so the window says so ahead of the run. A pipeline that does not load has none.
+   */
+  async blockingConnectors(pipeline: string): Promise<ConnectorAccess[]> {
+    const found = await this.find(pipeline);
+    return found === undefined ? [] : this.blockingOf(found.spec);
+  }
+
+  /**
+   * The skills a new run may give, pinned before anything is made (`docs/skills.md`): every version put in the store,
+   * and a start whose pipeline names a skill no source has refused (`SKILL_UNAVAILABLE`). A run that goes on keeps
+   * what it pinned. Undefined without skills on this host.
+   */
+  private async pinSkills(
+    spec: PipelineSpec,
+    input: { task: string; restart: boolean },
+  ): Promise<PinnedSkill[] | undefined> {
+    const skills = this.options.skills;
+    if (skills === undefined) return undefined;
+    if (await this.runExists(spec.name, input)) return undefined;
+    const { pinned, missing } = await skills.pin(
+      skillListsOfPipeline(spec, this.registry).values(),
+    );
+    if (missing.length > 0) throw skillsUnavailableError(missing);
+    return pinned;
+  }
+
+  /** Only a named plugin or connector that is not optional can block: the implicit grant and `*` never do. */
+  private blockingLists(spec: PipelineSpec): ToolList[] {
+    return toolListsOfPipeline(spec, this.registry).filter(
+      (list): list is ToolList =>
+        list?.some((e) => typeof e === "string" || e.optional !== true) === true,
+    );
+  }
+
+  private async blockingOf(spec: PipelineSpec): Promise<ConnectorAccess[]> {
+    const lists = this.blockingLists(spec);
+    if (lists.length === 0) return [];
+    const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
+    const facts = (
+      await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) })
+    ).map((c) => ({ ...c.facts, kind: c.facts.kind ?? toolSourceKindOf(c.transport) }));
+    const blocking = new Map<string, ConnectorAccess>();
+    for (const list of lists) {
+      for (const access of connectorPlan(evaluateToolAccess(list, facts)).blocking) {
+        if (!blocking.has(access.name)) blocking.set(access.name, access);
+      }
+    }
+    return [...blocking.values()];
   }
 
   private async runExists(name: string, input: { task: string; restart: boolean }) {

@@ -536,6 +536,24 @@ describe("run_feed the answer of one run", () => {
     expect(agentStateWord("running", true)).toBe("running");
   });
 
+  test("s8rk_a_step_skipped_after_a_failed_attempt_reads_skipped_with_the_reason", () => {
+    // A `consecutive` pause after test:1 failed; the person skipped test with a reason.
+    const failedAt = JOURNAL_ROWS.findIndex(
+      ([, event, f]) => event === "node_finished" && f.node === "test" && f.attempt === 1,
+    );
+    const rows: [number, string, Record<string, unknown>][] = [
+      ...JOURNAL_ROWS.slice(0, failedAt + 1),
+      [420_000, "node_skipped", { node: "test", attempt: 1, reason: "flaky on CI", when: "pause" }],
+      [421_000, "run_finished", { status: "completed" }],
+    ];
+    const { answer } = buildRunFeed(
+      inputOf({ journal: journalOf(rows), state: stateOf({ seq: rows.length }) }),
+    );
+    const test1 = answer.run.steps.find((s) => s.slug === "test" && s.attempt === 1);
+    expect(test1?.status).toBe("skipped");
+    expect(test1?.summary).toBe("Skipped by a person: flaky on CI");
+  });
+
   test("run_feed_steps_turns_build_one_block_per_attempt", () => {
     const { answer } = buildRunFeed(inputOf());
     const state = feedActionsOfAnswer(answer).reduce(feedReducer, EMPTY_FEED);
@@ -996,5 +1014,98 @@ describe("run_feed the node's routes", () => {
     } finally {
       await web.close(1_000);
     }
+  });
+});
+
+describe("s8rk: a step marked to be skipped, on the rail", () => {
+  test("s8rk_e2e_rail_offers_a_past_step_the_route_comes_to_again", () => {
+    // The run is back in implement after test failed: test comes again, and the rail may mark its next entry.
+    const state = stateOf({
+      status: "running",
+      finishedAt: undefined,
+      active: [
+        {
+          node: "implement",
+          attempt: 3,
+          visitId: 9,
+          phase: "agent",
+          checkIndex: 0,
+          restarts: 0,
+          startedAt: T0 + 600_000,
+        } as RunState["active"][number],
+      ],
+    });
+    const spec: PipelineSpec = {
+      ...SPEC,
+      nodes: [...SPEC.nodes, node("final", "human", { prompt: "Ship it?" })],
+      edges: [...SPEC.edges, { from: "test", to: "final", when: "passed" }],
+    };
+    const { answer } = buildRunFeed(inputOf({ spec, state }));
+    const tests = answer.run.steps.filter((s) => s.slug === "test");
+    expect(tests.at(-1)?.ahead).toBe(true);
+    // Only the last row of a step stands for its next entry.
+    expect(tests.slice(0, -1).every((s) => s.ahead === undefined)).toBe(true);
+    // A gate ahead can never be skipped: the rail does not offer it.
+    expect(answer.run.steps.find((s) => s.slug === "final")).toMatchObject({
+      status: "pending",
+      noSkip: true,
+    });
+    // plan is behind the run's route from implement: nothing to mark.
+    expect(answer.run.steps.find((s) => s.slug === "plan")?.ahead).toBeUndefined();
+    const rail = railOf(answer.run, T0 + 600_000);
+    expect(rail.filter((r) => r.step.slug === "test").at(-1)).toMatchObject({ ahead: true });
+    expect(rail.find((r) => r.step.slug === "final")).toMatchObject({ todo: true, noSkip: true });
+  });
+
+  test("s8rk_rail_reads_skip_marks", () => {
+    const first = SPEC.nodes[0];
+    if (first === undefined) throw new Error("no node");
+    const spec = {
+      ...SPEC,
+      nodes: [...SPEC.nodes, { ...first, slug: "docs" }, { ...first, slug: "notes" }],
+    };
+    const base = stateOf({ status: "running", finishedAt: undefined });
+    const state = stateOf({
+      status: "running",
+      finishedAt: undefined,
+      skipMarks: [
+        { node: "docs", reason: "one-line fix", at: T0 },
+        // A step that passed, marked for its next entry along a rework edge.
+        { node: "plan", reason: "plan stands", at: T0 },
+      ],
+      nodes: {
+        ...base.nodes,
+        notes: {
+          slug: "notes",
+          status: "skipped",
+          outcome: "passed",
+          attempt: 0,
+          consecutiveFailures: 0,
+          extraAttempts: 0,
+          visitId: 0,
+        },
+      },
+    });
+    const { answer } = buildRunFeed(inputOf({ spec, state }));
+    const docs = answer.run.steps.find((s) => s.slug === "docs");
+    expect(docs).toMatchObject({ status: "pending", skipMark: { reason: "one-line fix" } });
+    expect(answer.run.steps.find((s) => s.slug === "notes")?.status).toBe("skipped");
+    const rail = railOf(answer.run, T0);
+    expect(rail.find((r) => r.step.slug === "docs")).toMatchObject({
+      todo: true,
+      skipMark: "one-line fix",
+    });
+    expect(rail.find((r) => r.step.slug === "notes")).toMatchObject({
+      todo: false,
+      meta: "skipped",
+    });
+    expect(answer.run.steps.find((s) => s.slug === "plan")).toMatchObject({
+      status: "passed",
+      skipMark: { reason: "plan stands" },
+    });
+    expect(rail.find((r) => r.step.slug === "plan")).toMatchObject({
+      todo: false,
+      skipMark: "plan stands",
+    });
   });
 });

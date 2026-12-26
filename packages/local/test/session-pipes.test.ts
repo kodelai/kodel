@@ -94,6 +94,35 @@ describe("pipes adapter, real processes", () => {
     expect(tail.text).toContain("oops");
   });
 
+  test("tA_f35_a_session_keeps_the_build_that_started_it_and_a_reader_gives_it", async () => {
+    const waitFor = async (check: () => Promise<boolean>): Promise<void> => {
+      const end = Date.now() + 8_000;
+      while (!(await check())) {
+        if (Date.now() > end) throw new Error("condition not reached");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    const built = make({ build: "0.1.0-beta.2+0ab12cd34ef5" });
+    const { id } = await built.start(sh("sleep 30"));
+    await waitFor(async () => (await built.status(id)).state === "running");
+    expect((await built.status(id)).build).toBe("0.1.0-beta.2+0ab12cd34ef5");
+    // Another build reads the same record: the build is the starter's, not the reader's.
+    expect((await make({ build: "0.1.0-beta.3+9f8e7d6c5b4a" }).status(id)).build).toBe(
+      "0.1.0-beta.2+0ab12cd34ef5",
+    );
+    expect((await built.list()).find((row) => row.id === id)?.status.build).toBe(
+      "0.1.0-beta.2+0ab12cd34ef5",
+    );
+    // A starter that names no build leaves none; a record whose build is not one is not believed.
+    const { id: bare } = await adapter.start(sh("sleep 30"));
+    await waitFor(async () => (await adapter.status(bare)).state === "running");
+    expect((await adapter.status(bare)).build).toBeUndefined();
+    const file = join(adapter.place.dir, bare, "status.json");
+    const record = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    replaceRecord(file, JSON.stringify({ ...record, build: "a build\nwith a line" }));
+    expect((await adapter.status(bare)).build).toBeUndefined();
+  });
+
   test("tA_pipes_child_runs_in_the_given_cwd_with_the_engine_mark", async () => {
     const { id } = await adapter.start(
       sh('touch here.txt; echo "engine=$KODEL_ENGINE state=${KODEL_STATE_DIR:-unset} own=$MINE"', {
@@ -280,6 +309,35 @@ describe("pipes adapter, real processes", () => {
     }, 10_000);
     const { text } = await adapter.tail(id);
     expect(text).toContain("got:one");
+  });
+
+  test("tA_attachments_are_refused_by_a_session_that_is_not_driven_over_a_protocol", async () => {
+    const id40 = "a".repeat(32);
+    const files = [
+      {
+        id: id40,
+        name: "a.txt",
+        mime: "text/plain",
+        kind: "file" as const,
+        path: `w/${id40}/a.txt`,
+        source: `/state/chat-files/p/w/${id40}.bin`,
+      },
+    ];
+    const { id } = await adapter.start(sh("while read l; do echo got:$l; done", { input: true }));
+    await expect(adapter.send?.(id, "look", { attachments: files })).rejects.toMatchObject({
+      code: "UNSUPPORTED",
+    });
+    // and nothing of it reached the child: the next plain line is the first it reads
+    await adapter.send?.(id, "plain");
+    await eventually(() => {
+      const dir = join(adapter.place.dir, id);
+      return (
+        existsSync(join(dir, "tail.txt")) &&
+        readFileSync(join(dir, "tail.txt"), "utf8").includes("got:plain")
+      );
+    }, 10_000);
+    const { text } = await adapter.tail(id);
+    expect(text).not.toContain("look");
   });
 
   test("tA_pipes_send_refuses_without_input_and_when_not_running", async () => {

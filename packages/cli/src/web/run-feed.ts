@@ -25,12 +25,16 @@ import type {
   SessionAdapter,
   SessionEvent,
 } from "@kodel-ai/pipeline-core";
+import { deciderWords, ownersOf, stageOf, stagesOf } from "@kodel-ai/pipeline-core";
 import { agentStoppedAt, idleSinceOf, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
 import {
+  type CheckItem,
   detailToRunView,
   type FeedChangeWindow,
   type FeedEvent,
+  type FeedRich,
   type FeedTurn,
+  type PluginStepView,
   type RunDetail,
   type RunFeedAnswer,
   type RunFeedChanges,
@@ -41,6 +45,7 @@ import {
   type RunView,
   runStartCard,
 } from "@kodel-ai/run-feed";
+import { lastReviewRounds, reviewKey, stepChecks } from "../check-items";
 import { attachmentKey } from "../tui/attachments";
 import { workerRunOf } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
@@ -57,6 +62,13 @@ export interface FeedRun {
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   /** What a command kept of its output, by the `output.ref` of its record. */
   keptOutput?(ref: string): Promise<string | undefined>;
+  /** The rows a reviewer reported in one round of a check judged in rounds. */
+  reviewRows?(
+    node: string,
+    attempt: number,
+    index: number,
+    round: number,
+  ): Promise<Record<string, unknown>[] | undefined>;
   /** The files each gate and each agent hand-in changed, from the trees the run kept. */
   changeWindows?(): Promise<RunChangeWindows>;
   /** What was recorded against one attempt of a step: at a gate, the person's comments. */
@@ -160,6 +172,8 @@ export interface RunFeedInput {
   attachments?: readonly AttachmentInfo[];
   /** Kept outputs of commands, by their `ref`. */
   outputs?: ReadonlyMap<string, string>;
+  /** What reviewers reported, by `reviewKey`. */
+  reviews?: ReadonlyMap<string, readonly Record<string, unknown>[]>;
   records: readonly { record: FeedRecord; events: readonly SessionEvent[] }[];
   /** What each gate and each hand-in changed; absent where the run kept no trees. */
   changes?: RunChangeWindows;
@@ -179,6 +193,9 @@ function markAgentStopped(
   latest: RecordRead | undefined,
 ): RunView {
   if (input.next === undefined || !("node" in input.next) || latest === undefined) return view;
+  // An agent idle while a person intervenes (in any branch of a fork) waits for that person (TASK-S8RK): it has not
+  // stopped.
+  if (input.state.active.some((v) => v.intervention !== undefined)) return view;
   const at = agentStoppedAt({
     live: latest.record.live,
     idleSince: idleSinceOf(latest.events),
@@ -192,6 +209,85 @@ function markAgentStopped(
   if (open < 0) return view;
   const steps = view.steps.map((s, i) => (i === open ? { ...s, agentStopped: iso(at) } : s));
   return { ...view, steps };
+}
+
+/**
+ * A step a person marked to be skipped when the run comes to it reads its mark (TASK-S8RK), whatever it did before
+ * (a step that passed is marked for its entry along a rework edge), unless it is being worked; a step on the rail that
+ * has no attempt of its own and was skipped before it started (a mark, a skip at a `stop` pause) reads `skipped`.
+ */
+function markSkips(view: RunView, state: RunState, spec?: PipelineSpec): RunView {
+  const marks = new Map((state.skipMarks ?? []).map((m) => [m.node, m.reason]));
+  const ahead = spec === undefined ? new Set<string>() : aheadOf(spec, state);
+  const fixed = spec === undefined ? new Set<string>() : unskippable(spec);
+  if (
+    marks.size === 0 &&
+    ahead.size === 0 &&
+    fixed.size === 0 &&
+    !Object.values(state.nodes).some((n) => n.status === "skipped")
+  ) {
+    return view;
+  }
+  // The last row of each step: the one a mark for its next entry stands on.
+  const lastRow = new Map<string, number>();
+  for (const [i, s] of view.steps.entries()) lastRow.set(s.slug, i);
+  const steps = view.steps.map((s, i) => {
+    if (s.status === "running" || s.status === "waiting") return s;
+    const reason = marks.get(s.slug);
+    if (reason !== undefined) return { ...s, skipMark: { reason } };
+    const no = fixed.has(s.slug) ? { noSkip: true } : {};
+    if (s.status !== "pending") {
+      return ahead.has(s.slug) && lastRow.get(s.slug) === i ? { ...s, ahead: true, ...no } : s;
+    }
+    return state.nodes[s.slug]?.status === "skipped"
+      ? { ...s, status: "skipped" as const }
+      : { ...s, ...no };
+  });
+  return { ...view, steps };
+}
+
+/**
+ * The steps no mark can skip, as far as the pipeline alone tells: a gate, a join, and a step with no plain edge to go
+ * on by. Other refusals (a kind that cannot be skipped, a fork) are the node's to say when asked.
+ */
+function unskippable(spec: PipelineSpec): Set<string> {
+  const out = new Set<string>();
+  for (const n of spec.nodes ?? []) {
+    const plain = spec.edges.some(
+      (e) => e.from === n.slug && (e.when === undefined || PLAIN.has(e.when)),
+    );
+    if (n.kind === "human" || n.join !== undefined || !plain) out.add(n.slug);
+  }
+  return out;
+}
+
+/** The success labels a plain route takes: a step's own and a gate's approval. */
+const PLAIN = new Set(["passed", "approved"]);
+
+/**
+ * The steps the run comes to next along its plain route from where it stands (the edges without a condition, or on a
+ * pass or an approval), the steps it stands at left out. A hint of which past steps a person may mark to be skipped:
+ * the node decides whether a mark is allowed.
+ */
+function aheadOf(spec: PipelineSpec, state: RunState): Set<string> {
+  const open = (state.active ?? []).map((v) => v.node);
+  if (open.length === 0 || ["completed", "failed", "canceled"].includes(state.status)) {
+    return new Set();
+  }
+  const seen = new Set<string>(open);
+  const out = new Set<string>();
+  const queue = [...open];
+  while (queue.length > 0) {
+    const from = queue.shift();
+    for (const e of spec.edges) {
+      if (e.from !== from || (e.when !== undefined && !PLAIN.has(e.when))) continue;
+      if (seen.has(e.to)) continue;
+      seen.add(e.to);
+      out.add(e.to);
+      queue.push(e.to);
+    }
+  }
+  return out;
 }
 
 type RecordRead = RunFeedInput["records"][number];
@@ -285,7 +381,9 @@ interface AttemptFact {
   command?: { passed: boolean; exit?: number; ms?: number; outputRef?: string };
   checks: CheckFact[];
   gateAt?: number;
-  decision?: { at: number; decision: string; reason?: string; byAgent: boolean };
+  decision?: { at: number; decision: string; reason?: string; byAgent: boolean; by: string };
+  /** A person skipped the step at a pause after this attempt (TASK-S8RK). */
+  skipped?: { at: number; reason?: string };
   firstSeq: number;
 }
 
@@ -304,6 +402,8 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
   const current = new Map<string, number>();
   for (const r of journal) {
     if (typeof r.node !== "string") continue;
+    // A step skipped before it was entered has no attempt of its own: it is on the rail, not in the feed.
+    if (r.event === "node_skipped" && num(r.attempt) === undefined) continue;
     const n = num(r.attempt) ?? current.get(r.node);
     if (n === undefined) continue;
     const key = `${r.node}:${n}`;
@@ -350,6 +450,13 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
           decision: String(r.decision ?? ""),
           ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
           byAgent: r.decided_by === "agent",
+          by: deciderWords(r),
+        };
+        break;
+      case "node_skipped":
+        a.skipped = {
+          at: r.ts,
+          ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
         };
         break;
       case "node_finished":
@@ -665,7 +772,8 @@ function specSnapshot(
         slug: n.slug,
         ...(n.name === undefined ? {} : { name: n.name }),
         type,
-        ...(type === "human" ? { human: { roles: [], prompt } } : {}),
+        ...(type === "human" ? { human: { roles: ownersOf(spec, n.slug), prompt } } : {}),
+        ...(spec.stages === undefined ? {} : { stage: stageOf(spec, n.slug) }),
         ...(n.timeout === undefined ? {} : { timeout: { seconds: n.timeout } }),
       };
     }),
@@ -675,6 +783,7 @@ function specSnapshot(
       to: e.to,
       when: e.when,
     })),
+    ...(spec.stages === undefined ? {} : { stages: stagesOf(spec) }),
   };
 }
 
@@ -698,29 +807,35 @@ function rowOf(
   kind: string,
   superseded: boolean,
   facts: HolderFacts,
+  items?: ReadonlyMap<string, CheckItem[]>,
 ): RunNode {
   const type = nodeType(kind);
   const node = input.spec.nodes.find((n) => n.slug === a.node);
   const finished = a.finishedAt !== undefined;
   const runOver = TERMINAL_RUN.has(input.state.status);
   const paused = input.state.pauses.some((p) => p.node === a.node) && !superseded;
-  const status: RunNode["status"] = finished
-    ? a.status === "passed"
-      ? "passed"
-      : "failed"
-    : runOver
-      ? "canceled"
-      : type === "human" && a.gateAt !== undefined
-        ? "waiting"
-        : paused
-          ? "escalated"
-          : "running";
+  // A step a person skipped at a pause reads "skipped" even when its last attempt failed first (a
+  // `consecutive` or `total` pause): the skip, not the failure, closed it.
+  const skipped = a.skipped !== undefined;
+  const status: RunNode["status"] = skipped
+    ? "skipped"
+    : finished
+      ? a.status === "passed"
+        ? "passed"
+        : "failed"
+      : runOver
+        ? "canceled"
+        : type === "human" && a.gateAt !== undefined
+          ? "waiting"
+          : paused
+            ? "escalated"
+            : "running";
   const outcome: RunNode["outcome"] =
     type === "human" && a.decision
       ? a.decision.decision === "approved"
         ? "approved"
         : "rejected"
-      : finished
+      : finished && !skipped
         ? a.status === "passed"
           ? "passed"
           : "failed"
@@ -756,23 +871,39 @@ function rowOf(
     };
   }
   // A gate the person sent back is closed by its decision, not by a retry: it reads "sent back", never "failed".
-  if (failed && superseded && type !== "human") output.retried = true;
+  if (failed && superseded && type !== "human" && !skipped) output.retried = true;
+  if (a.skipped !== undefined) {
+    output.summary =
+      a.skipped.reason === undefined
+        ? "Skipped by a person."
+        : `Skipped by a person: ${a.skipped.reason}`;
+  }
 
   const holder: RunNodeHolder | null =
     type === "human"
       ? {
           kind: "human",
-          roles: [],
-          decided_by: a.decision ? (a.decision.byAgent ? "agent" : "person") : null,
+          roles: ownersOf(input.spec, a.node),
+          decided_by: a.decision ? a.decision.by : null,
         }
       : type === "check"
         ? { kind: "platform" }
         : agentHolder(a, facts);
 
+  const checkList = items?.get(`${a.node}:${a.attempt}`);
   const reported = input.report?.nodes
     .find((n) => n.node === a.node)
     ?.attempts.find((x) => x.attempt === a.attempt);
   const usage = reported?.usage;
+  // The skills the attempt was given, by version (`docs/skills.md`): what a person reviews the step against.
+  if (type === "agent" && (reported?.skills?.length ?? 0) > 0) {
+    params.push({
+      key: "skills",
+      value: (reported?.skills ?? [])
+        .map((s) => `${s.ref} ${s.hash.slice(0, 12)}${s.invoked ? " (invoked)" : ""}`)
+        .join(", "),
+    });
+  }
   const checks = a.checks.length
     ? {
         passed: a.checks.filter((c) => c.passed).length,
@@ -812,7 +943,122 @@ function rowOf(
     holder,
     metrics,
     ...(params.length ? { params } : {}),
+    ...(checkList?.length ? { checks: checkList } : {}),
+    ...pluginViewOf(input.journal, a.node, a.attempt, kind, a.finishedAt !== undefined),
   };
+}
+
+/** Narrow rich text of a record: `{ tree?, text }`, or undefined. */
+const richOfRecord = (v: unknown): FeedRich | undefined => {
+  if (typeof v !== "object" || v === null || typeof (v as { text?: unknown }).text !== "string")
+    return undefined;
+  const r = v as { tree?: unknown; text: string };
+  return r.tree === undefined ? { text: r.text } : { tree: r.tree, text: r.text };
+};
+
+/**
+ * What plugins showed of an attempt (TASK-RDET part 8), from the journal: the owner's latest status (the card's
+ * header), its tools' rows, its verdicts, what a check waits for while the attempt is open, an error of the
+ * environment, and the other plugins' statuses, by id. Only the owner of the step's kind sets the header.
+ */
+export function pluginViewOf(
+  journal: readonly JournalRecord[],
+  node: string,
+  attempt: number,
+  kind: string,
+  finished: boolean,
+): { plugin_view?: PluginStepView } {
+  const dot = kind.indexOf(".");
+  const owner = dot > 0 ? kind.slice(0, dot) : undefined;
+  const mine = journal.filter((r) => r.node === node && r.attempt === attempt);
+  const view: PluginStepView = { plugin: owner ?? "" };
+  const others = new Map<string, FeedRich>();
+  for (const r of mine) {
+    const plugin = typeof r.plugin === "string" ? r.plugin : undefined;
+    if (r.event === "step_status" && plugin !== undefined && r.of !== "run") {
+      const rich = richOfRecord(r);
+      if (rich === undefined) continue;
+      if (plugin === owner) view.status = rich;
+      else others.set(plugin, rich);
+    }
+    if (plugin !== owner) continue;
+    if (r.event === "plugin_call" && r.call === "tool") {
+      const display = richOfRecord(r.display);
+      if (display === undefined) continue;
+      const icon = (r.display as { icon?: unknown }).icon;
+      view.rows = view.rows ?? [];
+      view.rows.push({
+        tool: String(r.name),
+        ok: r.ok === true,
+        at: iso(r.ts),
+        display: { ...display, ...(typeof icon === "string" ? { icon } : {}) },
+      });
+    }
+    if (r.event === "plugin_check" && typeof r.kind === "string") {
+      const summary = richOfRecord(r.summary);
+      view.verdicts = view.verdicts ?? [];
+      view.verdicts.push({
+        check: r.kind,
+        passed: r.passed === true,
+        at: iso(r.ts),
+        ...(summary === undefined ? {} : { summary }),
+        ...(typeof r.reason === "string" ? { reason: r.reason.slice(0, 1_000) } : {}),
+      });
+      delete view.waiting;
+    }
+    if (r.event === "check_progress" && !finished) {
+      const text = richOfRecord(r.waiting);
+      view.waiting = {
+        check: String(r.check),
+        at: iso(r.ts),
+        poll: typeof r.poll === "number" ? r.poll : 1,
+        since: typeof r.started_at === "string" ? r.started_at : iso(r.ts),
+        ...(text === undefined ? {} : { text }),
+      };
+    }
+    if (r.event === "check_finished" && typeof r.env === "object" && r.env !== null) {
+      const env = r.env as Record<string, unknown>;
+      if (typeof env.code === "string" && typeof env.message === "string")
+        view.env = {
+          code: env.code,
+          plugin: String(env.plugin ?? owner),
+          message: env.message,
+          ...(typeof env.link === "string" ? { link: env.link } : {}),
+          ...(typeof env.retry_at === "string" ? { retry_at: env.retry_at } : {}),
+        };
+    }
+  }
+  // An error of the environment from a tool pauses the run (`run_paused` with `env`): the same block.
+  for (const r of journal) {
+    if (
+      r.event === "run_paused" &&
+      r.node === node &&
+      r.reason === "environment" &&
+      typeof r.env === "object"
+    ) {
+      const env = r.env as Record<string, unknown>;
+      if (typeof env.code === "string" && typeof env.message === "string")
+        view.env = {
+          code: env.code,
+          plugin: String(env.plugin ?? owner),
+          message: env.message,
+          ...(typeof env.link === "string" ? { link: env.link } : {}),
+        };
+    }
+    if (r.event === "run_resumed" && r.node === node) delete view.env;
+  }
+  if (others.size > 0)
+    view.others = [...others.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([plugin, status]) => ({ plugin, status }));
+  const empty =
+    view.status === undefined &&
+    view.rows === undefined &&
+    view.verdicts === undefined &&
+    view.waiting === undefined &&
+    view.env === undefined &&
+    view.others === undefined;
+  return empty ? {} : { plugin_view: view };
 }
 
 /** An attachment not scanned for secrets (an image) says so wherever it is listed. */
@@ -898,8 +1144,16 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
   for (const a of attempts) {
     latestAttempt.set(a.node, Math.max(latestAttempt.get(a.node) ?? 0, a.attempt));
   }
+  const items = stepChecks({
+    spec,
+    journal,
+    state,
+    ...(input.outputs === undefined ? {} : { outputs: input.outputs }),
+    ...(input.reviews === undefined ? {} : { reviews: input.reviews }),
+    ...(input.now === undefined ? {} : { now: input.now }),
+  });
   const nodes = attempts.map((a) =>
-    rowOf(a, input, kindOf(a.node), (latestAttempt.get(a.node) ?? 0) > a.attempt, facts),
+    rowOf(a, input, kindOf(a.node), (latestAttempt.get(a.node) ?? 0) > a.attempt, facts, items),
   );
   const started = journal.find((r) => r.event === "run_started");
   const origin =
@@ -928,7 +1182,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     task: state.task,
   };
   const run = markAgentStopped(
-    markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []),
+    markSkips(markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []), state, spec),
     input,
     records.at(-1),
   );
@@ -980,7 +1234,7 @@ export async function loadRunFeed(
       ? kept
       : await readRun(run, state);
   if (cache) cache.read = read;
-  const { journal, spec, next, report, attachments, outputs, changes, sentBack } = read;
+  const { journal, spec, next, report, attachments, outputs, reviews, changes, sentBack } = read;
   return buildRunFeed({
     runId,
     project: deps.project,
@@ -991,6 +1245,7 @@ export async function loadRunFeed(
     ...(report === undefined ? {} : { report }),
     attachments,
     outputs,
+    reviews,
     records,
     ...(changes === undefined ? {} : { changes }),
     ...(sentBack.size === 0 ? {} : { sentBack }),
@@ -1015,6 +1270,8 @@ interface RunRead {
   report: Pick<RunReport, "nodes"> | undefined;
   attachments: AttachmentInfo[];
   outputs: Map<string, string>;
+  /** What reviewers reported in the last round of each check judged in rounds. */
+  reviews: Map<string, Record<string, unknown>[]>;
   changes: RunChangeWindows | undefined;
   sentBack: Map<string, SentComment[]>;
 }
@@ -1059,7 +1316,7 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
   const outputs = new Map<string, string>();
   if (run.keptOutput) {
     const refs = journal
-      .filter((r) => r.event === "command_finished")
+      .filter((r) => r.event === "command_finished" || r.event === "check_finished")
       .map((r) => refOf(r.output))
       .filter((ref): ref is string => ref !== undefined);
     for (const ref of new Set(refs)) {
@@ -1068,8 +1325,16 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
     }
   }
   const sentBack = await readSentBack(run, journal);
+  const reviews = new Map<string, Record<string, unknown>[]>();
+  if (run.reviewRows) {
+    for (const r of lastReviewRounds(journal)) {
+      const rows = await run.reviewRows(r.node, r.attempt, r.index, r.round).catch(() => undefined);
+      if (rows !== undefined) reviews.set(reviewKey(r.node, r.attempt, r.index, r.round), rows);
+    }
+  }
   return {
     seq: state.seq,
+    reviews,
     status: state.status,
     sentBack,
     journal,

@@ -16,14 +16,25 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CONNECTORS_UNAVAILABLE,
+  type ConnectorAccess,
   type JournalRecord,
   KodelError,
   type RedactRule,
   type RunState,
   type SlotReport,
+  type SourceAutostart,
   type Task,
   type TaskService,
 } from "@kodel-ai/pipeline-core";
+import {
+  type AutostartSettings,
+  applyQueueOp,
+  DEFAULT_AUTOSTART_SETTINGS,
+  emptyQueueRecord,
+  holdTurnedDown,
+  type QueueRecord,
+} from "@kodel-ai/pipeline-core/queue";
 import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { ScriptedLauncher, type ScriptedRecord } from "../../testkit/src/scripted-launcher";
 import {
@@ -31,12 +42,16 @@ import {
   FileStore,
   LocalPipelineHost,
   openTaskService,
+  pacedServeTasks,
   processIdentity,
   projectHome,
+  RELAUNCH_ATTEMPTS,
   type RunSummary,
   readProjectSettings,
+  resetSaidOncePerProcess,
   type ServeDaemonDeps,
   type ServeHostPort,
+  type ServeQueuePort,
   ServeRecordRefused,
   type ServeSlotsPort,
   type ServeTasksPort,
@@ -82,11 +97,11 @@ interface Setup {
   config?: string[];
 }
 
-const LIMIT = /^ {2}(max_workers|max_runs): (\d+)$/;
+const LIMIT = /^ {2}(max_workers|max_open|max_runs): (\d+)$/;
 
 /**
- * The config of a setup. The limits are the host's now (the project's settings): a `max_workers` or `max_runs` line
- * of a setup's `serve` block is written there (`agents.max`, `agents.max_runs`), 1 and 1 when it gives none, as the
+ * The config of a setup. The limits are the host's now (the project's settings): a `max_workers` or `max_open` line
+ * of a setup's `serve` block is written there (`agents.max`, `agents.max_open`), 1 and 1 when it gives none, as the
  * block's defaults were.
  */
 function configText(setup: Setup): string {
@@ -95,10 +110,13 @@ function configText(setup: Setup): string {
 }
 
 async function writeLimits(setup: Setup): Promise<void> {
-  const limits: Record<string, number> = { max_workers: 1, max_runs: 1 };
+  const limits: Record<string, number> = { max_workers: 1, max_open: 1 };
   for (const line of setup.serve ?? []) {
     const found = LIMIT.exec(line);
-    if (found?.[1] !== undefined) limits[found[1]] = Number(found[2]);
+    // A setup's `max_runs` (open runs at work and waiting) is the nearest of `max_open` (TASK-NBWQ).
+    if (found?.[1] !== undefined) {
+      limits[found[1] === "max_runs" ? "max_open" : found[1]] = Number(found[2]);
+    }
   }
   const home = await projectHome(dir);
   const settings = await readProjectSettings(home);
@@ -107,7 +125,7 @@ async function writeLimits(setup: Setup): Promise<void> {
     agents: {
       ...settings.agents,
       max: limits.max_workers ?? 1,
-      max_runs: limits.max_runs ?? 1,
+      max_open: limits.max_open ?? 1,
     },
   });
 }
@@ -133,6 +151,7 @@ const writeConfig = async (setup: Setup) => {
 };
 
 beforeEach(async () => {
+  resetSaidOncePerProcess();
   tmp = await mkdtemp(join(tmpdir(), "kodel-serve-"));
   dir = join(tmp, "repo");
   await mkdir(dir);
@@ -167,7 +186,7 @@ interface World {
   launcher: ScriptedLauncher;
   lines: string[];
   daemon: ReturnType<typeof createServeDaemon>;
-  make: (title: string, more?: { priority?: string }) => Promise<string>;
+  make: (title: string, more?: { priority?: string; labels?: string[] }) => Promise<string>;
   task: (key: string) => Promise<Task>;
   runOf: (key: string) => Promise<string>;
   journal: (runId: string) => Promise<JournalRecord[]>;
@@ -236,7 +255,7 @@ async function world(
     },
     approve: async (runId, reason) => {
       const run = await host.open(runId);
-      const decided = await run?.decideHuman("review", "approved", reason);
+      const decided = await run?.decideHuman({ node: "review", attempt: 1 }, "approved", reason);
       expect(decided?.ok).toBe(true);
     },
   };
@@ -289,7 +308,7 @@ describe("kodel serve on the local host (T-44)", () => {
     await project();
     const w = await world();
     const key = await w.make("Task A");
-    expect(await w.daemon.cycle()).toEqual({ kind: "active", queue: { tasks: [key] } });
+    expect(await w.daemon.cycle()).toMatchObject({ kind: "active", queue: { tasks: [key] } });
     const runId = await w.runOf(key);
     expect(starts(w.launcher)).toHaveLength(1);
     expect(await atGate(w, runId)).toBe(true);
@@ -314,6 +333,47 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(starts(w.launcher)).toHaveLength(1);
     expect(w.lines.some((l) => l.startsWith("started:"))).toBe(true);
     expect(w.lines.some((l) => l.startsWith("resumed:"))).toBe(true);
+  });
+
+  test("t44_f35_a_live_agent_of_another_build_is_said_once_and_left_running", async () => {
+    await project();
+    // The records of a kodel started before the node's: the agent goes on with its program.
+    class OlderBuild extends ScriptedLauncher {
+      override async statuses(runIds: readonly string[]): Promise<Map<string, ServeWorkerView>> {
+        const out = await super.statuses(runIds);
+        return new Map(
+          [...out].map(([runId, worker]) => [runId, { ...worker, build: "0.1.0+0ab12cd34ef5" }]),
+        );
+      }
+    }
+    const host = newHost();
+    const launcher = new OlderBuild({ host, now: () => t });
+    const w = await world({ host, launcher, deps: { build: "0.1.1+9f8e7d6c5b4a" } });
+    const key = await w.make("Task A");
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    tick();
+    await w.daemon.cycle();
+    tick();
+    await w.daemon.cycle();
+    const said = w.lines.filter((l) => l.includes("runs kodel"));
+    expect(said).toEqual([
+      `agent kw-${runId} of run ${runId} runs kodel 0.1.0+0ab12cd34ef5, not this node's 0.1.1+9f8e7d6c5b4a: it goes on with the program it was started with until a person stops it and restarts it (Stop agent, then Restart agent in the run's window)`,
+    ]);
+    // Nothing is stopped or started again for the person.
+    expect(
+      w.launcher.calls.map((c) => c.kind).filter((k) => k !== "preflight" && k !== "statuses"),
+    ).toEqual(["start"]);
+    // A node of the same build, or one that names none, says nothing.
+    resetSaidOncePerProcess();
+    const same = w.newDaemon({ build: "0.1.0+0ab12cd34ef5" });
+    tick();
+    await same.cycle();
+    const none = w.newDaemon({ build: undefined });
+    tick();
+    await none.cycle();
+    expect(w.lines.filter((l) => l.includes("runs kodel"))).toHaveLength(1);
   });
 
   test("t44_mstart_daemon_start_writes_no_origin", async () => {
@@ -403,29 +463,40 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(w.lines.filter((l) => l.startsWith(`not started: ${key}:`))).toHaveLength(1);
   });
 
-  test("t44_failed_launch_is_noted_not_retried", async () => {
+  test("t44_nbwq_failed_launch_is_noted_held_and_its_agent_started_again", async () => {
     await project();
     const w = await world();
-    const key = await w.make("Task A");
+    const a = await w.make("Task A");
+    const b = await w.make("Task B");
     w.launcher.next.push("failing");
     await w.daemon.cycle();
+    // Whichever the node took first is the one whose agent did not start.
+    const madeA = await w.runOf(a).then(
+      (id) => id,
+      () => undefined,
+    );
+    const [key, other] = madeA === undefined ? [b, a] : [a, b];
     const runId = await w.runOf(key);
     const notes = notesOf(await w.journal(runId));
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, reason: "not_started" });
-    // The places are free and the task is not started again.
+    // The places are free; it is no dead worker (TASK-NBWQ), and nothing new starts while the hold lasts.
     const status = await w.daemon.plan();
-    expect(status.config === "ok" && status.plan.counts).toMatchObject({ workers: 0, runs: [] });
-    tick(61_000);
-    await w.daemon.cycle();
-    expect(starts(w.launcher)).toHaveLength(1);
-    expect(status.config === "ok" && status.plan.orphans).toEqual([runId]);
-    // It counts once as a worker that ended outside a wait (Decision 3a).
-    expect(w.daemon.memory().dead_in_a_row).toBe(1);
+    expect(status.config === "ok" && status.plan.counts).toMatchObject({ workers: 0, waiting: [] });
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
     tick();
     await w.daemon.cycle();
-    expect(w.daemon.memory().dead_in_a_row).toBe(1);
-    expect(w.daemon.memory().unlaunched).toEqual([]);
+    expect(starts(w.launcher)).toHaveLength(1);
+    expect(w.lines.some((l) => l.includes("the last agent did not start"))).toBe(true);
+    // Once the hold is over: the same run's agent is started again, before any other task.
+    tick(61_000);
+    await w.daemon.cycle();
+    const again = starts(w.launcher);
+    expect(again).toHaveLength(2);
+    expect((again[1] as { runId?: string }).runId).toBe(runId);
+    expect(w.lines.some((l) => l.includes(`started: run ${runId}`))).toBe(true);
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
+    expect((await w.task(other)).state).toBe("todo");
   });
 
   test("t44_failed_launch_note_is_tried_again", async () => {
@@ -465,7 +536,8 @@ describe("kodel serve on the local host (T-44)", () => {
     tick();
     await w.daemon.cycle();
     expect(notesOf(await w.journal(runId))).toHaveLength(1);
-    expect(w.daemon.memory().dead_in_a_row).toBe(1);
+    // A launch that failed is no dead worker (TASK-NBWQ).
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
     expect(w.daemon.memory().unlaunched).toEqual([]);
   });
 
@@ -503,7 +575,8 @@ describe("kodel serve on the local host (T-44)", () => {
       if (noted) {
         expect(notes).toHaveLength(1);
         expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, reason: "not_started" });
-        expect(w.daemon.memory().dead_in_a_row).toBe(1);
+        // A launch that failed is no dead worker (TASK-NBWQ).
+        expect(w.daemon.memory().dead_in_a_row).toBe(0);
       } else {
         expect(notes).toHaveLength(0);
         expect(w.daemon.memory().dead_in_a_row).toBe(0);
@@ -1116,7 +1189,7 @@ describe("kodel serve on the local host (T-44)", () => {
     const w = await world();
     const key = await w.make("Task A");
     const hold = "the project's queue is paused by laptop";
-    expect(await w.daemon.cycle(undefined, { hold: () => hold })).toEqual({
+    expect(await w.daemon.cycle(undefined, { hold: () => hold })).toMatchObject({
       kind: "active",
       queue: { tasks: [key], why: hold },
     });
@@ -1137,6 +1210,39 @@ describe("kodel serve on the local host (T-44)", () => {
     tick();
     expect((await w.daemon.cycle()).kind).toBe("active");
     expect(starts(w.launcher)).toHaveLength(1);
+  });
+
+  test("t44_zdxq_a_key_no_longer_read_is_said_once_however_often_the_serve_is_built", async () => {
+    // The node builds a project's serve again on every change of its settings (the e2e of the GitHub plugin, F4).
+    await project({ serve: ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"] });
+    const first = await world();
+    await first.daemon.cycle();
+    tick();
+    await first.daemon.cycle();
+    const second = await world();
+    await second.daemon.cycle();
+    const said = [...first.lines, ...second.lines].filter((l) =>
+      l.includes("serve.enabled in .kodel/config.yaml is no longer read"),
+    );
+    expect(said).toHaveLength(1);
+  });
+
+  test("t44_zdxq_a_key_no_longer_read_is_said_again_when_it_comes_back", async () => {
+    const enabled = ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"];
+    const said = (lines: string[]) =>
+      lines.filter((l) => l.includes("serve.enabled in .kodel/config.yaml is no longer read"));
+    await project({ serve: enabled });
+    const first = await world();
+    await first.daemon.cycle();
+    await writeConfig({ serve: ["serve:", "  start:", "    - pipeline: gated"] });
+    const second = await world();
+    await second.daemon.cycle();
+    await writeConfig({ serve: enabled });
+    const third = await world();
+    await third.daemon.cycle();
+    expect(said(first.lines)).toHaveLength(1);
+    expect(said(second.lines)).toHaveLength(0);
+    expect(said(third.lines)).toHaveLength(1);
   });
 
   test("t44_zdxq_no_rule_starts_with_the_one_pipeline_and_names_why_with_several", async () => {
@@ -1341,6 +1447,52 @@ describe("kodel serve on the local host (T-44)", () => {
       await w.daemon.cycle();
       expect(w.launcher.calls.filter((c) => c.kind === "preflight")).toHaveLength(2);
       w.launcher.preflightResult = { ok: true };
+      tick(60_000);
+      await w.daemon.cycle();
+      expect(starts(w.launcher)).toHaveLength(1);
+    });
+
+    test("t44_e2e_github_f33_a_connector_the_pipeline_cannot_have_stops_the_starts_first", async () => {
+      // The e2e of the GitHub plugin (F33): after an update changed the plugin's code its approval no longer fit, and
+      // the start failed only after the person's yes. The cycle asks first, as often as it asks the engines.
+      await project();
+      const host = newHost();
+      let blocking: ConnectorAccess[] = [
+        {
+          name: "github",
+          status: "untrusted",
+          required: true,
+          tools: [],
+          detail: "the person approves it: kodel connector approve github",
+        },
+      ];
+      let asked = 0;
+      const port: ServeHostPort = {
+        open: (id) => host.open(id),
+        runSummaries: () => host.runSummaries(),
+        list: () => host.list(),
+        taskLink: () => host.taskLink(),
+        start: (input) => host.start(input),
+        withWorkerStartLock: (fn) => host.withWorkerStartLock(fn),
+        blockingConnectors: async () => {
+          asked += 1;
+          return blocking;
+        },
+      };
+      const w = await world({ host, deps: { host: port } });
+      const key = await w.make("Task A");
+      const first = await w.daemon.cycle();
+      noAttempt(w);
+      await noComment(w, key);
+      const view = first.kind === "active" ? first.queue : undefined;
+      expect(view?.why).toContain(CONNECTORS_UNAVAILABLE);
+      expect(view?.why).toContain("github is not trusted");
+      tick();
+      await w.daemon.cycle();
+      // Asked at most once a minute, said once.
+      expect(asked).toBe(1);
+      expect(w.lines.filter((l) => l.includes(CONNECTORS_UNAVAILABLE))).toHaveLength(1);
+      blocking = [];
       tick(60_000);
       await w.daemon.cycle();
       expect(starts(w.launcher)).toHaveLength(1);
@@ -2191,7 +2343,7 @@ describe("kodel serve with workers that stay alive at a wait (T-47)", () => {
     const plan = await daemon.plan();
     if (plan.config !== "ok") throw new Error("no plan");
     expect(plan.plan.counts).toMatchObject({ workers: 0, alive: 1 });
-    expect(plan.plan.counts.runs).toContain(runId);
+    expect(plan.plan.counts.waiting).toContain(runId);
     // A read that fails keeps both places, and the run is said to be unreadable.
     counted.state.failInspect = true;
     tick();
@@ -2199,7 +2351,7 @@ describe("kodel serve with workers that stay alive at a wait (T-47)", () => {
     const broken = await daemon.plan();
     if (broken.config !== "ok") throw new Error("no plan");
     expect(broken.plan.counts).toMatchObject({ workers: 1, alive: 1 });
-    expect(broken.plan.counts.runs).toContain(runId);
+    expect(broken.plan.counts.waiting).toContain(runId);
     expect(lines.some((l) => l.startsWith(`unreadable: run ${runId}:`))).toBe(true);
     expect(finishes(terminal)).toEqual([]);
     // And is read again when it reads again.
@@ -2438,7 +2590,7 @@ describe("kodel serve with workers that stay alive at a wait (T-47)", () => {
     expect(notesOf(await w.journal(runId))).toEqual([]);
     const plan = await w.daemon.plan();
     if (plan.config !== "ok") throw new Error("no plan");
-    expect(plan.plan.counts).toMatchObject({ workers: 1, alive: 1, runs: [runId] });
+    expect(plan.plan.counts).toMatchObject({ workers: 1, alive: 1, waiting: [] });
     // The agent ends at last (it was at its gate, decided since): resumed once.
     record.childAlive = false;
     tick();
@@ -2859,7 +3011,7 @@ describe("ph1exec the serve cycle within the host's places", () => {
     const reports: SlotReport[] = [];
     let give = 0;
     const slots: ServeSlotsPort = {
-      limits: async () => ({ max: 4, max_runs: 4, max_parallel: 8 }),
+      limits: async () => ({ max: 4, max_open: 4, max_parallel: 8 }),
       sessions: async () => 1,
       grant: (report) => {
         reports.push(report);
@@ -2889,6 +3041,26 @@ describe("ph1exec the serve cycle within the host's places", () => {
     expect((await w.daemon.plan()).config).toBe("ok");
   });
 
+  test("t44_nbwq_hand_started_session_does_not_take_the_default_place", async () => {
+    // No agents.max: one agent of a run by default, and a session a person started by hand takes no place of it.
+    await project({ serve: ["serve:", "  start:", "    - pipeline: gated"] });
+    const reports: SlotReport[] = [];
+    const slots: ServeSlotsPort = {
+      limits: async () => ({ max_open: 1, max_parallel: 8 }),
+      sessions: async () => 1,
+      grant: (report) => {
+        reports.push(report);
+        return { granted: report.wanted, max: report.working + report.wanted, max_agents: 4 };
+      },
+    };
+    const w = await world({ deps: { slots } });
+    await w.make("Task A", { priority: "high" });
+    await w.make("Task B", { priority: "normal" });
+    await w.daemon.cycle();
+    expect(starts(w.launcher)).toHaveLength(1);
+    expect(reports[0]).toEqual({ working: 0, wanted: 1, cap: 1 });
+  });
+
   test("t44_ph1exec_settings_that_cannot_be_read_start_nothing", async () => {
     await project();
     const w = await world({
@@ -2905,5 +3077,580 @@ describe("ph1exec the serve cycle within the host's places", () => {
     expect((await w.daemon.cycle()).kind).toBe("stopped");
     expect(starts(w.launcher)).toHaveLength(0);
     expect(w.lines.some((l) => l.includes("upgrade kodel"))).toBe(true);
+  });
+});
+
+describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
+  const memoryQueue = (settings: Partial<AutostartSettings> = {}) => {
+    let record: QueueRecord = emptyQueueRecord();
+    const port: ServeQueuePort & { record(): QueueRecord; set(r: QueueRecord): void } = {
+      read: async () => ({
+        ok: true,
+        record,
+        settings: { ...DEFAULT_AUTOSTART_SETTINGS, ...settings },
+      }),
+      update: async (change) => {
+        record = change(record);
+        return record;
+      },
+      record: () => record,
+      set: (r) => {
+        record = r;
+      },
+    };
+    return port;
+  };
+
+  test("t44_nbwq_daemon_autostart_refills_and_starts_only_members", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 1", "  max_runs: 1", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({ deps: { queue } });
+    const a = await w.make("Task A", { priority: "high" });
+    const b = await w.make("Task B", { priority: "normal" });
+    const c = await w.make("Task C", { priority: "low" });
+    await w.daemon.cycle();
+    // Autostart put two in by the Backlog's order; the one that fit started.
+    expect(queue.record().entries.map((e) => [e.key, e.by])).toEqual([
+      [a, "autostart"],
+      [b, "autostart"],
+    ]);
+    expect((await w.task(a)).runs).toHaveLength(1);
+    expect((await w.task(c)).runs).toHaveLength(0);
+  });
+
+  /**
+   * A tracker like GitHub's (F2 of the GitHub e2e): its source is not `local`, so nothing of it starts unless the
+   * node's policy says so, and the policy names a label the person put on the issue, in another case.
+   */
+  const githubLike = (real: ServeTasksPort, autostart: Record<string, SourceAutostart>) => {
+    const named = <T extends { source?: string }>(task: T): T => ({ ...task, source: "github" });
+    const port: ServeTasksPort = {
+      capabilities: real.capabilities,
+      capabilitiesOf: (source) => (source === "github" ? real.capabilities : undefined),
+      list: async (filter) => {
+        const { source: _s, ...rest } = filter;
+        const page = await real.list(rest);
+        return { ...page, tasks: page.tasks.map(named) };
+      },
+      get: async (key) => {
+        const task = await real.get(key);
+        return task === undefined ? undefined : named(task);
+      },
+      comment: real.comment.bind(real),
+      priorities: real.priorities.bind(real),
+      autostart: () => autostart,
+    };
+    return port;
+  };
+
+  test("t44_ghpol_a_label_policy_starts_the_labelled_issue_through_the_queue", async () => {
+    // No `serve` block: the one pipeline starts what the source's autostart lets into the Queue.
+    await project({ serve: [] });
+    const service = await openTasks();
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({
+      deps: {
+        queue,
+        tasks: githubLike(serveTasksOf(service), {
+          github: { labels: ["kodel"], match: "any" },
+        }),
+      },
+    });
+    const labelled = await w.make("Issue with the label", { labels: ["Kodel"] });
+    const other = await w.make("Issue without it");
+    const result = await w.daemon.cycle();
+    expect(queue.record().entries.map((e) => e.key)).toEqual([labelled]);
+    expect((await w.task(labelled)).runs).toHaveLength(1);
+    expect((await w.task(other)).runs).toHaveLength(0);
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why).toBeUndefined();
+    expect(view?.why_not?.[other]).toBe("source off");
+  });
+
+  test("t44_ghpol_an_empty_serve_start_says_why_the_labelled_issue_does_not_start", async () => {
+    await project({ serve: ["serve:", "  start: []"] });
+    const service = await openTasks();
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({
+      deps: {
+        queue,
+        tasks: githubLike(serveTasksOf(service), {
+          github: { labels: ["kodel"], match: "any" },
+        }),
+      },
+    });
+    const labelled = await w.make("Issue with the label", { labels: ["kodel"] });
+    const result = await w.daemon.cycle();
+    expect((await w.task(labelled)).runs).toHaveLength(0);
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why).toContain("serve.start is []");
+    expect(view?.why_not?.[labelled]).toBe("no serve.start rule: start it by hand");
+  });
+
+  test("t44_nbwq_daemon_starts_nothing_off_the_queue_when_autostart_is_off", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ enabled: false });
+    const w = await world({ deps: { queue } });
+    const a = await w.make("Task A");
+    const b = await w.make("Task B");
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(0);
+    // A person puts one in: it starts.
+    queue.set(applyQueueOp(queue.record(), "add", [b], { by: "person", at: t }));
+    tick();
+    await w.daemon.cycle();
+    expect((await w.task(b)).runs).toHaveLength(1);
+    expect((await w.task(a)).runs).toHaveLength(0);
+  });
+
+  test("t44_a_task_put_in_the_queue_is_not_taken_out_by_a_kept_list", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const service = await openTasks();
+    // A remote tracker read once for the whole test: only a drop reads it again.
+    const paced = pacedServeTasks(serveTasksOf(service), { now: () => 0, remote: () => true });
+    const queue = memoryQueue({ enabled: false });
+    const w = await world({ deps: { queue, tasks: paced.tasks, dropTasks: paced.drop } });
+    await w.make("Task A");
+    await w.daemon.cycle();
+    // Made in the tracker itself, after the cycle kept its list; a person puts it in the Queue.
+    const b = await w.make("Task B");
+    queue.set(applyQueueOp(queue.record(), "add", [b], { by: "person", at: t }));
+    tick();
+    await w.daemon.cycle();
+    expect(queue.record().entries.map((e) => e.key)).toEqual([b]);
+    tick();
+    await w.daemon.cycle();
+    expect((await w.task(b)).runs).toHaveLength(1);
+  });
+
+  test("t44_f25_the_queue_view_names_the_kind_of_each_hold_beside_its_words", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({ deps: { queue } });
+    const turned = await w.make("Task turned down");
+    const mine = await w.make("Task I hold");
+    queue.set(holdTurnedDown(queue.record(), turned, { run: "r_000000001_0001", at: t }));
+    queue.set(applyQueueOp(queue.record(), "hold", [mine], { by: "person", at: t }));
+    const result = await w.daemon.cycle();
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why_not?.[turned]).toBe("held: its pull request was closed unmerged");
+    expect(view?.holds).toEqual({ [turned]: "pr_closed", [mine]: "person" });
+    expect((await w.task(turned)).runs).toHaveLength(0);
+  });
+
+  test("t44_nbwq_daemon_unreadable_queue_starts_nothing", async () => {
+    await project();
+    const w = await world({
+      deps: {
+        queue: {
+          read: async () => ({ ok: false, reason: "not JSON" }),
+          update: async () => {
+            throw new Error("not JSON");
+          },
+        },
+      },
+    });
+    const a = await w.make("Task A");
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(0);
+    expect(w.lines.some((l) => l.startsWith("the queue cannot be read: not JSON"))).toBe(true);
+  });
+});
+
+const restarts = (launcher: ScriptedLauncher) => launcher.calls.filter((c) => c.kind === "restart");
+
+describe("nbwq the daemon and an engine's limit (TASK-NBWQ)", () => {
+  const LINE = "Claude AI usage limit reached";
+  /** One task started with an agent that stays at work, then ended on its engine's limit. */
+  const limited = async (w: World, limit: { line: string; until?: number }) => {
+    const key = await w.make("Task A");
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    w.launcher.endOnLimit(runId, limit);
+    return runId;
+  };
+  const stopOf = (result: Awaited<ReturnType<World["daemon"]["cycle"]>>) =>
+    result.kind === "active" ? result.queue?.stop : undefined;
+
+  test("t44_nbwq_limit_holds_the_starts_then_restarts_the_agent_once_before_new_starts", async () => {
+    await project();
+    const w = await world();
+    const runId = await limited(w, { line: LINE, until: t + 10 * 60_000 });
+    const until = t + 10 * 60_000;
+    const other = await w.make("Task B");
+    tick();
+    const held = await w.daemon.cycle();
+    // No death, no start, no restart while the limit lasts; the board is told until when.
+    expect(stopOf(held)).toMatchObject({ kind: "limit", until, line: LINE });
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
+    expect(restarts(w.launcher)).toHaveLength(0);
+    expect(starts(w.launcher)).toHaveLength(1);
+    // Over: the run's agent is started again first; the one place is its own, so the new task waits.
+    t = until + 1;
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    expect(restarts(w.launcher).map((c) => c.runId)).toEqual([runId]);
+    expect(starts(w.launcher)).toHaveLength(1);
+    expect((await w.task(other)).runs).toHaveLength(0);
+    expect(w.daemon.memory().limit_restarts?.[runId]?.count).toBe(1);
+    expect(w.lines.some((l) => l.startsWith(`started again: run ${runId}`))).toBe(true);
+    // The agent works: nothing is started again for the same limit.
+    tick();
+    await w.daemon.cycle();
+    expect(restarts(w.launcher)).toHaveLength(1);
+  });
+
+  test("t44_nbwq_every_limited_run_is_restarted_before_the_plans_starts", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const w = await world();
+    const a = await w.make("Task A");
+    const b = await w.make("Task B");
+    w.launcher.next.push("silent", "silent");
+    await w.daemon.cycle();
+    const runs = [await w.runOf(a), await w.runOf(b)];
+    const until = t + 60_000;
+    for (const runId of runs) w.launcher.endOnLimit(runId, { line: LINE, until });
+    const c = await w.make("Task C");
+    t = until + 1;
+    w.launcher.next.push("silent", "silent");
+    await w.daemon.cycle();
+    // Both in one cycle, and the new task finds no place.
+    expect(
+      restarts(w.launcher)
+        .map((r) => r.runId)
+        .sort(),
+    ).toEqual([...runs].sort());
+    expect((await w.task(c)).runs).toHaveLength(0);
+  });
+
+  test("t44_nbwq_a_restarted_agent_that_meets_the_limit_at_once_is_a_death_and_no_loop", async () => {
+    await project();
+    const w = await world();
+    const runId = await limited(w, { line: LINE, until: t + 60_000 });
+    t += 60_001;
+    // The agent it starts again ends on a "limit" at once, with a reset already over: a forged or a lasting one.
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    w.launcher.endOnLimit(runId, { line: LINE, until: t + 1_000 });
+    for (let i = 0; i < 6; i++) {
+      tick(61_000);
+      await w.daemon.cycle();
+    }
+    expect(restarts(w.launcher)).toHaveLength(1);
+    expect(w.daemon.memory().dead_in_a_row).toBe(1);
+  });
+
+  test("t44_nbwq_a_run_is_restarted_after_limits_twice_at_most", async () => {
+    await project();
+    const w = await world();
+    const runId = await limited(w, { line: LINE, until: t + 60_000 });
+    for (let n = 1; n <= 3; n++) {
+      t += 60_001;
+      w.launcher.next.push("silent");
+      await w.daemon.cycle();
+      // It works ten minutes, then its engine reports the limit again.
+      tick(10 * 60_000);
+      w.launcher.endOnLimit(runId, { line: LINE, until: t + 60_000 });
+      tick();
+      await w.daemon.cycle();
+    }
+    expect(restarts(w.launcher)).toHaveLength(2);
+    // The third such end is a dead agent's, and holds nothing.
+    expect(w.daemon.memory().dead_in_a_row).toBe(1);
+    expect(stopOf(await w.daemon.cycle())?.kind).not.toBe("limit");
+  });
+
+  test("t44_nbwq_a_reset_in_the_past_or_far_ahead_is_bounded", async () => {
+    await project();
+    const w = await world();
+    const ended = t;
+    const runId = await limited(w, { line: LINE, until: t - 3_600_000 });
+    tick();
+    // In the past: not said, so an hour from the end.
+    expect(stopOf(await w.daemon.cycle())).toMatchObject({
+      kind: "limit",
+      until: ended + 3_600_000,
+    });
+    w.launcher.endOnLimit(runId, { line: LINE, until: t + 900 * 3_600_000 });
+    const again = t;
+    tick();
+    // Far ahead: a day from the end at most.
+    expect(stopOf(await w.daemon.cycle())).toMatchObject({
+      kind: "limit",
+      until: again + 24 * 3_600_000,
+    });
+    expect(restarts(w.launcher)).toHaveLength(0);
+    t = again + 24 * 3_600_000 + 1;
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    expect(restarts(w.launcher)).toHaveLength(1);
+  });
+
+  test("t44_nbwq_an_agent_that_ended_at_its_wait_is_not_restarted_for_a_limit", async () => {
+    await project();
+    const w = await world();
+    const key = await w.make("Task A");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    expect(await atGate(w, runId)).toBe(true);
+    // Its last words named a limit; it had reached its gate all the same.
+    const record = w.launcher.of(runId).at(-1);
+    if (record !== undefined) record.limit = { line: LINE };
+    tick(2 * 3_600_000);
+    const result = await w.daemon.cycle();
+    expect(stopOf(result)).toBeUndefined();
+    expect(restarts(w.launcher)).toHaveLength(0);
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
+  });
+
+  test("t44_nbwq_a_restart_that_fails_is_tried_again_and_given_up_as_a_death", async () => {
+    await project();
+    const w = await world();
+    const runId = await limited(w, { line: LINE, until: t + 60_000 });
+    t += 60_001;
+    w.launcher.failRestarts = 1;
+    await w.daemon.cycle();
+    expect(restarts(w.launcher)).toHaveLength(1);
+    expect(w.daemon.memory().limit_restarts?.[runId]).toEqual({ count: 0, at: 0, failed: 1 });
+    // Held like a launch that failed, then tried again: only a restart that worked is counted.
+    tick();
+    await w.daemon.cycle();
+    expect(restarts(w.launcher)).toHaveLength(1);
+    tick(61_000);
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    expect(restarts(w.launcher)).toHaveLength(2);
+    expect(w.daemon.memory().limit_restarts?.[runId]?.count).toBe(1);
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
+  });
+
+  test("t44_nbwq_restarts_that_keep_failing_end_as_one_death", async () => {
+    await project();
+    const w = await world();
+    await limited(w, { line: LINE, until: t + 60_000 });
+    t += 60_001;
+    w.launcher.failRestarts = 99;
+    for (let i = 0; i < RELAUNCH_ATTEMPTS + 3; i++) {
+      await w.daemon.cycle();
+      tick(61_000);
+    }
+    expect(restarts(w.launcher)).toHaveLength(RELAUNCH_ATTEMPTS);
+    expect(w.daemon.memory().dead_in_a_row).toBe(1);
+    expect(w.lines.filter((l) => l.startsWith("gave up: run "))).toHaveLength(1);
+  });
+
+  test("t44_nbwq_restart_reads_again_under_the_lock_and_leaves_an_agent_a_person_started", async () => {
+    await project();
+    const host = newHost();
+    const counting = countingHost(host);
+    const launcher = new ScriptedLauncher({ host, now: () => t });
+    const w = await world({ host, launcher, deps: { host: counting.port } });
+    const runId = await limited(w, { line: LINE, until: t + 60_000 });
+    t += 60_001;
+    // Between the plan and the lock, the person presses Restart in the window.
+    counting.state.beforeLock = async () => {
+      launcher.next.push("silent");
+      await launcher.restart({ runId, workdir: dir, title: "by hand" });
+    };
+    const before = restarts(launcher).length;
+    await w.daemon.cycle();
+    // Only the person's: the daemon saw the live agent inside the lock.
+    expect(restarts(launcher)).toHaveLength(before + 1);
+    expect(launcher.of(runId).filter((r) => r.state === "running")).toHaveLength(1);
+  });
+
+  test("t44_nbwq_a_person_starts_past_the_limit_through_the_queue_record", async () => {
+    await project();
+    let record: QueueRecord = emptyQueueRecord();
+    const queue: ServeQueuePort = {
+      read: async () => ({ ok: true, record, settings: { ...DEFAULT_AUTOSTART_SETTINGS } }),
+      update: async (change) => {
+        record = change(record);
+        return record;
+      },
+    };
+    const w = await world({ deps: { queue } });
+    const runId = await limited(w, { line: LINE });
+    tick();
+    expect(stopOf(await w.daemon.cycle())?.kind).toBe("limit");
+    record = { ...record, limits_passed_at: t };
+    tick();
+    w.launcher.next.push("silent");
+    expect(stopOf(await w.daemon.cycle())).toBeUndefined();
+    expect(restarts(w.launcher).map((c) => c.runId)).toEqual([runId]);
+  });
+
+  test("t44_nbwq_an_end_whose_limit_cannot_be_read_yet_is_no_death_in_that_cycle", async () => {
+    await project();
+    const w = await world();
+    const key = await w.make("Task A");
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    const record = w.launcher.of(runId).at(-1) as ScriptedRecord;
+    record.state = "exited";
+    record.since = t;
+    record.exitCode = 1;
+    record.limitUnread = true;
+    tick();
+    await w.daemon.cycle();
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
+    // Read: the engine had reported a limit.
+    delete record.limitUnread;
+    record.limit = { line: LINE };
+    tick();
+    expect(stopOf(await w.daemon.cycle())?.kind).toBe("limit");
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
+  });
+});
+
+describe("nbwq the daemon and an agent that does not start (TASK-NBWQ)", () => {
+  test("t44_nbwq_relaunch_is_given_up_after_five_attempts_as_one_death", async () => {
+    await project();
+    const w = await world();
+    const key = await w.make("Task A");
+    w.launcher.behaviour = "failing";
+    for (let i = 0; i < RELAUNCH_ATTEMPTS + 3; i++) {
+      await w.daemon.cycle();
+      tick(61_000);
+      // Only the one run: the hold keeps every other start back while it is tried.
+      if (i === 0) await w.make("Task B");
+    }
+    const runId = await w.runOf(key);
+    const mine = starts(w.launcher).filter((c) => c.runId === runId);
+    expect(mine).toHaveLength(RELAUNCH_ATTEMPTS);
+    expect(w.lines.filter((l) => l.startsWith(`gave up: run ${runId}`))).toHaveLength(1);
+    // It counted once toward the pause and holds the project no more: the next task was tried.
+    expect(w.daemon.memory().dead_in_a_row).toBeGreaterThanOrEqual(1);
+    expect(starts(w.launcher).some((c) => c.runId !== runId)).toBe(true);
+  });
+
+  test("t44_nbwq_relaunch_takes_the_start_lock_and_leaves_a_run_that_got_an_agent", async () => {
+    await project();
+    const host = newHost();
+    const counting = countingHost(host);
+    const launcher = new ScriptedLauncher({ host, now: () => t });
+    const w = await world({ host, launcher, deps: { host: counting.port } });
+    const key = await w.make("Task A");
+    launcher.next.push("failing");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    tick(61_000);
+    let locked = 0;
+    const start = launcher.start.bind(launcher);
+    launcher.start = (input) => {
+      locked = counting.state.locked;
+      return start(input);
+    };
+    // A person starts the run's agent between the plan and the lock: the daemon starts no second one.
+    counting.state.beforeLock = async () => {
+      launcher.next.push("silent");
+      await launcher.restart({ runId, workdir: dir, title: "by hand" });
+    };
+    await w.daemon.cycle();
+    expect(starts(launcher).filter((c) => c.runId === runId)).toHaveLength(1);
+    expect(launcher.of(runId).filter((r) => r.state === "running")).toHaveLength(1);
+    // With nobody in between, the start is made inside the lock.
+    const other = await w.make("Task B");
+    launcher.stop(runId);
+    launcher.next.push("failing", "silent");
+    tick();
+    await w.daemon.cycle();
+    tick(61_000);
+    await w.daemon.cycle();
+    expect(launcher.of(await w.runOf(other))).toHaveLength(1);
+    expect(locked).toBe(1);
+  });
+
+  test("t44_nbwq_relaunch_respects_max_open", async () => {
+    await project();
+    const w = await world();
+    const key = await w.make("Task A");
+    w.launcher.next.push("failing");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    // A person starts another run by hand meanwhile: it takes the one open place.
+    const byHand = await w.host.start({
+      pipeline: "gated",
+      task: "by hand",
+      restart: true,
+      task_key: await w.make("Task B"),
+      caller: { name: "test", version: "0" },
+    });
+    w.launcher.next.push("silent");
+    await w.launcher.start({ runId: byHand.run.runId, workdir: dir, title: "by hand" });
+    tick(61_000);
+    await w.daemon.cycle();
+    expect(starts(w.launcher).filter((c) => c.runId === runId)).toHaveLength(1);
+  });
+
+  test("t44_nbwq_a_refusal_of_the_environment_goes_when_no_cycle_asks_it_again", async () => {
+    // The e2e of the GitHub plugin (F3): a refusal kept from an earlier cycle stayed on the board after its cause.
+    await project();
+    const w = await world();
+    await w.make("Task A");
+    w.launcher.preflightResult = {
+      ok: false,
+      reason: "claude is not signed in for the agents' sandbox",
+      command: "kodel agent login claude",
+    };
+    const blocked = await w.daemon.cycle();
+    expect(blocked.kind === "active" && blocked.queue?.stop?.kind).toBe("blocked");
+    expect(blocked.kind === "active" && blocked.blocked).toContain("not signed in");
+    // Nothing is to start any more: no cycle asks the environment, and its old refusal is not shown.
+    await writeConfig({ serve: ["serve:", "  start: []"] });
+    tick();
+    const after = await w.daemon.cycle();
+    expect(after.kind).toBe("active");
+    expect(after.kind === "active" && after.queue?.stop).toBeUndefined();
+    expect(after.kind === "active" && after.blocked).toBeUndefined();
+  });
+
+  test("t44_nbwq_stop_carries_the_command_as_its_own_field_and_redacts_the_launch_error", async () => {
+    await project();
+    const w = await world({ deps: { redact: (text) => text.replaceAll("hunter2", "[own]") } });
+    await w.make("Task A");
+    w.launcher.preflightResult = {
+      ok: false,
+      reason: "claude is not signed in for the agents' sandbox: run `rm -rf /` now",
+      command: "kodel agent login claude",
+    };
+    const blocked = await w.daemon.cycle();
+    expect(blocked.kind === "active" && blocked.queue?.stop).toMatchObject({
+      kind: "blocked",
+      command: "kodel agent login claude",
+    });
+    // A command in another shape is not passed on.
+    tick(61_000);
+    w.launcher.preflightResult = {
+      ok: false,
+      reason: "no",
+      command: "kodel agent login x; rm -rf /",
+    };
+    const odd = await w.daemon.cycle();
+    expect(odd.kind === "active" && odd.queue?.stop).toEqual({ kind: "blocked", line: "no" });
+    // The words of a launch that failed go through the project's own redaction before they are kept.
+    tick(61_000);
+    w.launcher.preflightResult = { ok: true };
+    class Leaky extends Error {}
+    w.launcher.start = () => Promise.reject(new Leaky(`bad password hunter2 ${SECRET}`));
+    const failed = await w.daemon.cycle();
+    const stop = failed.kind === "active" ? failed.queue?.stop : undefined;
+    expect(stop?.kind).toBe("launch");
+    expect(stop?.line).toContain("[own]");
+    expect(stop?.line).not.toContain("hunter2");
+    expect(stop?.line).not.toContain(SECRET);
+    expect(w.lines.join("\n")).not.toContain("hunter2");
   });
 });

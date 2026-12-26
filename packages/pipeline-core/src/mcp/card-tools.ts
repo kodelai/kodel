@@ -68,6 +68,11 @@ export const CARD_TOOL_SPECS: readonly CardToolSpec[] = [
     title: "Show the person a plugin you proposed",
     description: `Use it when the person asks again about a plugin you proposed (manager_propose_plugin shows it already). Shows the proposal as a card the person acts in: what it would do, why, and Start developing or Dismiss. Refused when the person started or dismissed it. ${AFTER}`,
   },
+  {
+    name: "show_skill_proposal",
+    title: "Show the person a skill you proposed",
+    description: `Use it when the person asks again about a skill you proposed (skill_propose_change shows it already). Shows the proposal as a card; the person opens it to read the text and its difference from the skill as it is, and accepts or discards it there. Refused when they already decided. ${AFTER}`,
+  },
 ];
 
 /** One project as a card reads it: the manager's reads and, when its tasks are on, its task service. */
@@ -84,6 +89,10 @@ export interface CardReads {
   many(projects: readonly string[] | undefined): Promise<CardProject[]>;
   /** A plugin's proposal as the node keeps it, or nothing when it is gone; absent where the node keeps none. */
   pluginProposal?(id: string): Promise<CardSnapshot<"show_plugin_proposal"> | undefined>;
+  /** A proposal of settings as its card shows it (TASK-9W9E), or nothing when there is none. */
+  settingsProposal?(id: string): Promise<CardSnapshot<"show_settings_proposal"> | undefined>;
+  /** A skill's proposal as its card shows it, or nothing when it is gone (accepted or discarded). */
+  skillProposal?(id: string): Promise<CardSnapshot<"show_skill_proposal"> | undefined>;
   signal?: AbortSignal;
 }
 
@@ -744,6 +753,82 @@ async function proposalCard(
   };
 }
 
+async function settingsCard(
+  args: CardArgs<"show_settings_proposal">,
+  reads: CardReads,
+): Promise<Answer> {
+  if (reads.settingsProposal === undefined) {
+    return {
+      ok: false,
+      failure: failure("HISTORY_UNAVAILABLE", "this node keeps no proposals of settings"),
+    };
+  }
+  const found = await reads.settingsProposal(args.proposal);
+  if (found === undefined) {
+    return {
+      ok: false,
+      failure: failure("INVALID_ARGUMENTS", `there is no settings proposal ${args.proposal}`),
+    };
+  }
+  const snapshot = checkCardSnapshot("show_settings_proposal", found);
+  if (!snapshot.ok) {
+    return { ok: false, failure: failure("INVALID_ARGUMENTS", snapshot.message, snapshot.issues) };
+  }
+  const rows = snapshot.value.groups.reduce((n, g) => n + g.rows.length, 0);
+  return {
+    ok: true,
+    resolved: {
+      show: {
+        tool: "show_settings_proposal",
+        uri: CARD_URIS.show_settings_proposal,
+        args,
+        snapshot: snapshot.value,
+      },
+      text:
+        snapshot.value.state === "waits"
+          ? `Shown to the person: the settings proposal ${args.proposal} (${rows} line${rows === 1 ? "" : "s"}). They change values, leave lines out and accept or discard it in the card; nothing changes until they accept.`
+          : `Shown to the person: the settings proposal ${args.proposal}, ${snapshot.value.state}.`,
+      structured: { rows },
+    },
+  };
+}
+
+async function skillCard(args: CardArgs<"show_skill_proposal">, reads: CardReads): Promise<Answer> {
+  if (reads.skillProposal === undefined) {
+    return {
+      ok: false,
+      failure: failure("HISTORY_UNAVAILABLE", "this node keeps no proposals of skills"),
+    };
+  }
+  const found = await reads.skillProposal(args.proposal);
+  if (found === undefined) {
+    return {
+      ok: false,
+      failure: failure(
+        "INVALID_ARGUMENTS",
+        `there is no skill proposal ${args.proposal}: the person accepted or discarded it, or it was never made`,
+      ),
+    };
+  }
+  const snapshot = checkCardSnapshot("show_skill_proposal", found);
+  if (!snapshot.ok) {
+    return { ok: false, failure: failure("INVALID_ARGUMENTS", snapshot.message, snapshot.issues) };
+  }
+  return {
+    ok: true,
+    resolved: {
+      show: {
+        tool: "show_skill_proposal",
+        uri: CARD_URIS.show_skill_proposal,
+        args,
+        snapshot: snapshot.value,
+      },
+      text: `Shown to the person: the proposal ${args.proposal} of ${snapshot.value.change ? "a change of" : "a new"} skill ${snapshot.value.name}. They read its text and accept or discard it from the card; no agent is given it before.`,
+      structured: {},
+    },
+  };
+}
+
 /**
  * One call of a card's tool, resolved: the arguments checked strictly, the things they name found, the snapshot
  * taken. Never throws for a bad call; a `KodelError` of the reads (an unknown project) is the caller's to shape.
@@ -774,6 +859,12 @@ export async function resolveCard(
       break;
     case "show_plugin_proposal":
       answer = await proposalCard(checked.value as CardArgs<"show_plugin_proposal">, reads);
+      break;
+    case "show_settings_proposal":
+      answer = await settingsCard(checked.value as CardArgs<"show_settings_proposal">, reads);
+      break;
+    case "show_skill_proposal":
+      answer = await skillCard(checked.value as CardArgs<"show_skill_proposal">, reads);
       break;
   }
   return answer.ok ? answer : answer.failure;

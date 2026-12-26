@@ -16,12 +16,12 @@ import type {
 import { slotsSummary } from "@kodel-ai/ui/readiness-model";
 import { mainRepo, placementWords } from "@kodel-ai/ui/where-model";
 import { nodeUpdateText } from "../../ui/src/node-update-model";
-import { forwardBy, forwardsOf } from "../../ui/src/ports-model";
+import { forwardsOf } from "../../ui/src/ports-model";
 import { arrivalText, branchProblem, repositoryNameOf } from "../../ui/src/repositories-model";
 import {
+  changeOf,
   draftOf,
   draftProblem,
-  patchOf,
   pipelinesLeft,
   sameDraft,
 } from "../../ui/src/settings-model";
@@ -58,7 +58,7 @@ const saved: ProjectSettings = {
     sources: [{ kind: "local", name: "local", options: {}, create: "agent", transition: "agent" }],
     default_create: "local",
   },
-  agents: { max_runs: 1, max_parallel: 8 },
+  agents: { max_open: 1, max_parallel: 8 },
   pipelines: { store: "project", chosen: true },
 };
 
@@ -74,33 +74,30 @@ describe("review_settings the draft of a project's settings", () => {
     for (const bad of ["A", "task", "1AB", "AB-C", "ABCDEFGHIJK", " TASK", "TA SK"]) {
       expect(draftProblem({ ...draft, prefix: bad })).toContain("2 to 10 capital letters");
     }
-    // A bad prefix is said first; with a good one, the limits are checked.
-    expect(draftProblem({ ...draft, prefix: "x", maxRuns: "0" })).toContain("prefix");
-    expect(draftProblem({ ...draft, maxRuns: "0" })).toContain("1 to 64");
   });
 
   test("review_settings_a_node_of_an_older_build_gets_the_defaults", () => {
     const old = { tasks: saved.tasks } as ProjectSettings;
-    expect(draftOf(old)).toMatchObject({
-      max: "",
-      maxRuns: "1",
-      maxParallel: "8",
-      pipelines: "project",
-      prefix: "",
-    });
-    expect(patchOf(old, draftOf(old))).toEqual({});
+    expect(draftOf(old)).toMatchObject({ pipelines: "project", prefix: "" });
+    expect(changeOf(old, draftOf(old))).toEqual({ values: [], bring: false });
   });
 
   test("review_settings_a_new_place_of_the_pipelines_is_sent_with_bring_only_when_asked", () => {
     const draft = draftOf(saved);
-    expect(patchOf(saved, { ...draft, pipelines: "home" })).toEqual({
-      pipelines: { store: "home", bring: true },
+    const moved = [{ setting: "project.pipelines.store", from: "project", to: "home" }];
+    expect(changeOf(saved, { ...draft, pipelines: "home" })).toEqual({
+      values: moved,
+      bring: true,
     });
-    expect(patchOf(saved, { ...draft, pipelines: "home", bringPipelines: false })).toEqual({
-      pipelines: { store: "home" },
+    expect(changeOf(saved, { ...draft, pipelines: "home", bringPipelines: false })).toEqual({
+      values: moved,
+      bring: false,
     });
     // The box alone is no change of the place.
-    expect(patchOf(saved, { ...draft, bringPipelines: false })).toEqual({});
+    expect(changeOf(saved, { ...draft, bringPipelines: false })).toEqual({
+      values: [],
+      bring: false,
+    });
     expect(sameDraft(draft, { ...draft, bringPipelines: false })).toBe(true);
   });
 
@@ -116,13 +113,13 @@ describe("review_settings the draft of a project's settings", () => {
         ],
       },
     };
-    expect(patchOf(prefixed, { ...draftOf(prefixed), prefix: "" })).toEqual({
-      tasks: {
-        sources: [
-          { kind: "local", name: "local", options: {}, ...who },
-          { kind: "plugin:tracker", name: "t", prefix: "MDA", options: {}, ...who },
-        ],
-      },
+    expect(changeOf(prefixed, { ...draftOf(prefixed), prefix: "" })).toEqual({
+      values: [],
+      sources: [
+        { kind: "local", name: "local", options: {}, ...who },
+        { kind: "plugin:tracker", name: "t", prefix: "MDA", options: {}, ...who },
+      ],
+      bring: false,
     });
   });
 
@@ -396,8 +393,6 @@ describe("review_misc the readiness, ports, repositories, update and where", () 
     const dead: ForwardItemView = { ...f, id: "b".repeat(32), status: "dead" };
     const closed: ForwardItemView = { ...f, id: "c".repeat(32), status: "closed" };
     expect(forwardsOf([dead, closed, f], "w1").map((x) => x.id)).toEqual([f.id, dead.id]);
-    expect(forwardBy(f)).toBe("opened by the agent");
-    expect(forwardBy({ ...f, created_via: "person" } as ForwardItemView)).toBe("opened by you");
   });
 
   test("review_repositories_names_and_branches_from_odd_input", () => {

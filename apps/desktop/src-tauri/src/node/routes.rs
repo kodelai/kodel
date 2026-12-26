@@ -64,17 +64,33 @@ pub const ROUTES: &[Route] = &[
     json("DELETE", "/v1/projects/{id}"),
     // The node's own settings (the folder clones go into) and its sign-in to GitHub: a person's, like the above.
     json("GET", "/v1/node/settings"),
-    json("POST", "/v1/node/settings"),
     json("GET", "/v1/node/github"),
     json("POST", "/v1/node/github/connect"),
     json("POST", "/v1/node/github/disconnect"),
     json("GET", "/v1/node/github/repos"),
+    // The node's sandbox, its sign-ins to image registries and the workspace setups (TASK-8K3T): a person's.
+    json("GET", "/v1/node/sandbox"),
+    json("GET", "/v1/node/registries"),
+    json("POST", "/v1/node/registries"),
+    json("DELETE", "/v1/node/registries/{host}"),
+    json("GET", "/v1/node/engines/{engine}/login"),
+    json("POST", "/v1/node/engines/{engine}/login"),
+    json("DELETE", "/v1/node/engines/{engine}/login"),
+    json("GET", "/v1/projects/{id}/workspace-setups"),
+    json("POST", "/v1/projects/{id}/workspace-setups"),
+    json("POST", "/v1/projects/{id}/workspace-setups/try"),
+    json("GET", "/v1/projects/{id}/workspace-setups/try/{try}"),
+    json("DELETE", "/v1/projects/{id}/workspace-setups/try/{try}"),
+    json("POST", "/v1/projects/{id}/workspace-setups/{setup}"),
+    json("DELETE", "/v1/projects/{id}/workspace-setups/{setup}"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/setup-log"),
     // The node's update of its own kodel, where its person started it with --self-update.
     json("GET", "/v1/node/update"),
     json("POST", "/v1/node/update"),
     // The person's settings of a project, kept by the node.
     json("GET", "/v1/projects/{id}/settings"),
-    json("POST", "/v1/projects/{id}/settings"),
+    json("POST", "/v1/projects/{id}/task-sources"),
+    json("POST", "/v1/projects/{id}/serve-start"),
     // The plugins of a project (TASK-PC62): added, set up and turned on from the window.
     json("GET", "/v1/projects/{id}/plugins"),
     json("POST", "/v1/projects/{id}/plugins"),
@@ -83,6 +99,25 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/permissions"),
+    json("GET", "/v1/projects/{id}/plugins/{plugin}/auth"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/secrets"),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/plugins/{plugin}/secrets/{field}",
+    ),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/start",
+    ),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/sign-out",
+    ),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/client",
+    ),
     // The node's MCP connectors (TASK-YX58): its catalog, approvals, secrets, a project's grants.
     json("GET", "/v1/node/connectors"),
     json("POST", "/v1/node/connectors"),
@@ -94,10 +129,40 @@ pub const ROUTES: &[Route] = &[
     json("DELETE", "/v1/node/connectors/{connector}/manager"),
     // The node's MCP access: its switch and the tokens of MCP clients, made, changed and revoked from the window.
     json("GET", "/v1/node/mcp-access"),
-    json("POST", "/v1/node/mcp-access"),
     json("POST", "/v1/node/mcp-tokens"),
     json("POST", "/v1/node/mcp-tokens/{token}"),
     json("DELETE", "/v1/node/mcp-tokens/{token}"),
+    json("GET", "/v1/settings"),
+    json("POST", "/v1/settings"),
+    json("GET", "/v1/settings/proposals"),
+    json("GET", "/v1/settings/proposals/{proposal}"),
+    json("POST", "/v1/settings/proposals/{proposal}/accept"),
+    json("POST", "/v1/settings/proposals/{proposal}/discard"),
+    json("GET", "/v1/node/catalog"),
+    json("GET", "/v1/node/catalog/{plugin}"),
+    json("GET", "/v1/node/catalog/{plugin}/text"),
+    json("GET", "/v1/node/catalog-assets/{sha256}"),
+    json("POST", "/v1/node/catalog/{plugin}/install"),
+    json("GET", "/v1/node/plugins/installed"),
+    json("POST", "/v1/node/plugins/installed"),
+    json("GET", "/v1/node/plugins/installed/{plugin}"),
+    json("DELETE", "/v1/node/plugins/installed/{plugin}"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/trust"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/untrust"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/permissions"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/options"),
+    json("GET", "/v1/node/plugins/installed/{plugin}/sidecar"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/sidecar"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/sidecar/cancel"),
+    json("POST", "/v1/node/plugins/installed/{plugin}/update"),
+    json(
+        "POST",
+        "/v1/node/plugins/installed/{plugin}/projects/{project}",
+    ),
+    json(
+        "DELETE",
+        "/v1/node/plugins/installed/{plugin}/projects/{project}",
+    ),
     json("GET", "/v1/node/plugins/proposals"),
     json("DELETE", "/v1/node/plugins/proposals/{proposal}"),
     json("GET", "/v1/node/plugins/dev"),
@@ -155,10 +220,26 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
     json("GET", "/v1/projects/{id}/runs/{run}/diff"),
+    json("GET", "/v1/projects/{id}/runs/{run}/views"),
+    // The places of plugins in a run (TASK-RDET part 3): the pages, their data and their calls of read-only tools.
+    json("GET", "/v1/projects/{id}/runs/{run}/places"),
+    json(
+        "GET",
+        "/v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}",
+    ),
+    json(
+        "GET",
+        "/v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}/data",
+    ),
+    json("POST", "/v1/projects/{id}/runs/{run}/places/{plugin}/call"),
     // The run's feed (`@kodel-ai/run-feed`), as the task screen follows a run: its rail and agent sessions, and its
     // stream.
     json("GET", "/v1/projects/{id}/runs/{run}/feed"),
     stream("/v1/projects/{id}/runs/{run}/feed/events"),
+    json(
+        "GET",
+        "/v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output",
+    ),
     json("GET", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/comments"),
@@ -172,6 +253,22 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/decide"),
     json("POST", "/v1/projects/{id}/runs/{run}/stop"),
+    json("POST", "/v1/projects/{id}/runs/{run}/intervene"),
+    json("GET", "/v1/projects/{id}/runs/{run}/pipeline-change"),
+    json(
+        "POST",
+        "/v1/projects/{id}/runs/{run}/pipeline-change/accept",
+    ),
+    json(
+        "POST",
+        "/v1/projects/{id}/runs/{run}/pipeline-change/discard",
+    ),
+    json("POST", "/v1/projects/{id}/runs/{run}/override/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/override"),
+    json("POST", "/v1/projects/{id}/runs/{run}/rerun/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/rerun"),
+    json("POST", "/v1/projects/{id}/runs/{run}/skip/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/skip"),
     json("GET", "/v1/projects/{id}/runs/{run}/task/draft"),
     json("POST", "/v1/projects/{id}/runs/{run}/task"),
     json("GET", "/v1/projects/{id}/runs/{run}/agent"),
@@ -200,21 +297,64 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/workspaces/{ws}/changes"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/log"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/commits/{sha}"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/screens"),
+    json(
+        "POST",
+        "/v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start",
+    ),
+    // A person's shells in a workspace (TASK-7GGE); the shell itself is a WebSocket Rust opens (`voice_open`).
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/terminals"),
+    json("POST", "/v1/projects/{id}/workspaces/{ws}/terminals"),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/workspaces/{ws}/terminals/{term}",
+    ),
     json("GET", "/v1/projects/{id}/workers"),
     json("POST", "/v1/projects/{id}/workers"),
     json("GET", "/v1/projects/{id}/workers/{wid}"),
     stream("/v1/projects/{id}/workers/{wid}/events"),
     json("POST", "/v1/projects/{id}/workers/{wid}/send"),
+    // The files of a message (`docs/attachments.md`): an upload sends the file's bytes, a picture comes back as bytes.
+    json("POST", "/v1/projects/{id}/workers/{wid}/attachments"),
+    json("GET", "/v1/projects/{id}/workers/{wid}/attachments"),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/workers/{wid}/attachments/{att}",
+    ),
+    json(
+        "GET",
+        "/v1/projects/{id}/workers/{wid}/attachments/{att}/content",
+    ),
     json("POST", "/v1/projects/{id}/workers/{wid}/interrupt"),
     json("POST", "/v1/projects/{id}/workers/{wid}/model"),
     json("POST", "/v1/projects/{id}/workers/{wid}/stop"),
     json("GET", "/v1/projects/{id}/workers/{wid}/task/draft"),
     json("POST", "/v1/projects/{id}/workers/{wid}/task"),
     json("GET", "/v1/projects/{id}/engines"),
+    json("GET", "/v1/projects/{id}/skills"),
+    json("POST", "/v1/projects/{id}/skills/accept"),
+    json("GET", "/v1/projects/{id}/skills/edit"),
+    json("POST", "/v1/projects/{id}/skills/save"),
+    json("GET", "/v1/automations"),
+    json("POST", "/v1/automations"),
+    json("GET", "/v1/automations/{automation}"),
+    json("POST", "/v1/automations/{automation}"),
+    json("DELETE", "/v1/automations/{automation}"),
+    json("POST", "/v1/automations/{automation}/enabled"),
+    json("POST", "/v1/automations/{automation}/run"),
+    json("GET", "/v1/automations/{automation}/starts/{start}"),
+    json("POST", "/v1/automations/{automation}/starts/{start}/stop"),
+    json("POST", "/v1/automations/{automation}/starts/{start}/seen"),
+    json(
+        "GET",
+        "/v1/automations/{automation}/starts/{start}/artifacts/{artifact}/content",
+    ),
     json("GET", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis/stop"),
     json("GET", "/v1/projects/{id}/analysis/{key}"),
+    json("GET", "/v1/projects/{id}/queue"),
+    json("POST", "/v1/projects/{id}/queue"),
     json("GET", "/v1/projects/{id}/tasks"),
     json("POST", "/v1/projects/{id}/tasks"),
     json("GET", "/v1/projects/{id}/tasks/{key}"),
@@ -226,24 +366,41 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/tasks/{key}/approve"),
     // Manager sessions of the node (TASK-W6WY).
     json("GET", "/v1/managers/engines"),
+    json("GET", "/v1/managers/skills"),
+    json("GET", "/v1/skills/proposals"),
+    json("POST", "/v1/skills/proposals/{proposal}/accept"),
+    json("POST", "/v1/skills/proposals/{proposal}/discard"),
     json("GET", "/v1/managers"),
     json("POST", "/v1/managers"),
     json("GET", "/v1/managers/{manager}"),
     stream("/v1/managers/{manager}/events"),
     json("POST", "/v1/managers/{manager}/send"),
+    json("POST", "/v1/managers/{manager}/attachments"),
+    json("GET", "/v1/managers/{manager}/attachments"),
+    json("DELETE", "/v1/managers/{manager}/attachments/{att}"),
+    json("GET", "/v1/managers/{manager}/attachments/{att}/content"),
+    // The files of a new session's first message, by the draft the window made (docs/attachments.md).
+    json("POST", "/v1/drafts/{draft}/attachments"),
+    json("GET", "/v1/drafts/{draft}/attachments"),
+    json("DELETE", "/v1/drafts/{draft}/attachments/{att}"),
     json("POST", "/v1/managers/{manager}/interrupt"),
     json("POST", "/v1/managers/{manager}/options"),
     json("GET", "/v1/node/manager"),
-    json("POST", "/v1/node/manager"),
     json("POST", "/v1/managers/{manager}/stop"),
     // The voice of manager conversations (docs/voice.md): what was said with it, and the node's providers.
     json("GET", "/v1/managers/{manager}/voice/talks"),
     json("GET", "/v1/node/voice"),
-    json("POST", "/v1/node/voice"),
-    json("POST", "/v1/node/voice/{provider}"),
     json("DELETE", "/v1/node/voice/{provider}"),
     json("POST", "/v1/node/voice/{provider}/sample"),
     json("POST", "/v1/node/voice/{provider}/models"),
+    // Dictation into the message field (docs/voice.md): plain JSON, the recording goes in chunks.
+    json("GET", "/v1/node/dictation"),
+    json("POST", "/v1/node/dictation"),
+    json("POST", "/v1/node/dictation/check"),
+    json("POST", "/v1/dictation"),
+    json("POST", "/v1/dictation/{recording}/audio"),
+    json("POST", "/v1/dictation/{recording}/finish"),
+    json("DELETE", "/v1/dictation/{recording}"),
 ];
 
 /// Why a request is not sent.
@@ -258,6 +415,20 @@ pub enum Refusal {
 }
 
 /// The route a request is for. `target` is the path with its query, as it goes on the request line.
+/// The routes whose body is a file's bytes (`UPLOAD_ROUTES` of scope.ts): a larger body, the file's name, a longer wait.
+pub const UPLOADS: &[&str] = &[
+    "POST /v1/projects/{id}/workers/{wid}/attachments",
+    "POST /v1/managers/{manager}/attachments",
+    "POST /v1/drafts/{draft}/attachments",
+];
+
+/// Whether `method target` is an upload of a file to a chat.
+pub fn is_upload(method: &str, target: &str) -> bool {
+    check(method, target)
+        .map(|route| UPLOADS.contains(&format!("{} {}", route.method, route.path).as_str()))
+        .unwrap_or(false)
+}
+
 pub fn check(method: &str, target: &str) -> Result<&'static Route, Refusal> {
     if !target.starts_with('/') {
         return Err(Refusal::Malformed("it does not start with /"));
@@ -376,6 +547,47 @@ mod tests {
     }
 
     #[test]
+    fn the_uploads_are_the_upload_routes_of_the_node() {
+        assert!(is_upload(
+            "POST",
+            "/v1/projects/etude/workers/w1/attachments"
+        ));
+        assert!(is_upload(
+            "POST",
+            "/v1/managers/a_0mxz6shad_o5bm/attachments"
+        ));
+        assert!(!is_upload(
+            "GET",
+            "/v1/managers/a_0mxz6shad_o5bm/attachments"
+        ));
+        assert!(!is_upload("POST", "/v1/managers/a_0mxz6shad_o5bm/send"));
+        assert!(!is_upload(
+            "POST",
+            "/v1/projects/etude/workers/w1/attachments/../send"
+        ));
+        let scope =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts");
+        let text = std::fs::read_to_string(scope).expect("scope.ts is readable from the checkout");
+        let block = text
+            .split_once("export const UPLOAD_ROUTES")
+            .and_then(|(_, rest)| rest.split_once("]);"))
+            .map(|(block, _)| block.to_owned())
+            .expect("scope.ts has UPLOAD_ROUTES");
+        let named: BTreeSet<String> = block
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim().trim_end_matches(',');
+                (l.starts_with('"') || l.starts_with('`')).then(|| {
+                    l.trim_matches(|c| c == '"' || c == '`')
+                        .replace("${W}", "/v1/projects/{id}/workers/{wid}")
+                })
+            })
+            .collect();
+        let ours: BTreeSet<String> = UPLOADS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(ours, named, "UPLOADS and UPLOAD_ROUTES part");
+    }
+
+    #[test]
     fn refuses_every_other_path_and_method() {
         for (method, target) in [
             ("POST", "/v1/pair"),
@@ -451,10 +663,12 @@ mod tests {
         let p = constant("P");
         let r = constant("R").replace("${P}", &p);
         let w = constant("W").replace("${P}", &p);
+        let a = constant("A");
         let expand = |s: &str| {
             s.trim_matches(|c| c == '"' || c == '`')
                 .replace("${R}", &r)
                 .replace("${W}", &w)
+                .replace("${A}", &a)
                 .replace("${P}", &p)
         };
         let field = |line: &str, name: &str| -> Option<String> {
@@ -496,7 +710,14 @@ mod tests {
 
     /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): not the window's HTTP requests, which carry none, but
     /// the voice Rust opens for the window (`voice_open`), whose own check is [`crate::node::voice::voice_path_ok`].
-    const UPGRADES: &[&str] = &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
+    const UPGRADES: &[&str] = &[
+        "GET /v1/managers/{manager}/voice",
+        "GET /v1/voice",
+        "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+        "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+        "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
+        "GET /v1/projects/{id}/workspaces/{ws}/terminals/{term}/io",
+    ];
 
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
@@ -504,7 +725,8 @@ mod tests {
         for (method, target) in [
             ("POST", "/v1/projects/clone"),
             ("POST", "/v1/projects"),
-            ("POST", "/v1/projects/etude/settings"),
+            ("POST", "/v1/projects/etude/task-sources"),
+            ("POST", "/v1/settings"),
             ("POST", "/v1/projects/etude/secrets"),
             ("DELETE", "/v1/projects/etude/secrets/GITHUB_TOKEN"),
             ("POST", "/v1/projects/etude/plugins/github-issues/trust"),
@@ -611,8 +833,19 @@ mod tests {
             let path = upgrade
                 .strip_prefix("GET ")
                 .unwrap()
-                .replace("{manager}", "km-1");
-            assert!(crate::node::voice::voice_path_ok(&path), "{path}");
+                .replace("{manager}", "km-1")
+                .replace("{id}", "etude")
+                .replace("{run}", "r1")
+                .replace("{wid}", "w1")
+                .replace("{ws}", "session%3Aw1")
+                .replace("{plugin}", "browser")
+                .replace("{term}", "a_0mxirvoth_xrah");
+            assert!(
+                crate::node::voice::voice_path_ok(&path)
+                    || crate::node::voice::screen_path_ok(&path)
+                    || crate::node::voice::terminal_path_ok(&path),
+                "{path}"
+            );
             // and the window's HTTP never asks for it
             assert_eq!(check("GET", &path), Err(Refusal::NotAllowed), "{path}");
         }

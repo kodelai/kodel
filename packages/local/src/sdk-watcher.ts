@@ -6,7 +6,7 @@
  * silence. The process and the clock come in, so a test drives it by hand.
  */
 import { spawn } from "node:child_process";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 /** The exit code of `kodel wait` whose `--timeout` ran out (`gave_up`): not a failure of the watcher. */
 export const WATCH_GAVE_UP_CODE = 2;
@@ -97,6 +97,9 @@ export const spawnWatch: WatchSpawner = (argv, env) => {
   };
 };
 
+/** The longest a turn that runs when its run is over is let go on before the session ends. */
+export const RUN_OVER_TURN_MAX_MS = 180_000;
+
 export interface WatchTimers {
   /** Returns the function that cancels the timer. */
   setTimeout(fn: () => void, ms: number): () => void;
@@ -138,6 +141,8 @@ export class SdkWatcher {
   private readonly told = new Set<number>();
   /** A decision that came while a turn ran: judged at its end. */
   private pending: { run: string; decision: NonNullable<WatchAnswer["last_decision"]> } | undefined;
+  /** The run is over while a turn ran: the session ends with that turn, or after `RUN_OVER_TURN_MAX_MS`. */
+  private ending = false;
   /** How many watchers were started (tests read it). */
   started = 0;
 
@@ -164,6 +169,13 @@ export class SdkWatcher {
    * the spell's delay (AC-5), and the next spell starts short again.
    */
   idle(): void {
+    if (this.ending) {
+      this.ending = false;
+      this.cancelTimer?.();
+      this.cancelTimer = undefined;
+      this.deps.end({ code: 0 });
+      return;
+    }
     if (this.stopped) return;
     if (this.pending !== undefined) {
       const { run, decision } = this.pending;
@@ -237,6 +249,18 @@ export class SdkWatcher {
     this.failures = 0;
     if (answer.run_over || answer.stopped === true) {
       this.stop();
+      // The engine may close the run while the agent is still in its turn (its last step closed on the engine's own
+      // checks): ended now, that turn would read as an error. It ends with the turn instead, or after the longest wait.
+      if (this.deps.busy()) {
+        this.ending = true;
+        this.cancelTimer = this.timers.setTimeout(() => {
+          this.cancelTimer = undefined;
+          if (!this.ending) return;
+          this.ending = false;
+          this.deps.end({ code: 0 });
+        }, RUN_OVER_TURN_MAX_MS);
+        return;
+      }
       this.deps.end({ code: 0 });
       return;
     }

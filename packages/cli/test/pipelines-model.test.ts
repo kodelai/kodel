@@ -19,7 +19,7 @@ import {
   TEMPLATES,
   unchangedSteps,
 } from "../../ui/src/pipelines-model";
-import { draftOf, patchOf, pipelinesLeft } from "../../ui/src/settings-model";
+import { changeOf, draftOf, pipelinesLeft } from "../../ui/src/settings-model";
 import { hashOf, stepRefOf, stepWinId, targetOf } from "../../ui/src/workspace-model";
 import { specView } from "../src/web/pipelines";
 
@@ -111,19 +111,22 @@ describe("pe1 where the pipelines are kept, in the settings", () => {
       ],
       default_create: "local",
     },
-    agents: { max_runs: 1, max_parallel: 8 },
+    agents: { max_open: 1, max_parallel: 8 },
     pipelines: { store: "home", chosen: false },
   };
 
   test("pe1_the_screen_sends_the_place_only_when_the_person_changes_it", () => {
     const draft = draftOf(settings);
     expect(draft.pipelines).toBe("home");
-    expect(patchOf(settings, draft)).toEqual({});
-    expect(patchOf(settings, { ...draft, pipelines: "project" })).toEqual({
-      pipelines: { store: "project", bring: true },
+    expect(changeOf(settings, draft)).toEqual({ values: [], bring: false });
+    // A place the node found and the person never chose is changed from nothing.
+    expect(changeOf(settings, { ...draft, pipelines: "project" })).toEqual({
+      values: [{ setting: "project.pipelines.store", from: null, to: "project" }],
+      bring: true,
     });
-    expect(patchOf(settings, { ...draft, pipelines: "project", bringPipelines: false })).toEqual({
-      pipelines: { store: "project" },
+    expect(changeOf(settings, { ...draft, pipelines: "project", bringPipelines: false })).toEqual({
+      values: [{ setting: "project.pipelines.store", from: null, to: "project" }],
+      bring: false,
     });
   });
 

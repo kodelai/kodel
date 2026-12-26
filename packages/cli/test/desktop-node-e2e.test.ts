@@ -148,16 +148,14 @@ describe("the desktop window's path against a real node", () => {
           ],
           default_create: "local",
         },
-        agents: { max_runs: 1, max_parallel: 8 },
+        agents: { max_open: 2, max_parallel: 8 },
         pipelines: { store: "home", chosen: false },
-        serve: {},
+        serve: { hash: expect.any(String) },
         // A folder that was there is the person's to pull: only a checkout the node cloned is kept up to date.
         sync: { enabled: false, interval_s: 60 },
       });
       // A change of them opens the project again at the node's next look: made before it first opens it.
-      const set = await node.setProjectSettings("app", {
-        tasks: { sources: [{ kind: "local", prefix: "APP" }] },
-      });
+      const set = await node.setTaskSources("app", [{ kind: "local", prefix: "APP" }]);
       expect(set.settings.tasks.sources).toEqual([
         {
           kind: "local",

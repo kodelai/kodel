@@ -7,7 +7,7 @@
  */
 
 import { stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
 import { UUID_PATTERN } from "../project";
@@ -18,11 +18,10 @@ import {
   type SandboxSettings,
 } from "../sandbox";
 import {
-  narrowSandbox,
-  TEMPLATE_SLUG,
-  type TemplateSandboxLayer,
-  templateLayerSchema,
-} from "../workspace-template";
+  FORWARD_REMOTE_MODES,
+  type ForwardSettings,
+  forwardPortsProblem,
+} from "./forward-settings";
 import { PROJECT_ID_PATTERN } from "./project-id";
 
 /** The one version this build reads and writes. */
@@ -146,11 +145,22 @@ const dockerSandboxSchema = z
 const sandboxSchema = z
   .object({
     mode: z.enum(SANDBOX_MODES),
+    /**
+     * The modes the window may choose (TASK-8K3T); absent: all. Not checked against `mode` here: a mode taken off the
+     * list must not make the whole registry unreadable while sessions run in it (`modeAllowed` checks a start).
+     */
+    available: z
+      .array(z.enum(SANDBOX_MODES))
+      .min(1)
+      .max(SANDBOX_MODES.length)
+      .refine((modes) => new Set(modes).size === modes.length, "names a mode twice")
+      .optional(),
     read_paths: z.array(sandboxPathSchema).max(64).optional(),
     write_paths: z.array(sandboxPathSchema).max(64).optional(),
     docker: dockerSandboxSchema.optional(),
     workspace_paths: z.array(sandboxPathSchema).max(64).optional(),
-    templates: z.record(z.string().regex(TEMPLATE_SLUG), templateLayerSchema).optional(),
+    // Read only to say plainly that it moved (TASK-8K3T): a setup's file now holds what a workspace's sandbox is.
+    templates: z.unknown().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -161,36 +171,13 @@ const sandboxSchema = z
         message: 'is required with mode "docker" (at least its image)',
       });
     }
-    // A template's layer that would widen the node's sandbox refuses the whole registry, not the start.
-    for (const [slug, layer] of Object.entries(value.templates ?? {})) {
-      try {
-        narrowSandbox(
-          {
-            mode: value.mode,
-            read_paths: value.read_paths ?? [],
-            write_paths: value.write_paths ?? [],
-            ...(value.docker === undefined
-              ? {}
-              : {
-                  docker: {
-                    image: value.docker.image,
-                    memory: value.docker.memory ?? DOCKER_SANDBOX_DEFAULTS.memory,
-                    pids: value.docker.pids ?? DOCKER_SANDBOX_DEFAULTS.pids,
-                    cpus: value.docker.cpus ?? DOCKER_SANDBOX_DEFAULTS.cpus,
-                  },
-                }),
-            workspace_paths: value.workspace_paths ?? [],
-          },
-          layer as TemplateSandboxLayer,
-          slug,
-        );
-      } catch (error) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["templates", slug],
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
+    if (value.templates !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["templates"],
+        message:
+          "is no longer read: what a workspace's sandbox is now lives in its workspace setup (docs/workspaces.md); remove executor.sandbox.templates",
+      });
     }
   });
 
@@ -240,11 +227,36 @@ const projectsFolderSchema = z.string().superRefine((path, ctx) => {
   if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
 });
 
+/** How forwarded ports open from other devices (TASK-TH8Q, `forward-settings.ts`). */
+const forwardsSchema = z
+  .object({
+    remote: z.enum(FORWARD_REMOTE_MODES).optional(),
+    ports: z
+      .string()
+      .superRefine((text, ctx) => {
+        const problem = forwardPortsProblem(text);
+        if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+      })
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.remote === "ports" && value.ports === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["ports"],
+        message: 'is required with remote "ports" (a range, like 4400-4419)',
+      });
+    }
+  });
+
 const registrySchema = z
   .object({
     version: z.number().int().min(1).max(REGISTRY_VERSION),
     /** Whether the node starts the ready tasks of its projects on its own; default true. */
     autostart: z.boolean().optional(),
+    /** Whether a person may open a shell in a workspace from the window (TASK-7GGE); default true. */
+    terminal: z.boolean().optional(),
     /** A pause of the autostart of every project, written by the node when a person stops the node's queue. */
     paused: pauseSchema.optional(),
     executor: executorSchema.optional(),
@@ -252,6 +264,7 @@ const registrySchema = z
     projects_folder: projectsFolderSchema.optional(),
     /** The GitHub OAuth app the node signs in with (`docs/daemon.md`, "Connect GitHub"). */
     github: githubSchema.optional(),
+    forwards: forwardsSchema.optional(),
     // read apart: a fault in the block switches the managers off, never the projects
     manager: z.unknown().optional(),
     projects: z.array(entrySchema).default([]),
@@ -277,6 +290,8 @@ export interface Registry {
   projects: RegistryEntry[];
   /** `autostart:` as the file says it; absent: on (`autostartOf`). */
   autostart?: boolean;
+  /** `terminal:` as the file says it; absent: on (`terminalOf`). */
+  terminal?: boolean;
   /** The pause of the node's queue, every project's. */
   paused?: AutostartPause;
   /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
@@ -285,6 +300,8 @@ export interface Registry {
   projects_folder?: string;
   /** The GitHub OAuth app of the node; the environment's `KODEL_GITHUB_CLIENT_ID` comes first. */
   github?: { client_id: string };
+  /** How forwarded ports open from other devices; absent: the defaults (`forwardRemoteOf`). */
+  forwards?: ForwardSettings;
   /** The `manager:` block, when it is there and right. */
   manager?: ManagerConfig;
   /** Why the block is not used (the text names the key); the projects work all the same. */
@@ -310,6 +327,10 @@ export const projectsFolderOf = (registry: Pick<Registry, "projects_folder">): s
 /** Whether the node starts the ready tasks of its projects on its own: the registry's `autostart`, on by default. */
 export const autostartOf = (registry: Pick<Registry, "autostart">): boolean =>
   registry.autostart ?? true;
+
+/** Whether a person may open a shell in a workspace from the window: the registry's `terminal`, on by default. */
+export const terminalOf = (registry: Pick<Registry, "terminal">): boolean =>
+  registry.terminal ?? true;
 
 /** The block of a registry that cannot be used, or `undefined` when it is right. */
 const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: string } => {
@@ -423,6 +444,7 @@ export function parseRegistry(raw: unknown): Registry {
     version,
     projects,
     ...(parsed.data.autostart === undefined ? {} : { autostart: parsed.data.autostart }),
+    ...(parsed.data.terminal === undefined ? {} : { terminal: parsed.data.terminal }),
     ...(parsed.data.paused === undefined ? {} : { paused: { ...parsed.data.paused } }),
     ...(parsed.data.executor === undefined ? {} : { executor: executorOf(parsed.data.executor) }),
     ...(parsed.data.projects_folder === undefined
@@ -431,6 +453,7 @@ export function parseRegistry(raw: unknown): Registry {
     ...(parsed.data.github === undefined
       ? {}
       : { github: { client_id: parsed.data.github.client_id } }),
+    ...(parsed.data.forwards === undefined ? {} : { forwards: forwardsOf(parsed.data.forwards) }),
   };
   if (parsed.data.manager !== undefined) {
     registry.managerRaw = parsed.data.manager;
@@ -441,6 +464,11 @@ export function parseRegistry(raw: unknown): Registry {
   return registry;
 }
 
+const forwardsOf = (raw: z.infer<typeof forwardsSchema>): ForwardSettings => ({
+  ...(raw.remote === undefined ? {} : { remote: raw.remote }),
+  ...(raw.ports === undefined ? {} : { ports: raw.ports.trim() }),
+});
+
 const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
   ...(raw.max_agents === undefined ? {} : { max_agents: raw.max_agents }),
   ...(raw.workspaces_dir === undefined ? {} : { workspaces_dir: raw.workspaces_dir }),
@@ -449,6 +477,7 @@ const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
     : {
         sandbox: {
           mode: raw.sandbox.mode,
+          ...(raw.sandbox.available === undefined ? {} : { available: [...raw.sandbox.available] }),
           read_paths: [...(raw.sandbox.read_paths ?? [])],
           write_paths: [...(raw.sandbox.write_paths ?? [])],
           ...(raw.sandbox.docker === undefined
@@ -464,9 +493,6 @@ const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
           ...(raw.sandbox.workspace_paths === undefined
             ? {}
             : { workspace_paths: [...raw.sandbox.workspace_paths] }),
-          ...(raw.sandbox.templates === undefined
-            ? {}
-            : { templates: raw.sandbox.templates as Record<string, TemplateSandboxLayer> }),
         },
       }),
 });
@@ -480,6 +506,9 @@ const executorText = (executor: ExecutorSettings): Record<string, unknown> => ({
     : {
         sandbox: {
           mode: executor.sandbox.mode,
+          ...(executor.sandbox.available === undefined
+            ? {}
+            : { available: [...executor.sandbox.available] }),
           ...(executor.sandbox.read_paths.length === 0
             ? {}
             : { read_paths: [...executor.sandbox.read_paths] }),
@@ -493,9 +522,6 @@ const executorText = (executor: ExecutorSettings): Record<string, unknown> => ({
           executor.sandbox.workspace_paths.length === 0
             ? {}
             : { workspace_paths: [...executor.sandbox.workspace_paths] }),
-          ...(executor.sandbox.templates === undefined
-            ? {}
-            : { templates: executor.sandbox.templates }),
         },
       }),
 });
@@ -521,12 +547,14 @@ export function registryText(registry: Registry): string {
   const head = {
     version: registry.version,
     ...(registry.autostart === undefined ? {} : { autostart: registry.autostart }),
+    ...(registry.terminal === undefined ? {} : { terminal: registry.terminal }),
     ...(registry.paused === undefined ? {} : { paused: { ...registry.paused } }),
     ...(executor === undefined ? {} : { executor }),
     ...(registry.projects_folder === undefined
       ? {}
       : { projects_folder: registry.projects_folder }),
     ...(registry.github === undefined ? {} : { github: { client_id: registry.github.client_id } }),
+    ...(registry.forwards === undefined ? {} : { forwards: { ...registry.forwards } }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
   };
   const entries = registry.projects.map((entry) => ({

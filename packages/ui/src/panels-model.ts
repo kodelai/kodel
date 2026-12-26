@@ -19,7 +19,7 @@ export const STACK_MAX = 2;
  * runs, the view panel the rest (a file, a step, a workspace). A panel opened with ⌘ is free: only what is opened
  * inside it goes there.
  */
-export type Role = "task" | "run" | "view" | "free";
+export type Role = "task" | "run" | "view" | "screen" | "free";
 
 export interface Tab {
   /** What was opened in the tab, the first at the root; the last is shown, and ‹ goes back one. */
@@ -46,6 +46,8 @@ export interface Column {
 export interface Layout {
   cols: Column[];
   seq: number;
+  /** A phone's panels put aside for the centre, still open: they come back as they were. */
+  hidden?: boolean;
 }
 
 export const EMPTY: Layout = { cols: [], seq: 0 };
@@ -54,7 +56,14 @@ export const sameRef = (a: WinRef, b: WinRef): boolean =>
   a.kind === b.kind && a.id === b.id && a.project === b.project;
 
 export const roleOf = (ref: WinRef): Role =>
-  ref.kind === "task" ? "task" : ref.kind === "run" ? "run" : "view";
+  ref.kind === "task"
+    ? "task"
+    : ref.kind === "run"
+      ? "run"
+      : // A browser keeps its panel: a file opened from the centre must not replace it while a person drives it.
+        ref.kind === "screen"
+        ? "screen"
+        : "view";
 
 export const panelsOf = (l: Layout): Panel[] => l.cols.flatMap((c) => c.panels);
 
@@ -128,6 +137,8 @@ export function openFromMain(
   room: number,
 ): Layout {
   const l = copy(layout);
+  // what opens from the centre is shown, with the panels put aside
+  delete l.hidden;
   for (const p of panelsOf(l)) {
     const i = p.tabs.findIndex(
       (t) => t.trail.length === 1 && t.trail[0] && sameRef(t.trail[0], ref),
@@ -228,6 +239,18 @@ export function showPanel(layout: Layout, panel: number): Layout {
   return l;
 }
 
+/** A phone's panels give the screen to the centre (`true`), or take it back, as they were. */
+export function hidePanels(layout: Layout, hidden: boolean): Layout {
+  const l = copy(layout);
+  if (hidden && l.cols.length > 0) l.hidden = true;
+  else delete l.hidden;
+  return l;
+}
+
+/** How many panels are open. */
+export const panelCount = (layout: Layout): number =>
+  layout.cols.reduce((n, c) => n + c.panels.length, 0);
+
 /** Closes what shows this: the tab whose trail ends with it goes back, or closes when it is all the tab held. */
 export function closeRef(layout: Layout, ref: WinRef): Layout {
   let l = layout;
@@ -238,6 +261,23 @@ export function closeRef(layout: Layout, ref: WinRef): Layout {
   }
   return l;
 }
+
+/** Another window in the place of the shown one, on the same trail: a form gives way to what it made. */
+export function replaceRef(layout: Layout, from: WinRef, to: WinRef): Layout {
+  const l = copy(layout);
+  for (const p of panelsOf(l)) {
+    const tab = p.tabs[p.on];
+    if (tab === undefined || !sameRef(hereOf(p), from)) continue;
+    tab.trail.pop();
+    const before = tab.trail[tab.trail.length - 1];
+    if (before === undefined || !sameRef(before, to)) tab.trail.push(to);
+  }
+  return l;
+}
+
+/** Whether a tab holds it, shown or on the way back. */
+export const holdsRef = (l: Layout, ref: WinRef): boolean =>
+  panelsOf(l).some((p) => p.tabs.some((t) => t.trail.some((r) => sameRef(r, ref))));
 
 /**
  * When the columns are wider than `room` (a narrower window), they give way down to `PANEL_MIN` each, then the last

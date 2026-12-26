@@ -17,9 +17,18 @@ export interface RunDecision {
   /** The journal line of the decision; the resume record is named after it. */
   seq: number;
   ts: number;
-  kind: "gate" | "pause" | "pipeline_change" | "question";
+  kind: "gate" | "pause" | "pipeline_change" | "question" | "intervention";
   node: string;
-  outcome: "approved" | "rejected" | "resumed" | "accepted" | "dropped" | "answered";
+  outcome:
+    | "approved"
+    | "rejected"
+    | "resumed"
+    | "overridden"
+    | "skipped"
+    | "accepted"
+    | "dropped"
+    | "answered"
+    | "ended";
   reason?: string;
 }
 
@@ -62,6 +71,14 @@ export const NOT_A_SIGN_OF_LIFE: readonly string[] = [
   "manager_command",
   "repo_added",
   "repo_requested",
+  // The node's own records of a plugin's step and its checks: a long wait for CI is not the agent at work.
+  "plugin_step_prepared",
+  "plugin_call",
+  "plugin_check",
+  // What a plugin shows of a step (TASK-RDET part 4): a status, facts, a check that waits for CI.
+  "step_status",
+  "step_facts",
+  "check_progress",
 ];
 
 const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {
@@ -69,6 +86,9 @@ const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {
   run_paused: "pause",
   pipeline_change_proposed: "pipeline_change",
   question_opened: "question",
+  // A person who intervenes in a step holds it as at a gate (TASK-S8RK): a print worker ends its turn there, and the
+  // end of the intervention is the decision it is resumed after.
+  intervention_started: "intervention",
 };
 
 const MOVED_EVENTS = ["step_served", "step_claimed", "agent_completed"];
@@ -111,6 +131,23 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     }
     case "run_resumed":
       return { ...base, kind: "pause", node: text(record.node) ?? "?", outcome: "resumed" };
+    // A person overrode the failed check of a paused step (TASK-S8RK): the run goes on, as after a resume. One at a
+    // gate leaves the gate waiting, so it is no decision a worker goes on after.
+    // A person skipped a step at a pause (TASK-S8RK): the run goes on, as after a resume.
+    case "check_overridden":
+    case "node_skipped": {
+      if (record.event === "check_overridden" && record.at !== "pause") return undefined;
+      // A step marked in advance was skipped as the run came to it: that wakes nobody, the run went on by itself.
+      if (record.event === "node_skipped" && record.when === "marked") return undefined;
+      const reason = text(record.reason);
+      return {
+        ...base,
+        kind: "pause",
+        node: text(record.node) ?? "?",
+        outcome: record.event === "node_skipped" ? "skipped" : "overridden",
+        ...(reason === undefined ? {} : { reason }),
+      };
+    }
     case "question_answered": {
       const reason = text(record.reply);
       return {
@@ -123,6 +160,10 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     }
     case "pipeline_accepted":
       return { ...base, kind: "pipeline_change", node: changedNodes(record), outcome: "accepted" };
+    case "intervention_ended":
+      // One the engine closed because its visit went (a restart, a cancel) is no decision to resume after.
+      if (record.why !== undefined) return undefined;
+      return { ...base, kind: "intervention", node: text(record.node) ?? "?", outcome: "ended" };
     case "pipeline_change_proposed": {
       if (record.withdrawn !== true) return undefined;
       const reason = text(record.summary);
@@ -252,6 +293,19 @@ export interface ServeWorkerView {
   idleWrites?: boolean;
   /** The process table could not be read for this record: an agent left behind a dead wrapper would not be seen. */
   groupUnread?: boolean;
+  /**
+   * The engine reported its usage or rate limit at the agent's end (TASK-NBWQ): its line, and when the engine said the
+   * limit resets, when it did. When the agent ended outside a wait, such an end is no death: the node waits for the
+   * limit instead of pausing.
+   */
+  limit?: { line: string; until?: number };
+  /**
+   * Whether it ended on a limit cannot be told yet (its feed may still be written, or could not be read): its end is
+   * counted neither as a death nor as a limit until it can.
+   */
+  limitUnread?: true;
+  /** The build of kodel that started the session, as its status record says (F35); absent where it names none. */
+  build?: string;
 }
 
 /** What a resume needs to know of a run. */

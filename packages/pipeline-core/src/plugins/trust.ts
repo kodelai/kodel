@@ -4,12 +4,11 @@
  * says what is hashed (the canonical texts), the shape of the record and the summary a person reads
  * before saying yes.
  */
-import { z } from "zod";
-import { stableJson } from "../canonical";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
+import { MAX_OFF_KEYS, networkHosts } from "./grants";
 import type { PluginManifest } from "./manifest";
 import { manifestSurfaces } from "./manifest";
-import { POLICY_KEYS } from "./policies";
 
 export const TRUST_RECORD_VERSION = 1;
 
@@ -29,7 +28,7 @@ export type PluginFrom =
 export const PLUGIN_VERSION_REF = /^plugin:([a-z][a-z0-9-]{1,30})@v([1-9][0-9]{0,5})$/;
 
 /** The plugins that ship inside kodel, by the name `builtin:<name>` gives. */
-export const BUILTIN_PLUGINS = ["github"] as const;
+export const BUILTIN_PLUGINS = ["github", "browser"] as const;
 
 /**
  * Parse the `from` of a source entry: `builtin:<name>`, `plugin:<id>@v<N>`, `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
@@ -145,6 +144,11 @@ export const trustRecordSchema = z
     hashes: z.object({ tree: hash, manifest: hash, config: hash }).strict(),
     version: z.string().max(64),
     from: z.string().max(2_000),
+    /**
+     * Part 4 of the plugin api: the keys of the permissions the person turned off (`grants.ts`); they behave as if the
+     * manifest had not asked for them. Absent: every permission is granted.
+     */
+    off: z.array(z.string().min(1).max(600)).max(MAX_OFF_KEYS).optional(),
   })
   .strict();
 
@@ -175,28 +179,6 @@ export function parseTrustRecord(text: string): TrustRecord {
   return parsed.data;
 }
 
-/**
- * The text whose hash pins a plugin's config: for a tracker, the source entry without its policies (`create`,
- * `transition`, `autostart`). The policies are kept by the node and changed only by a person, so a change of one
- * never turns the plugin off (T-48 as revised on 2026-12-07, `policies.ts`). The selection (`select`, which open
- * tasks the source brings) is left out too: it is data for the plugin, not its code or setup (TASK-NXKZ).
- */
-const UNPINNED_KEYS: readonly string[] = [...POLICY_KEYS, "select"];
-
-export const canonicalConfig = (entry: Record<string, unknown>): string => {
-  const pinned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(entry)) {
-    if (!UNPINNED_KEYS.includes(k)) pinned[k] = v;
-  }
-  return stableJson(pinned);
-};
-
-/**
- * The text a trust record written before the policies left the hash pinned: the whole entry. A record that matches it
- * is still a person's yes to this entry, the policies of the settings file included, so they stay in force.
- */
-export const legacyCanonicalConfig = (entry: Record<string, unknown>): string => stableJson(entry);
-
 export interface TrustHashes {
   tree: string;
   manifest: string;
@@ -220,13 +202,19 @@ export interface TrustSummary {
   version: string;
   from: string;
   surfaces: string[];
+  /** The manifest's own words: its title and the one line that says what it is for. */
+  title?: string;
+  description?: string;
+  /** The names of its tools, for the window's description; the connector's grant says which a project gets. */
+  tools?: string[];
+  /** Its kinds of steps, with the manifest's title and description of each. */
+  steps?: { name: string; title?: string; description?: string }[];
+  /** Its skills (`docs/skills.md`): instructions agents follow, by name, with who is offered each. */
+  skills?: { name: string; roles: ("worker" | "manager")[]; explicit?: boolean }[];
   /** What the tracker can do, as a person reads it. */
   capabilities?: string[];
   /** The hosts of the remotes its code host serves (`github.com`). */
   code_hosts?: string[];
-  reads: string[];
-  /** The node's sign-ins it gets at run time, live (`github`: the node's GitHub token, every repository it reaches). */
-  credentials: string[];
   talks_to: string[];
   receives: string[];
   options: Record<string, unknown>;
@@ -255,9 +243,7 @@ export function trustSummary(input: {
     version: m.version,
     from: input.from,
     surfaces: manifestSurfaces(m),
-    reads: [...m.env],
-    credentials: [...m.credentials],
-    talks_to: [...m.network],
+    talks_to: networkHosts(m),
     receives: [],
     options: input.options,
     source: input.source,
@@ -265,6 +251,21 @@ export function trustSummary(input: {
     files: input.files,
     bytes: input.bytes,
   };
+  if (m.title !== undefined) summary.title = m.title;
+  if (m.description !== undefined) summary.description = m.description;
+  if (m.tools !== undefined && m.tools.length > 0) summary.tools = m.tools.map((t) => t.name);
+  if (m.skills !== undefined && m.skills.length > 0)
+    summary.skills = m.skills.map((s) => ({
+      name: s.name,
+      roles: s.roles,
+      ...(s.explicit === true ? { explicit: true } : {}),
+    }));
+  if (m.steps !== undefined && m.steps.length > 0)
+    summary.steps = m.steps.map((s) => ({
+      name: s.name,
+      ...(s.title === undefined ? {} : { title: s.title }),
+      ...(s.description === undefined ? {} : { description: s.description }),
+    }));
   if (m.tasks) {
     const c = m.tasks.capabilities;
     summary.capabilities = [
@@ -292,4 +293,161 @@ export function trustSummary(input: {
     );
   }
   return summary;
+}
+
+/** The version of a line of the audit of a project's plugin trust (`<base>/trust/<project>/audit.jsonl`). */
+export const TRUST_AUDIT_VERSION = 1;
+
+/** What a person decided about a plugin: each decision is one line of the audit. */
+export const TRUST_ACTIONS = ["trust", "update", "grant", "untrust", "remove"] as const;
+export type TrustAction = (typeof TRUST_ACTIONS)[number];
+
+export const trustAuditSchema = z
+  .object({
+    v: z.literal(TRUST_AUDIT_VERSION),
+    at: z.string(),
+    plugin: z.string().min(1).max(40),
+    action: z.enum(TRUST_ACTIONS),
+    /** Who decided: `terminal`, `local` or `device <id>`. */
+    by: z.string().min(1).max(220),
+    version: z.string().max(64).optional(),
+    from: z.string().max(2_000).optional(),
+    /** The hash of the code the decision is about. */
+    tree: hash.optional(),
+    /** The keys that are off after it. */
+    off: z.array(z.string().max(600)).max(MAX_OFF_KEYS).optional(),
+    /** At an update: the added permissions the person ticked, and those left off. */
+    allowed: z.array(z.string().max(600)).max(MAX_OFF_KEYS).optional(),
+    withheld: z.array(z.string().max(600)).max(MAX_OFF_KEYS).optional(),
+  })
+  .strict();
+
+export type TrustAuditLine = z.infer<typeof trustAuditSchema>;
+
+/** Read the audit of a project's plugin trust; a line this kodel cannot read is refused with its number. */
+export function parseTrustAudit(text: string): TrustAuditLine[] {
+  const out: TrustAuditLine[] = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] as string).trim();
+    if (line === "") continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        `line ${i + 1} of the plugin trust audit is not JSON`,
+      );
+    }
+    const v = (raw as { v?: unknown } | null)?.v;
+    if (typeof v === "number" && v > TRUST_AUDIT_VERSION) {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        `line ${i + 1} of the plugin trust audit is of version ${v}: upgrade kodel`,
+      );
+    }
+    const parsed = trustAuditSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        `line ${i + 1} of the plugin trust audit cannot be read`,
+        parsed.error.issues,
+      );
+    }
+    out.push(parsed.data);
+  }
+  return out;
+}
+
+/** The version of the record of a newer version the node found for a plugin (`<id>.offer.json`). */
+export const PLUGIN_OFFER_VERSION = 1;
+
+/**
+ * A newer version of a git plugin the node fetched for a project (part 4 of the plugin api): kept until the person updates to it
+ * (the update is their trust in it) or it is gone. The code is on the node already; nothing of it runs.
+ */
+export const pluginOfferSchema = z
+  .object({
+    v: z.literal(PLUGIN_OFFER_VERSION),
+    plugin: z.string().min(1).max(40),
+    /** The source of the new version: `git:<url>[//<folder>]#<commit>`. */
+    from: z.string().max(2_000),
+    version: z.string().max(64),
+    commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/),
+    /** The ref the node followed: a tag, a branch, or `HEAD` (the remote's default branch). */
+    ref: z.string().min(1).max(250),
+    found_at: z.string(),
+    /** The tag of the version in use names another commit now: a warning, never an update. */
+    retagged: z.boolean().optional(),
+  })
+  .strict();
+
+export type PluginOffer = z.infer<typeof pluginOfferSchema>;
+
+export function parsePluginOffer(text: string): PluginOffer {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new KodelError("UNSUPPORTED_FORMAT", "a plugin update record is not JSON");
+  }
+  const v = (raw as { v?: unknown } | null)?.v;
+  if (typeof v === "number" && v > PLUGIN_OFFER_VERSION) {
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      `a plugin update record of version ${v}: upgrade kodel`,
+    );
+  }
+  const parsed = pluginOfferSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      "a plugin update record cannot be read",
+      parsed.error.issues,
+    );
+  }
+  return parsed.data;
+}
+
+/** The version of the record of the ref a git plugin follows (`<id>.ref.json`). */
+export const PLUGIN_REF_VERSION = 1;
+
+/**
+ * The ref a git plugin of a project follows (part 4 of the plugin api): the branch or the tag the person added it with, or updated
+ * it to. A tag is followed by its newer semver tags; a branch by its newest commit. Written by kodel, never by a person.
+ */
+export const pluginRefSchema = z
+  .object({
+    v: z.literal(PLUGIN_REF_VERSION),
+    plugin: z.string().min(1).max(40),
+    ref: z.string().min(1).max(250),
+  })
+  .strict();
+
+export type PluginRef = z.infer<typeof pluginRefSchema>;
+
+export function parsePluginRef(text: string): PluginRef {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new KodelError("UNSUPPORTED_FORMAT", "the ref record of a plugin is not JSON");
+  }
+  const v = (raw as { v?: unknown } | null)?.v;
+  if (typeof v === "number" && v > PLUGIN_REF_VERSION) {
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      `the ref record of a plugin of version ${v}: upgrade kodel`,
+    );
+  }
+  const parsed = pluginRefSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      "the ref record of a plugin cannot be read",
+      parsed.error.issues,
+    );
+  }
+  return parsed.data;
 }

@@ -7,15 +7,13 @@
 import { describe, expect, test } from "bun:test";
 import { KodelError } from "../src";
 import {
-  canonicalConfig,
+  canonicalConfigV2,
   checkOptionsSchema,
   decodeSourcePolicies,
   effectivePolicies,
   encodeSourcePolicies,
   formatFrom,
-  legacyCanonicalConfig,
   type ObjectSchema,
-  PLUGIN_TOOL_LIMITS,
   parseFrom,
   parseManifest,
   parseTrustRecord,
@@ -53,7 +51,9 @@ describe("options: the schema subset", () => {
     expect(at({ type: "string", minimum: 1 })[0]).toContain("minimum is for numbers only");
     expect(at({ type: "integer", pattern: "^a$" })[0]).toContain("pattern is for strings only");
     expect(at({ type: "boolean", format: "url" })[0]).toContain("format is for strings only");
-    expect(at({ type: "string", format: "email" })[0]).toContain("format must be env-name or url");
+    expect(at({ type: "string", format: "Not A Format" })[0]).toContain(
+      "format must be the name of a format",
+    );
     expect(at({ type: "string", minLength: -1 })[0]).toContain("must be a whole number");
     expect(at({ type: "string", minLength: 1.5 })[0]).toContain("must be a whole number");
     expect(at({ type: "number", maximum: "10" })[0]).toContain("maximum must be a number");
@@ -160,7 +160,6 @@ describe("options: checked before every start", () => {
       count: { type: "integer", minimum: 0, maximum: 10 },
       ratio: { type: "number" },
       on: { type: "boolean" },
-      env: { type: "string", format: "env-name" },
       tags: {
         type: "array",
         items: { type: "string", enum: ["a", "b"] },
@@ -211,9 +210,6 @@ describe("options: checked before every start", () => {
     expect(issues(validateOptions(schema, { name: "ab", mode: "medium" }))).toEqual([
       "options.mode must be one of fast, slow",
     ]);
-    expect(issues(validateOptions(schema, { name: "ab", env: "lower_case" }))[0]).toContain(
-      "environment variable",
-    );
     // a string with no maxLength is still bounded
     const free: ObjectSchema = { type: "object", properties: { s: { type: "string" } } };
     expect(issues(validateOptions(free, { s: "x".repeat(4_001) }))).toEqual([
@@ -325,79 +321,12 @@ describe("manifest: the tools surface", () => {
     ]);
   });
 
-  test("review_tools_surface_refuses_every_bad_declaration", () => {
-    const refused = (tools: unknown, part: string) => {
-      expect(codeOf(() => parseManifest(manifest(tools)))).toBe("PLUGIN_INVALID");
-      expect(issuesOf(() => parseManifest(manifest(tools))).join("\n")).toContain(part);
-    };
-    refused([], "tools must be a list of at least one tool");
-    refused({ search: tool() }, "tools must be a list of at least one tool");
-    refused(["search"], "tools[0] must be an object");
-    refused([tool({ name: "Search" })], "tools[0].name must be lowercase letters");
-    refused([tool({ name: "search-it" })], "tools[0].name must be lowercase letters");
-    refused([tool(), tool()], 'tools[1].name: "search" is declared twice');
-    refused([tool({ description: "" })], "tools[0].description must be text");
-    refused(
-      [tool({ description: "x".repeat(PLUGIN_TOOL_LIMITS.description + 1) })],
-      "tools[0].description must be text",
-    );
-    refused(
-      [tool({ input: { type: "string" } })],
-      "tools[0].input: the schema must be an object schema",
-    );
-    refused(
-      [tool({ input: { type: "object", properties: { q: { type: "object" } } } })],
-      "tools[0].input.q",
-    );
-    refused([tool({ read_only: "yes" })], "tools[0].read_only must be true or false");
-    for (const timeout of [0, 601, 1.5, "60"]) {
-      refused([tool({ timeout_s: timeout })], "tools[0].timeout_s must be whole seconds");
-    }
-    refused([tool({ handler: "x" })], "tools[0].handler is not a key of a tool");
-    refused(
-      Array.from({ length: PLUGIN_TOOL_LIMITS.tools + 1 }, (_, i) => tool({ name: `t${i}` })),
-      `tools: at most ${PLUGIN_TOOL_LIMITS.tools}`,
-    );
-  });
-
-  test("review_manifest_refuses_unbuilt_surfaces_fs_and_kodel_variables_together", () => {
-    const all = issuesOf(() =>
-      parseManifest(
-        JSON.stringify({
-          ...base,
-          tools: [tool()],
-          events: {},
-          ui: {},
-          fs: ["src"],
-          env: ["KODEL_TOKEN", "lower"],
-          network: ["bad host"],
-          credentials: ["gitlab"],
-        }),
-      ),
-    );
-    expect(all).toEqual(
-      expect.arrayContaining([
-        'the surface "events" is not supported by this kodel yet',
-        'the surface "ui" is not supported by this kodel yet',
-        "fs (reading a run's working copy from a tool) is not supported by this kodel yet",
-        "env: KODEL_TOKEN is Kodel's own; a plugin cannot read it",
-        'env: "lower" is not a variable name',
-        'network: "bad host" is not a host name',
-      ]),
-    );
-    expect(all.some((i) => i.startsWith('credentials: "gitlab"'))).toBe(true);
-    // An empty fs is the same as none.
-    expect(parseManifest(JSON.stringify({ ...base, tools: [tool()], fs: [] })).tools).toHaveLength(
-      1,
-    );
-  });
-
   test("review_manifest_refuses_a_bad_shape_before_anything_else", () => {
     expect(issuesOf(() => parseManifest("x".repeat(64 * 1024 + 1)))[0]).toContain("larger than");
     expect(issuesOf(() => parseManifest("{"))[0]).toContain("is not JSON");
     expect(issuesOf(() => parseManifest("[]"))[0]).toContain("must hold a JSON object");
     const noSurface = issuesOf(() => parseManifest(JSON.stringify(base)));
-    expect(noSurface.join("\n")).toContain("the plugin provides no surface");
+    expect(noSurface.join("\n")).toContain("the plugin provides nothing");
     const entries = ["../x.ts", "/abs.ts", "a\\b.ts", "C:/x.ts", "x.py", "a//b.ts"];
     for (const entry of entries) {
       expect(
@@ -406,38 +335,6 @@ describe("manifest: the tools surface", () => {
         ),
       ).toContain("entry must be");
     }
-  });
-
-  test("review_manifest_refuses_bad_code_and_tasks_surfaces", () => {
-    const of = (extra: Record<string, unknown>) =>
-      issuesOf(() => parseManifest(JSON.stringify({ ...base, ...extra }))).join("\n");
-    expect(of({ code: { hosts: [] } })).toContain("code.hosts must name the host names it serves");
-    expect(of({ code: { hosts: ["*.github.com"] } })).toContain("is not a host name");
-    expect(of({ code: { hosts: ["github.com:443"] } })).toContain("is not a host name");
-    expect(of({ code: { hosts: ["github.com"], token: "x" } })).toContain(
-      "code.token is not a key of the code surface",
-    );
-    expect(of({ tasks: { capabilities: { subtasks: true } } })).toContain(
-      "tasks.capabilities.runs must be none, attach or full",
-    );
-    expect(of({ tasks: { capabilities: {}, extra: 1 } })).toContain(
-      "tasks.extra is not a key of the tasks surface",
-    );
-    expect(
-      of({
-        tasks: {
-          capabilities: {
-            subtasks: true,
-            runs: "none",
-            comment: "none",
-            fields: true,
-            priority: true,
-            types: true,
-            admin: true,
-          },
-        },
-      }),
-    ).toContain("tasks.capabilities.admin is not a capability");
   });
 });
 
@@ -544,9 +441,17 @@ describe("records: trust and policies", () => {
   test("review_config_hash_leaves_out_only_the_policies", () => {
     const entry = { kind: "plugin:acme", from: "/x", options: { a: 1 } };
     const withPolicies = { ...entry, create: "agent", transition: "off", autostart: "all" };
-    expect(canonicalConfig(withPolicies)).toBe(canonicalConfig(entry));
-    expect(canonicalConfig({ ...entry, options: { a: 2 } })).not.toBe(canonicalConfig(entry));
-    expect(legacyCanonicalConfig(withPolicies)).not.toBe(legacyCanonicalConfig(entry));
+    const m = parseManifest(
+      JSON.stringify({
+        id: "acme",
+        version: "1.0.0",
+        api: 1,
+        entry: "plugin.ts",
+        tasks: { capabilities: {} },
+      }),
+    );
+    expect(canonicalConfigV2(withPolicies, m)).toBe(canonicalConfigV2(entry, m));
+    expect(canonicalConfigV2({ ...entry, prefix: "B" }, m)).not.toBe(canonicalConfigV2(entry, m));
   });
 
   test("review_trust_summary_names_a_code_host_and_its_tools_surface", () => {
@@ -556,7 +461,6 @@ describe("records: trust and policies", () => {
         version: "1.0.0",
         api: 1,
         entry: "plugin.ts",
-        credentials: ["github"],
         code: { hosts: ["github.com"] },
         tools: [{ name: "x", description: "d", input: { type: "object", properties: {} } }],
       }),
@@ -572,7 +476,6 @@ describe("records: trust and policies", () => {
     });
     expect(s.surfaces).toEqual(["code", "tools"]);
     expect(s.code_hosts).toEqual(["github.com"]);
-    expect(s.credentials).toEqual(["github"]);
     expect(s.capabilities).toBeUndefined();
     expect(s.receives.join("\n")).toContain("the remote urls of the project's repositories");
   });

@@ -100,6 +100,16 @@ export interface SnapshotKey {
   gate: boolean;
 }
 
+/** Which tree `EffectExecutor.tree` is asked for: of a check (`index`) or of a command, before or after it. */
+export interface TreeRequest {
+  node: string;
+  attempt: number;
+  index?: number;
+  when: "before" | "after";
+  /** For an item of a re-run at a gate: the tree is the one now, never the step's hand-in (TASK-S8RK, step 3). */
+  rerun?: true;
+}
+
 /** What a check found, for the core to judge; a check kind the core does not know judges itself. */
 export type CheckFacts =
   | { kind: "command"; command: string; output: CommandOutput }
@@ -114,8 +124,20 @@ export type CheckFacts =
    * round; the run waits for a person.
    */
   | { kind: "review"; report: unknown; usage?: ReviewUsage }
-  | { kind: "broken"; reason: string }
+  | { kind: "broken"; reason: string; env?: CheckEnv }
   | { kind: "verdict"; verdict: CheckVerdict & KeptOutput };
+
+/**
+ * The environment of a plugin's step that broke its check (TASK-RDET part 6): what the person must fix, by its code
+ * (`ENV_*`), the plugin that said it, its words, a link and when it lifts. Kept with the check's record.
+ */
+export interface CheckEnv {
+  code: string;
+  plugin: string;
+  message: string;
+  link?: string;
+  retry_at?: string;
+}
 
 /** What one round of a reviewer used, as far as its engine says (the money in USD, tokens as counted). */
 export interface ReviewUsage {
@@ -138,6 +160,12 @@ type Of<T extends Effect["type"]> = Extract<Effect, { type: T }>;
 export interface EffectExecutor {
   /** Record the tree under each key. Never throws: a snapshot that fails is kept as missing. */
   snapshot?(keys: SnapshotKey[]): Promise<void>;
+  /**
+   * The working tree a check bound to it, or a command, runs on (`before`) or leaves (`after`) (TASK-S8RK). Taken
+   * by the process that does the work, outside the run's lock. `null`: it could not be taken (git failed, or it
+   * did not fit the host's limit); `undefined`: there is no tree to record here (no repository). Never throws.
+   */
+  tree?(request: TreeRequest, context: WorkContext): Promise<string | null | undefined>;
   command?(effect: Of<"run_command">, context: WorkContext): Promise<CommandOutput | undefined>;
   check?(effect: Of<"run_check">, context: WorkContext): Promise<CheckFacts | undefined>;
   /** An operation on the code host; answers with the `work_finished` it came to. */

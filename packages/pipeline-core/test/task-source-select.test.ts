@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parse } from "yaml";
 import { checkConditions, checkOrder, KodelError, TASK_LIMITS } from "../src";
 import { parseProjectSettings, projectSettingsText } from "../src/node";
-import { canonicalConfig, parseManifest } from "../src/plugins";
+import { canonicalConfigV2, parseManifest } from "../src/plugins";
 
 const codeOf = (work: () => unknown): string | undefined => {
   try {
@@ -44,12 +44,6 @@ describe("the contract of a selection", () => {
   test("nxkz_manifest_accepts_query_capability", () => {
     const parsed = parseManifest(JSON.stringify(manifest({ query: true })));
     expect(parsed.tasks?.capabilities.query).toBe(true);
-  });
-
-  test("nxkz_manifest_refuses_unknown_capability_still", () => {
-    expect(codeOf(() => parseManifest(JSON.stringify(manifest({ sorting: true }))))).toBe(
-      "PLUGIN_INVALID",
-    );
   });
 
   test("nxkz_conditions_refused_over_limits", () => {
@@ -162,10 +156,13 @@ describe("the selection in settings.yaml", () => {
     };
     const settings = parseProjectSettings(github(select));
     // A write of another part (the limits) keeps the selection.
-    const text = projectSettingsText({ ...settings, agents: { ...settings.agents, max_runs: 3 } });
+    const text = projectSettingsText({
+      ...settings,
+      agents: { ...settings.agents, max_open: 3 },
+    });
     const again = parseProjectSettings(parse(text));
     expect(again.tasks.sources.find((s) => s.name === "github")?.select).toEqual(select as never);
-    expect(again.agents.max_runs).toBe(3);
+    expect(again.agents.max_open).toBe(3);
   });
 
   test("nxkz_trust_hash_ignores_select", () => {
@@ -174,9 +171,16 @@ describe("the selection in settings.yaml", () => {
       ...entry,
       select: { where: [{ field: "label", op: "is", values: ["bug"] }] },
     };
-    expect(canonicalConfig(narrowed)).toBe(canonicalConfig(entry));
-    expect(canonicalConfig({ ...entry, options: { repo: "a/b" } })).not.toBe(
-      canonicalConfig(entry),
+    const m = parseManifest(
+      JSON.stringify({
+        id: "gh",
+        version: "1.0.0",
+        api: 1,
+        entry: "plugin.ts",
+        tasks: { capabilities: {} },
+      }),
     );
+    expect(canonicalConfigV2(narrowed, m)).toBe(canonicalConfigV2(entry, m));
+    expect(canonicalConfigV2({ ...entry, prefix: "X" }, m)).not.toBe(canonicalConfigV2(entry, m));
   });
 });

@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
+import { ChangesList, DiffBox, plural } from "./pipeline-parts";
 import {
   changeDraft,
   draftChanged,
@@ -45,7 +46,6 @@ import {
   failRate,
   failWhenAll,
   holderOf,
-  hunks,
   type Layout,
   layoutPipeline,
   lineDiff,
@@ -53,8 +53,8 @@ import {
   placeText,
   renamed,
   shortDuration,
+  stageBands,
   TEMPLATES,
-  unchangedSteps,
   workOf,
 } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -117,8 +117,6 @@ function Strip(props: { strip: PipelineSummaryView["strip"] }) {
     </span>
   );
 }
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function facts(p: { steps: number; gates: number; forks: number }): string {
   return [
@@ -427,8 +425,22 @@ function Graph(props: {
       );
     }
   });
+  const bands = stageBands(spec, layout);
   return (
     <div class="pl-graph" style={{ width: `${width}px`, height: `${height}px` }} id="pl-graph">
+      {bands.map((b, i) => (
+        <div
+          key={`${b.stage}:${b.from}`}
+          class={`pl-stage${i % 2 === 1 ? " alt" : ""}`}
+          style={{
+            top: `${rowY(b.from) - 7}px`,
+            height: `${rowY(b.to) - rowY(b.from) + H + 14}px`,
+          }}
+          title={b.owner.length > 0 ? `${b.label} · ${b.owner.join(" or ")}` : b.label}
+        >
+          <span class="pl-stage-name">{b.label}</span>
+        </div>
+      ))}
       <svg class="pl-svg" width={width} height={height} aria-hidden="true">
         <defs>
           <marker
@@ -467,6 +479,8 @@ function Graph(props: {
           ...(node?.join ? ["join"] : []),
           ...(layout.forks.has(n.slug) ? ["fork"] : []),
           ...(typeof node?.params.model === "string" ? [node.params.model] : []),
+          // F2: a step with an owner of its own (a lead's gate inside a stage) says whose it is.
+          ...(node?.owner === undefined ? [] : [node.owner.join(" or ")]),
         ];
         const median =
           showStats && s !== undefined && s.median_s > 0 ? shortDuration(s.median_s) : "";
@@ -511,9 +525,20 @@ function Graph(props: {
   );
 }
 
-function Legend() {
+function Legend(props: { spec: PipelineSpecView | undefined }) {
+  const stages = props.spec?.stages ?? [];
   return (
     <div class="pl-legend">
+      {stages.length > 0 ? (
+        <span class="pl-lgstages">
+          {stages.map((st) => (
+            <span key={st.id} class="pl-lgstage">
+              <b>{st.name ?? st.id}</b>
+              {st.owner.length > 0 ? ` · ${st.owner.join(" or ")}` : ""}
+            </span>
+          ))}
+        </span>
+      ) : null}
       <span class="k-agent">agent</span>
       <span class="k-command">command</span>
       <span class="k-human">you decide</span>
@@ -702,7 +727,7 @@ export function PipelineScreen(props: {
                 </span>
               </div>
             ) : (
-              <Legend />
+              <Legend spec={spec} />
             )}
             {spec && layout ? (
               <div class="pl-gwrap">
@@ -1096,67 +1121,6 @@ function HistoryView(props: { project: string; name: string; s: PipelineSession 
           </div>
           {same ? null : <DiffBox lines={diff} />}
         </section>
-      ) : null}
-    </div>
-  );
-}
-
-function DiffBox(props: { lines: ReturnType<typeof lineDiff> }) {
-  const parts = hunks(props.lines);
-  if (!props.lines.some((l) => l.kind !== "same")) return <p class="ws-faint">The same text.</p>;
-  return (
-    <div class="pl-diffbox diff">
-      {parts.map((p, i) =>
-        "fold" in p ? (
-          <div class="d-hunk" key={i}>
-            ⋯ {plural(p.fold, "line")} the same
-          </div>
-        ) : (
-          <div
-            key={i}
-            class={`d-row ${p.kind === "add" ? "d-add" : p.kind === "del" ? "d-del" : ""}`}
-          >
-            <span class="d-num">{p.n}</span>
-            <span class="d-sign">{p.kind === "add" ? "+" : p.kind === "del" ? "−" : ""}</span>
-            <span class="d-code">{p.text}</span>
-          </div>
-        ),
-      )}
-    </div>
-  );
-}
-
-const CHANGE_WORDS: Record<string, string> = {
-  added: "new",
-  removed: "removed",
-  work: "work",
-  checks: "checks",
-  routing: "ways on",
-};
-
-function ChangesList(props: { changes: { slug: string; changes: string[] }[]; total: number }) {
-  const same = unchangedSteps(props.changes, props.total);
-  return (
-    <div class="pl-changes" id="pl-changes">
-      {props.changes.map((c) => (
-        <div class="pl-chg" key={c.slug}>
-          <span class="pl-cslug">{c.slug}</span>
-          {c.changes.map((k) => (
-            <span
-              key={k}
-              class={`pl-diff ${k === "added" ? "new" : k === "removed" ? "gone" : "changed"}`}
-            >
-              {CHANGE_WORDS[k] ?? k}
-            </span>
-          ))}
-        </div>
-      ))}
-      {same > 0 ? (
-        <div class="pl-chg none">
-          <span class="ws-faint">
-            {plural(same, "other step")} and their ways stay as they are.
-          </span>
-        </div>
       ) : null}
     </div>
   );
@@ -1781,6 +1745,7 @@ function StepBody(props: {
           ))}
         </div>
       ) : null}
+      <StageRow spec={spec} node={node} editing={editing} set={set} />
       {work ? (
         <section class="tf-sec">
           <h3>
@@ -2020,6 +1985,30 @@ function StepBody(props: {
               Most often: <span class="ws-faint">{stats.top_failure}</span>
             </p>
           ) : null}
+          {stats.skipped || stats.overridden || stats.gate_turns ? (
+            <div class="tf-kv" id="pl-step-people">
+              {stats.skipped ? (
+                <>
+                  <span>Skipped</span>
+                  <span>{stats.skipped}× by a person</span>
+                </>
+              ) : null}
+              {stats.overridden ? (
+                <>
+                  <span>Overrides</span>
+                  <span>{stats.overridden}× by a person</span>
+                </>
+              ) : null}
+              {stats.gate_turns ? (
+                <>
+                  <span>Agent turns</span>
+                  <span>
+                    {stats.gate_turns.turns}, {stats.gate_turns.edits} changed files
+                  </span>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       ) : null}
       {editing ? (
@@ -2106,6 +2095,84 @@ function AddStep(props: {
 }
 
 /** A text the person edits, sent as an edit when they leave it (or press ⌘↩). */
+/**
+ * The stage of a step and who decides it (F2), in a pipeline that declares stages or owners: a select of the stages
+ * and the step's own owner, when editing; one line when reading.
+ */
+function StageRow(props: {
+  spec: PipelineSpecView;
+  node: PipelineNodeSpec;
+  editing: boolean;
+  set: (path: (string | number)[], value: unknown) => void;
+}) {
+  const { spec, node, editing, set } = props;
+  const stages = spec.stages ?? [];
+  if (stages.length === 0 && spec.owner === undefined && node.owner === undefined) return null;
+  const stage = stages.find((st) => st.id === node.stage);
+  const inherited = stage?.owner ?? spec.owner ?? [];
+  const owners = node.owner ?? inherited;
+  if (!editing) {
+    return (
+      <div class="pl-stagerow" id="pl-step-stage">
+        {stage ? (
+          <span>
+            Stage <b>{stage.name ?? stage.id}</b>
+          </span>
+        ) : null}
+        {owners.length > 0 ? (
+          <span>
+            Decided by <b>{owners.join(" or ")}</b>
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <section class="tf-sec pl-form">
+      {stages.length > 0 ? (
+        <div class="pl-row">
+          <div class="pl-rname">Stage</div>
+          <div class="pl-rval">
+            <select
+              class="pl-select wide"
+              id="pl-step-stagesel"
+              aria-label="Stage of the step"
+              value={node.stage ?? ""}
+              onChange={(e) => set(["stage"], (e.target as HTMLSelectElement).value)}
+            >
+              {stages.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name ?? st.id}
+                  {st.owner.length > 0 ? ` · ${st.owner.join(" or ")}` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      ) : null}
+      <div class="pl-row">
+        <div class="pl-rname">Owner</div>
+        <div class="pl-rval">
+          <Field
+            key={`${node.slug}:owner`}
+            id="pl-step-owner"
+            line
+            value={(node.owner ?? []).join(", ")}
+            placeholder={inherited.length > 0 ? `${inherited.join(", ")} (the stage's)` : "lead"}
+            onCommit={(v) => {
+              const roles = v
+                .split(",")
+                .map((r) => r.trim())
+                .filter((r) => r !== "");
+              set(["owner"], roles.length === 0 ? undefined : roles);
+            }}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Field(props: {
   value: string;
   onCommit: (value: string) => void;

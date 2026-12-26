@@ -5,28 +5,35 @@
  * they are kept, their sources and where a new one goes) and the limits of the project's agents at the host.
  */
 import type { PipelineStore, ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
-import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { AnalyzerSection } from "./analyzer";
 import { ProjectConnectorsSection } from "./connectors";
 import { useClient } from "./context";
 import { Picker } from "./picker";
+import { ProjectPluginsSection } from "./plugin-settings";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
+import { QueueSection } from "./queue-ui";
 import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
-import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
-import { FORM_SECTIONS, PROJECT_SECTIONS, type ProjectSection } from "./settings-menu";
+import { ServeRulesSection } from "./serve-rules";
+import { SettingsForm } from "./settings-form";
+import { Row, SectionHead, SettingsFrame } from "./settings-frame";
 import {
-  agentsProblem,
+  CATALOG_SECTIONS,
+  FORM_SECTIONS,
+  PROJECT_SECTIONS,
+  type ProjectSection,
+} from "./settings-menu";
+import {
+  changeOf,
   draftOf,
   draftProblem,
-  patchOf,
   pipelinesLeft,
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
-import { WorkspacesSection } from "./workspaces";
+import { ProjectSkillsSection } from "./skills-section";
+import { WorkspaceSetupsSection } from "./workspace-setups";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -53,25 +60,6 @@ const PIPELINE_STORES: { value: PipelineStore; title: string; text: string }[] =
     value: "project",
     title: "In the project",
     text: "In .kodel/pipelines of the repository, where they are committed with the code.",
-  },
-];
-
-/** The limits of the project's agents (`docs/serve.md`, "The limits"). */
-const LIMITS: { field: "max" | "maxRuns" | "maxParallel"; name: string; tip: string }[] = [
-  {
-    field: "max",
-    name: "At work at once",
-    tip: "The most agents of this project at work at once, sessions started by hand included. Empty: only the machine's limit (max_agents of the node).",
-  },
-  {
-    field: "maxRuns",
-    name: "Open runs",
-    tip: "Runs of this project that have an agent, waiting at a gate too: how many reviews may pile up.",
-  },
-  {
-    field: "maxParallel",
-    name: "Steps of a fork",
-    tip: "Steps of one fork that the subagents of one session work at once.",
   },
 ];
 
@@ -120,12 +108,26 @@ export function ProjectSettingsScreen(props: {
     setBusy(true);
     setError(undefined);
     try {
-      const next = await api.setProjectSettings(project, patchOf(view.settings, draft));
+      const { values, sources, bring } = changeOf(view.settings, draft);
+      // The values first: they are what may have changed elsewhere since; the list of sources after them.
+      if (values.length > 0) {
+        await api.changeSettings({
+          scope: "project",
+          project,
+          values,
+          ...(bring ? { follow: { bring_pipelines: true } } : {}),
+        });
+      }
+      if (sources !== undefined) await api.setTaskSources(project, sources);
+      const next = await api.projectSettings(project);
       setView(next);
       setDraft(draftOf(next.settings));
       setSaved(true);
     } catch (e) {
       setError(messageOf(e));
+      // What the node holds now: a second save is made from it, not from what was shown before.
+      const next = await api.projectSettings(project).catch(() => undefined);
+      if (next !== undefined) setView(next);
     } finally {
       setBusy(false);
     }
@@ -145,13 +147,19 @@ export function ProjectSettingsScreen(props: {
   const lead: Record<ProjectSection, string> = {
     tasks: "Where the project's tasks are kept and what their keys look like.",
     sources: "",
+    plugins: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
+    runs: CATALOG_SECTIONS.runs ?? "",
+    rights: CATALOG_SECTIONS.rights ?? "",
+    history: CATALOG_SECTIONS.history ?? "",
     analyzer: "",
+    queue: "",
     repositories: "",
     workspaces: "",
     secrets: "",
     connectors: "",
+    skills: "",
     remove: "",
   };
   const title = PROJECT_SECTIONS.find((x) => x.id === section)?.label ?? "";
@@ -296,9 +304,7 @@ export function ProjectSettingsScreen(props: {
                       change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
                     }
                   />
-                  {problem !== undefined && problem !== agentsProblem(draft) ? (
-                    <span class="ws-bad ws-set-note">{problem}</span>
-                  ) : null}
+                  {problem !== undefined ? <span class="ws-bad ws-set-note">{problem}</span> : null}
                 </Row>
                 {view.settings.tasks.sources.length > 1 ? (
                   <Row
@@ -318,39 +324,28 @@ export function ProjectSettingsScreen(props: {
                 ) : null}
               </section>
             ) : null}
-            {section === "agents" ? (
-              <section class="ws-set-sec" id="ws-set-agents">
-                {LIMITS.map((limit) => (
-                  <Row key={limit.field} name={limit.name} tip={limit.tip}>
-                    <input
-                      id={`ws-set-${limit.field}`}
-                      class="ws-ap-input ws-set-short"
-                      inputMode="numeric"
-                      placeholder={limit.field === "max" ? "none" : ""}
-                      aria-label={limit.name}
-                      value={draft[limit.field]}
-                      {...PLAIN_TEXT}
-                      onInput={(e) =>
-                        change({ [limit.field]: (e.target as HTMLInputElement).value.trim() })
-                      }
-                    />
-                  </Row>
-                ))}
-                {agentsProblem(draft) !== undefined ? (
-                  <p class="ws-bad ws-set-note" id="ws-set-agents-problem">
-                    {agentsProblem(draft)}
-                  </p>
-                ) : null}
-              </section>
-            ) : null}
           </form>
         )}
-        {section === "analyzer" ? <AnalyzerSection project={project} /> : null}
+        {section === "pipelines" && view !== undefined ? (
+          <ServeRulesSection project={project} view={view} onSaved={setView} />
+        ) : null}
+        {section === "analyzer" || section === "queue" ? <QueueSection project={project} /> : null}
         {section === "sources" ? <PluginsSection project={project} /> : null}
+        {section === "plugins" ? <ProjectPluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
-        {section === "workspaces" ? <WorkspacesSection project={project} /> : null}
+        {section === "workspaces" ? <WorkspaceSetupsSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
+        {section === "skills" ? <ProjectSkillsSection project={project} /> : null}
+        {Object.hasOwn(CATALOG_SECTIONS, section) ? (
+          <SettingsForm
+            scope="project"
+            project={project}
+            section={section}
+            title={title}
+            lead={lead[section]}
+          />
+        ) : null}
         {section === "remove" ? (
           <RemoveSection
             project={project}
@@ -480,18 +475,5 @@ function RemoveSection(props: { project: string; folder?: string }) {
         </p>
       ) : null}
     </section>
-  );
-}
-
-/** One setting: its name and a hint behind (i) on the left, its value on the right. */
-function Row(props: { name: string; tip: string; children: ComponentChildren }) {
-  return (
-    <div class="ws-srow">
-      <div class="ws-srow-name">
-        <span>{props.name}</span>
-        <InfoTip tip={props.tip} />
-      </div>
-      <div class="ws-srow-val">{props.children}</div>
-    </div>
   );
 }

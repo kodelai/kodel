@@ -7,6 +7,7 @@
 import { openTaskService } from "@kodel-ai/local";
 import { demoTaskCard, demoTasks } from "./demo-tasks";
 import type { TuiOptions } from "./run";
+import { createTasksCache } from "./tasks-cache";
 import {
   type Answer,
   type CardSlot,
@@ -117,10 +118,18 @@ function publisher(service: Required<Service>): TaskPublisher {
 export function tuiTaskOptions(
   from: "demo" | TasksHandle,
   now: number = Date.now(),
+  /** A node's windows share one cache of the tasks, kept by this clock; the terminal reads the tracker itself. */
+  clock?: () => number,
 ): Pick<
   TuiOptions,
   "loadTasks" | "loadTask" | "addTaskComment" | "createTask" | "publishTask" | "approveTask"
-> {
+> & {
+  /** What the node kept of the tasks goes (all, or one task's card too): a change was made that these writers do not see. */
+  dropTasks?: (key?: string) => void;
+  /** The trackers' answer now, past the cache: for the node's own decisions (the queue, a cancel, the analyzer). */
+  loadTasksNow?: () => Promise<TasksLoad>;
+  loadTaskNow?: (key: string) => Promise<CardSlot>;
+} {
   if (from === "demo") {
     // The sample comments live as long as this call: nothing is written anywhere.
     const added = new Map<string, TaskComment[]>();
@@ -139,12 +148,51 @@ export function tuiTaskOptions(
   const create = from.status === "on" ? from.create : undefined;
   const publish = from.status === "on" ? from.publish : undefined;
   const approve = from.status === "on" ? from.approve : undefined;
+  // One cache per project: every window reads it, so the trackers are asked by the clock, not by the windows.
+  const cache =
+    clock === undefined
+      ? undefined
+      : createTasksCache(
+          { list: () => loadTasks(from), card: (key) => loadTask(from, key) },
+          clock,
+        );
+  const drop = (key?: string) => cache?.drop(key);
   return {
-    loadTasks: () => loadTasks(from),
-    loadTask: (key) => loadTask(from, key),
-    ...(comment === undefined ? {} : { addTaskComment: comment }),
-    ...(create === undefined ? {} : { createTask: create }),
-    ...(publish === undefined ? {} : { publishTask: (key, to) => publish.publish(key, to) }),
-    ...(approve === undefined ? {} : { approveTask: approve }),
+    ...(cache === undefined
+      ? {}
+      : {
+          dropTasks: drop,
+          loadTasksNow: () => loadTasks(from),
+          loadTaskNow: (key: string) => loadTask(from, key),
+        }),
+    loadTasks: () => (cache === undefined ? loadTasks(from) : cache.list()),
+    loadTask: (key) => (cache === undefined ? loadTask(from, key) : cache.card(key)),
+    ...(comment === undefined
+      ? {}
+      : {
+          addTaskComment: async (key: string, text: string) => {
+            await comment(key, text).finally(() => drop(key));
+          },
+        }),
+    ...(create === undefined
+      ? {}
+      : { createTask: async (input) => await create(input).finally(() => drop()) }),
+    ...(publish === undefined
+      ? {}
+      : { publishTask: async (key, to) => await publish.publish(key, to).finally(() => drop()) }),
+    ...(approve === undefined
+      ? {}
+      : {
+          approveTask: async (key: string, seen: string) => {
+            await approve(key, seen).finally(() => drop(key));
+          },
+        }),
   };
+}
+
+/** Reads the list ahead of the first window, without waiting for it: a slow or failed read is the window's to show. */
+export function warmTasks(readers: Pick<TuiOptions, "loadTasks">): void {
+  void Promise.resolve()
+    .then(() => readers.loadTasks?.())
+    .catch(() => undefined);
 }

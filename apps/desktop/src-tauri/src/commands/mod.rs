@@ -9,15 +9,19 @@ pub mod node_fetch;
 pub mod node_forget;
 pub mod node_pair;
 pub mod node_select;
+pub mod node_setup;
 pub mod node_start;
 pub mod node_stream;
 pub mod nodes_list;
+pub mod nodes_watch;
 pub mod notify;
 pub mod open_external;
 pub mod pick_folder;
-pub mod tray_set_waiting;
+pub mod save_file;
+pub mod ssh;
 pub mod update;
 pub mod voice;
+pub mod window_open;
 
 use tauri::Runtime;
 use tauri::ipc::Invoke;
@@ -28,11 +32,14 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         forward_tunnel::forward_tunnel,
         node_config::node_config,
         node_fetch::node_fetch,
+        node_fetch::node_fetch_cancel,
         node_start::node_start,
         node_stream::node_stream_open,
         node_stream::node_stream_close,
         nodes_list::nodes_list,
+        nodes_watch::nodes_watch_listen,
         node_select::node_select,
+        node_setup::node_setup,
         node_pair::node_pair,
         node_forget::node_forget,
         cli_command::cli_command_status,
@@ -41,11 +48,18 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         notify::notify_listen,
         open_external::open_external,
         pick_folder::pick_folder,
-        tray_set_waiting::tray_set_waiting,
+        save_file::save_file,
+        ssh::ssh_hosts,
+        ssh::ssh_probe,
+        ssh::ssh_trust_host,
+        ssh::ssh_open_terminal,
+        ssh::node_install,
+        ssh::node_install_cancel,
         update::update_check,
         update::update_install,
         voice::voice_open,
         voice::voice_send,
         voice::voice_close,
+        window_open::window_open,
     ]
 }

@@ -182,11 +182,6 @@ describe("task_zdxq the restart of a run's agent", () => {
     expect(await restartRunAgent(depsOf(live), { runId: RUN, via: "web" })).toMatchObject({
       why: "alive",
     });
-    // An agent the person stopped stays stopped.
-    const stopped = world({ worker: exited({ state: "killed", label: "stopped", stopped: true }) });
-    expect(await restartRunAgent(depsOf(stopped), { runId: RUN, via: "web" })).toMatchObject({
-      why: "not_gone",
-    });
     // A print worker that exited at the wait it reached: the decision resumes it.
     const atWait = world({
       worker: exited({ mode: "pipes", staysAtWait: undefined, since: 1_300 }),
@@ -205,7 +200,26 @@ describe("task_zdxq the restart of a run's agent", () => {
     expect(
       await restartRunAgent(depsOf(world()), { runId: "r_0mwwhh8jl_aaaa", via: "web" }),
     ).toMatchObject({ why: "unknown_run" });
-    for (const w of [waiting, live, stopped, atWait]) expect(w.launcher.restarts).toEqual([]);
+    for (const w of [waiting, live, atWait]) expect(w.launcher.restarts).toEqual([]);
+  });
+
+  test("f8_an_agent_the_person_stopped_starts_again_on_the_person_s_restart", async () => {
+    // F8 of the GitHub e2e: `kodel agent stop` while the run works a step; nothing else brought the agent back.
+    const stopped = world({ worker: exited({ state: "killed", label: "stopped", stopped: true }) });
+    expect(await restartRunAgent(depsOf(stopped), { runId: RUN, via: "web" })).toMatchObject({
+      status: "restarted",
+      run_id: RUN,
+    });
+    expect(stopped.launcher.restarts).toHaveLength(1);
+    // Stopped at a gate: the decision resumes it, not a restart.
+    const atGate = world({
+      worker: exited({ state: "killed", label: "stopped", stopped: true }),
+      next: { waiting: { reason: "gate" } } as unknown as NextStep,
+    });
+    expect(await restartRunAgent(depsOf(atGate), { runId: RUN, via: "web" })).toMatchObject({
+      why: "waiting",
+    });
+    expect(atGate.launcher.restarts).toEqual([]);
   });
 
   test("task_zdxq_restart_needs_the_start_lock", async () => {

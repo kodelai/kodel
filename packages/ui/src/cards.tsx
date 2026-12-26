@@ -19,9 +19,11 @@ import { CardVia, GateBody } from "./card-gate";
 import { RunBody, TaskBody } from "./card-items";
 import { InboxCard, TasksCard } from "./card-lists";
 import { PluginProposalCard } from "./card-plugin";
+import { SettingsProposalCard } from "./card-settings";
 import { cannotShowText, checkCardLine } from "./cards-model";
 import type { CardLine } from "./chat-model";
 import type { NodeData } from "./node-data";
+import { SkillProposalCard } from "./skill-proposal";
 
 export interface CardProps {
   show: CardShow;
@@ -77,6 +79,8 @@ export const CARD_CATALOGUE: Partial<Record<CardUri, ComponentType<CardProps>>> 
   "ui://kodel/tasks": TasksCard,
   "ui://kodel/inbox": InboxCard,
   "ui://kodel/plugin-proposal": PluginProposalCard,
+  "ui://kodel/settings-proposal": SettingsProposalCard,
+  "ui://kodel/skill-proposal": SkillProposalCard,
 };
 
 /** A card line of a conversation: its card, or the quiet line when this window cannot draw it. */

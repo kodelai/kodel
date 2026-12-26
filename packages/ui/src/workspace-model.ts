@@ -3,6 +3,7 @@
  * its left column and the windows of its right one. Pure, so a test reads it without a browser.
  */
 import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
+import { artifactHash, automationWindowOf } from "./automations-model";
 
 /** What the centre of the workspace shows. A task or a run's panel is not a place: it opens a window on the right. */
 export type WsRoute =
@@ -26,15 +27,23 @@ export type WsRoute =
   | { kind: "pipeline"; project: string; name: string }
   | { kind: "pipeline-new"; project?: string }
   | { kind: "proposal"; project: string; name: string }
-  /** The plugins developed on the node; one of them, at one of its conversations or at the latest. */
-  | { kind: "plugins"; proposal?: string }
-  | { kind: "plugin"; id: string; session?: string };
+  /**
+   * Plugins: the catalog (Browse) or the plugins developed on the node (Develop), New plugin filled from an agent's
+   * proposal; one plugin developed on the node, at one of its conversations or at the latest.
+   */
+  | { kind: "plugins"; tab?: PluginsTab; proposal?: string }
+  | { kind: "plugin"; id: string; session?: string }
+  /** The automations of the node (`docs/automations.md`); a file one of their starts left. */
+  | { kind: "automations" }
+  | { kind: "artifact"; automation: string; start: string; artifact: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
 export type WsTarget =
   | { route: WsRoute }
   | { task: string; project?: string }
-  | { run: string; project: string };
+  | { run: string; project: string }
+  /** An automation, one of its starts, its form or its Run now. */
+  | { automation: WinRef };
 
 /** The address of a pipeline of `project`. */
 export const pipelineHash = (project: string, name: string): string =>
@@ -44,8 +53,17 @@ export const pipelineHash = (project: string, name: string): string =>
 export const proposalHash = (project: string, name: string): string =>
   `#/proposal/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
 
-/** The address of the plugins developed on the node. */
-export const pluginsHash = (): string => "#/plugins";
+/** The tabs of Plugins, with their titles. Installed comes with installing from the catalog (TASK-Y5R7). */
+export type PluginsTab = "browse" | "installed" | "develop";
+export const PLUGINS_TABS: readonly (readonly [PluginsTab, string])[] = [
+  ["browse", "Browse"],
+  ["installed", "Installed"],
+  ["develop", "Develop"],
+];
+
+/** The address of Plugins, at one of its tabs (Browse without one). */
+export const pluginsHash = (tab?: PluginsTab): string =>
+  tab === undefined ? "#/plugins" : `#/plugins/${tab}`;
 
 /** The address of the Plugins window with New plugin filled from an agent's proposal. */
 export const pluginProposalHash = (proposal: string): string =>
@@ -84,6 +102,15 @@ const decode = (part: string): string | undefined => {
  * home, `#/task/<key>` a window), so a link a shared screen makes works in both.
  */
 export function targetOf(hash: string): WsTarget {
+  const automation = automationWindowOf(hash);
+  if (automation !== undefined) return { automation };
+  if (hash === "#/automations") return { route: { kind: "automations" } };
+  const made = /^#\/artifact\/([a-z0-9-]+)\/([a-z0-9-]+)\/([a-z0-9-]+)$/.exec(hash);
+  if (made?.[1] && made[2] && made[3]) {
+    return {
+      route: { kind: "artifact", automation: made[1], start: made[2], artifact: made[3] },
+    };
+  }
   const step = /^#\/run\/([^/]+)\/(?:step\/(\d+)|(journal))$/.exec(hash);
   if (step?.[1]) {
     const id = decode(step[1]);
@@ -134,6 +161,9 @@ export function targetOf(hash: string): WsTarget {
   }
   if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
   if (hash === "#/plugins") return { route: { kind: "plugins" } };
+  const tab = /^#\/plugins\/(browse|installed|develop)$/.exec(hash)?.[1];
+  if (tab === "browse" || tab === "installed" || tab === "develop")
+    return { route: { kind: "plugins", tab } };
   const fromProposal = /^#\/plugins\/proposal\/([^/]+)$/.exec(hash);
   if (fromProposal?.[1]) {
     const proposal = decode(fromProposal[1]);
@@ -173,9 +203,9 @@ export function targetOf(hash: string): WsTarget {
   const node = /^#\/node\/([a-z-]+)$/.exec(hash);
   if (node?.[1]) return { route: { kind: "readiness", section: node[1] } };
   if (hash === "#/node-add") return { route: { kind: "node-add" } };
-  const made = /^#\/task-new(?:\/([^/]+))?$/.exec(hash);
-  if (made) {
-    const project = made[1] === undefined ? undefined : decode(made[1]);
+  const newTask = /^#\/task-new(?:\/([^/]+))?$/.exec(hash);
+  if (newTask) {
+    const project = newTask[1] === undefined ? undefined : decode(newTask[1]);
     return { route: project === undefined ? { kind: "task-new" } : { kind: "task-new", project } };
   }
   if (hash === "#/onboarding") return { route: { kind: "onboarding" } };
@@ -224,9 +254,15 @@ export function hashOf(route: WsRoute): string {
         ? "#/pipeline-new"
         : `#/pipeline-new/${encodeURIComponent(route.project)}`;
     case "plugins":
-      return route.proposal === undefined ? pluginsHash() : pluginProposalHash(route.proposal);
+      return route.proposal === undefined
+        ? pluginsHash(route.tab)
+        : pluginProposalHash(route.proposal);
     case "plugin":
       return pluginHash(route.id, route.session);
+    case "automations":
+      return "#/automations";
+    case "artifact":
+      return artifactHash(route.automation, route.start, route.artifact);
   }
 }
 
@@ -424,7 +460,36 @@ export function runStateText(s: Session): string {
  * whose id is `run:<id>` or `session:<wid>`. With its project: two projects may each have a task of the same key.
  */
 export interface WinRef {
-  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile";
+  kind:
+    | "task"
+    | "run"
+    | "file"
+    | "step"
+    | "workspace"
+    | "files"
+    | "history"
+    /** The shells of a workspace (TASK-7GGE), by its id. */
+    | "terminal"
+    | "wfile"
+    | "plugin"
+    /** A plugin of the catalog (TASK-Y5R7), by its id: the node's, no project. */
+    | "catalog-plugin"
+    /** The change of a run's pipeline that waits for the person, by the run's id. */
+    | "pipeline-change"
+    /** A plugin installed on the node (TASK-Y5R7, task 5), by its id: its one record, no project. */
+    | "installed-plugin"
+    /** A panel of a plugin (TASK-RDET part 3): `<run> <plugin> <name> <args as a query>`, by `panelWinId`. */
+    | "plugin-panel"
+    /** A skill of the project or the node in its form (`docs/skills.md`): `new`, or its ref (`project.x`, `node.x`). */
+    | "skill"
+    /** A skill an agent proposed (`docs/skills.md`, "Proposals"), by its id: the node's, no project. */
+    | "skill-proposal"
+    /** The live screen of a plugin's sidecar (the browser beside an agent), by `screenWinId`. */
+    | "screen"
+    /** An automation; `new` or an automation's id for its form; a start, `<automation>/<start>`. */
+    | "automation"
+    | "automation-form"
+    | "automation-start";
   id: string;
   project?: string;
 }
@@ -501,6 +566,7 @@ export function olderVersionOf(
 
 /** The window an address opens beside the place, or none for an address of a place. */
 export function windowOf(target: WsTarget): WinRef | undefined {
+  if ("automation" in target) return target.automation;
   if ("task" in target) {
     return {
       kind: "task",
@@ -510,6 +576,26 @@ export function windowOf(target: WsTarget): WinRef | undefined {
   }
   if ("run" in target) return { kind: "run", id: target.run, project: target.project };
   return undefined;
+}
+
+/**
+ * The runs of a task as its source lists them, and after them the runs of the node's stream tied to it that the
+ * source does not list yet: a task's tracker (GitHub) learns of a run later than the node, and until then the card
+ * offered Start for a task autostart had already begun (F34).
+ */
+export function withStreamedRuns(
+  runs: readonly string[],
+  taskKey: string,
+  sessions: readonly Session[] | undefined,
+): string[] {
+  const mine = (sessions ?? []).filter((s) => s.taskKey === taskKey);
+  // An open run is the latest one, listed or not: a task has one open run at most, and a tracker may have missed
+  // an earlier run that finished (F34).
+  const open = new Set(
+    mine.filter((s) => s.status === "running" || s.status === "waiting").map((s) => s.id),
+  );
+  const unlisted = mine.filter((s) => !runs.includes(s.id) && !open.has(s.id)).map((s) => s.id);
+  return [...runs.filter((r) => !open.has(r)), ...unlisted, ...open];
 }
 
 /**
@@ -550,6 +636,9 @@ export function systemCommentOf(c: { text: string; by?: string }): string | unde
 export const settingsHash = (project: string, section?: string): string =>
   `#/settings/${encodeURIComponent(project)}${section === undefined ? "" : `/${section}`}`;
 
+/** The address of a section of the node's settings. */
+export const nodeSettingsHash = (section: string): string => `#/node/${section}`;
+
 /** Whether a run's title is a slug of its branch (`percent-coupons-lose-a-cent-on-multi-lin`), not words. */
 export const isSlugTitle = (title: string): boolean =>
   /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(title.trim());
@@ -565,15 +654,25 @@ export function slugTaskProjects(work: readonly WorkEntry[]): string[] {
   ].sort();
 }
 
-/** The words a work entry is listed with: its task's title when the run's own is a slug and the task is known. */
+/**
+ * The words a run is shown with (F22): a run of a task whose own title is a slug of its branch is headed by the task's
+ * title, as the project lists it now, else as the run was given it; any other run by its own title.
+ */
+export function runTitleOf(
+  run: Pick<Session, "title" | "taskKey" | "taskTitle">,
+  tasks?: readonly { key: string; title: string }[],
+): string {
+  if (run.taskKey === undefined || !isSlugTitle(run.title)) return run.title;
+  const listed = tasks?.find((t) => t.key === run.taskKey)?.title.trim();
+  return listed || run.taskTitle?.trim() || run.title;
+}
+
+/** The words a work entry is listed with: its task's title when the run's own is a slug. */
 export function workTitle(
   entry: WorkEntry,
   tasks: ReadonlyMap<string, readonly { key: string; title: string }[] | undefined>,
 ): string {
-  const { run, project } = entry;
-  if (run.taskKey === undefined || !isSlugTitle(run.title)) return run.title;
-  const task = tasks.get(project)?.find((t) => t.key === run.taskKey);
-  return task?.title.trim() || run.title;
+  return runTitleOf(entry.run, tasks.get(entry.project));
 }
 
 /**
@@ -593,4 +692,21 @@ export function leftCurrentOf(route: WsRoute): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** A plugin's panel as a window's id: the run it shows, the plugin, the panel's name and its arguments. */
+export interface PluginPanelRef {
+  run: string;
+  plugin: string;
+  name: string;
+  args: Record<string, string>;
+}
+
+export const panelWinId = (r: PluginPanelRef): string =>
+  `${r.run} ${r.plugin} ${r.name} ${new URLSearchParams(r.args).toString()}`;
+
+export function panelRefOf(id: string): PluginPanelRef | undefined {
+  const [run, plugin, name, query] = id.split(" ");
+  if (!run || !plugin || !name) return undefined;
+  return { run, plugin, name, args: Object.fromEntries(new URLSearchParams(query ?? "")) };
 }

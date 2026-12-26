@@ -18,6 +18,9 @@ import {
   pauseLine,
   queueHead,
   taskOfCard,
+  tasksAfterRead,
+  tasksReader,
+  tasksReadKey,
   whenText,
 } from "@kodel-ai/ui/board-model";
 
@@ -52,7 +55,8 @@ describe("board the columns of the home", () => {
     const board = boardOf([
       {
         id: "etude",
-        autostart: ON,
+        // The node's Queue holds T-4 (TASK-NBWQ: only what it says is queued).
+        autostart: { ...ON, queue: ["T-4"] },
         sessions: [
           run("r-run", "running", 10, "T-1"),
           run("r-gate", "waiting", 20, "T-2"),
@@ -102,13 +106,12 @@ describe("board the columns of the home", () => {
     // The run of a tracker's task is headed by the task's title, not its branch's slug.
     const gh = board.running[0];
     expect(gh === undefined ? "" : cardTitle(gh)).toBe("A coupon is refused on its last valid day");
-    // The task is open again after its canceled runs: one card, the task's, which says so.
+    // The task is open again after its canceled runs: one card, the task's; the canceled run is said by its hold on
+    // hover, not in the card's words (TASK-NBWQ).
     expect(ids(board.done)).toEqual(["r-old"]);
     expect(ids(board.backlog)).toEqual(["TASK-CNCC"]);
     const cncc = board.backlog[0];
-    expect(cncc === undefined ? "" : cardNote(cncc)).toBe(
-      "waits for your approval · last run canceled",
-    );
+    expect(cncc === undefined ? "" : cardNote(cncc)).toBe("waits for your approval");
   });
 
   test("board_a_node_that_says_nothing_of_autostart_queues_nothing", () => {
@@ -162,7 +165,7 @@ describe("board the columns of the home", () => {
     const board = boardOf([
       {
         id: "p",
-        autostart: ON,
+        autostart: { ...ON, queue: ["T-3"] },
         sessions: [
           {
             ...run("r", "waiting", 1, "T-1"),
@@ -181,7 +184,8 @@ describe("board the columns of the home", () => {
     expect(taskOfCard(gate)).toBe("T-1");
     expect(cardNote(gate)).toBe("waiting for you · review");
     expect(cardNote(approval)).toBe("waits for your approval");
-    expect(cardNote(queued)).toBe("queued");
+    // A queued card says nothing its column says already (TASK-NBWQ).
+    expect(cardNote(queued)).toBe("");
   });
 
   test("e2e_left_8_a_task_that_waits_for_approval_says_it_in_the_windows_words_and_how", () => {
@@ -314,20 +318,25 @@ describe("zdxq the queue says why it does not start", () => {
     expect(cardNote(left)).toBe("no rule starts it");
   });
 
-  test("zdxq_a_stopped_queue_marks_its_cards_short", () => {
+  test("nbwq_a_queued_card_says_only_its_own_why_never_the_queues_pause", () => {
+    // The pause, Autostart off and a full place are said once, on the lane of Running (TASK-NBWQ): a card says only
+    // why the node does not take that task.
     const pause = { by: "laptop", at: 1 };
     const note = (autostart: AutostartView) => {
-      const [card] = boardOf([{ id: "p", autostart, sessions: [], tasks }]).queue;
+      const [card] = boardOf([
+        { id: "p", autostart: { ...autostart, queue: ["T-1"] }, sessions: [], tasks },
+      ]).queue;
       return card === undefined ? undefined : cardNote(card);
     };
-    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("paused");
-    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("paused");
-    expect(note({ on: false, setting: false, why: "off" })).toBe("autostart off");
-    const full = { workers: 2, max_workers: 2, runs: 1, max_runs: 3 };
-    expect(note({ ...ON, full })).toBe("waits for a place");
-    expect(note({ on: false, setting: true, why: "no pipeline loads: dev.yaml: bad" })).toBe(
-      "stopped",
-    );
+    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("");
+    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("");
+    expect(note({ on: false, setting: false, why: "off" })).toBe("");
+    const member = { key: "T-1", by: "dispatcher" as const, pinned: false, why: "after T-2" };
+    expect(note({ ...ON, members: [member] })).toBe("after T-2");
+    // Who put it in is not said on the card, whoever it was.
+    for (const by of ["person", "manager", "autostart", "dispatcher"] as const) {
+      expect(note({ ...ON, members: [{ key: "T-1", by, pinned: false }] })).toBe("");
+    }
   });
 
   test("zdxq_the_head_of_the_queue_says_who_paused_it_and_what_start_resumes", () => {
@@ -352,14 +361,15 @@ describe("zdxq the queue says why it does not start", () => {
       line: "autostart is off in the node's settings",
     });
     expect(one({ on: false, setting: false, why: "x" }).target).toBeUndefined();
-    // Dead workers: Start lifts it as it lifts a pause.
+    // Dead workers: the switch lifts it as it lifts a pause; the lane says it short, the banner in full (TASK-NBWQ).
     const dead = "3 workers in a row ended outside a wait; the node starts nothing more";
     expect(one({ on: false, setting: true, why: dead })).toMatchObject({
       paused: true,
-      line: dead,
+      line: "Paused: agents failed",
+      problem: { action: { kind: "resume" } },
     });
     // The limits.
-    expect(one({ ...ON, full: { workers: 2, max_workers: 2, runs: 1, max_runs: 3 } }).line).toBe(
+    expect(one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_open: 3 } }).line).toBe(
       "limit reached: 2 of 2 agents at work",
     );
     // Every project: the node's button, and the projects that do not start, by name.
@@ -375,6 +385,53 @@ describe("zdxq the queue says why it does not start", () => {
       paused: false,
       line: "a: paused",
     });
+  });
+
+  test("e2e_github_f3_every_project_s_board_says_why_one_project_cannot_start", () => {
+    const why =
+      "claude is not signed in for the agents' sandbox: run `kodel agent login claude` on the node's machine; nothing is started";
+    const all = queueHead(
+      [
+        {
+          id: "e2e-project",
+          autostart: {
+            on: false,
+            setting: true,
+            why,
+            stop: { kind: "blocked", line: why, command: "kodel agent login claude" },
+          },
+          sessions: [],
+        },
+      ],
+      true,
+    );
+    // The banner over the board: the whole reason, the command, and the Readiness page.
+    expect(all).toMatchObject({
+      line: "e2e-project: claude is not signed in",
+      problem_project: "e2e-project",
+      problem: {
+        long: why,
+        readiness: true,
+        action: { kind: "command", command: "kodel agent login claude" },
+      },
+    });
+    // A long reason the board cannot say in a few words is still given in full in the banner.
+    const long = queueHead(
+      [
+        {
+          id: "p",
+          autostart: { on: false, setting: true, why: `the tracker ${"x".repeat(60)} cannot` },
+          sessions: [],
+        },
+      ],
+      true,
+    );
+    expect(long.line).toBe("p: Cannot start tasks");
+    expect(long.problem?.long).toContain("the tracker");
+    // Once the cause is gone, no reason and no banner.
+    const on = queueHead([{ id: "p", autostart: { on: true, setting: true }, sessions: [] }], true);
+    expect(on.line).toBeUndefined();
+    expect(on.problem).toBeUndefined();
   });
 
   test("e2e_ux_20_a_pause_is_not_named_by_who_made_it", () => {
@@ -479,5 +536,227 @@ describe("the board beside the run's window", () => {
     expect(rule(css, ".ws-col > *")).toContain("max-width: 100%");
     expect(rule(css, ".ws-cacts")).toContain("flex-wrap: wrap");
     expect(rule(css, ".ws-cfoot")).toContain("flex-wrap: wrap");
+  });
+});
+
+describe("nbwq the Queue on the board (TASK-NBWQ)", () => {
+  test("nbwq_board_queue_is_members_in_order_with_pins_and_backlog_marks", () => {
+    const tasks = [
+      task("T-1", "todo"),
+      task("T-2", "todo"),
+      task("T-3", "todo"),
+      task("T-4", "todo"),
+    ];
+    const board = boardOf([
+      {
+        id: "p",
+        autostart: {
+          ...ON,
+          queue: ["T-3", "T-1"],
+          members: [
+            { key: "T-3", by: "person", pinned: true },
+            {
+              key: "T-1",
+              by: "dispatcher",
+              pinned: false,
+              why: "T-1 waits after T-3 (dispatcher)",
+            },
+          ],
+          why_not: { "T-2": "held by you", "T-4": "after T-9" },
+          places: { "T-4": 0, "T-2": 1 },
+        },
+        sessions: [],
+        tasks,
+      },
+    ]);
+    expect(ids(board.queue)).toEqual(["T-3", "T-1"]);
+    const [first, second] = board.queue;
+    expect(first?.kind === "task" && first.pinned).toBe(true);
+    expect(second?.kind === "task" && second.by).toBe("dispatcher");
+    expect(second && cardNote(second)).toBe("T-1 waits after T-3 (dispatcher)");
+    // The Backlog in the node's order, each card with why it is not taken; a held one says so.
+    expect(ids(board.backlog)).toEqual(["T-4", "T-2"]);
+    const [after, held] = board.backlog;
+    expect(after && cardNote(after)).toBe("after T-9");
+    expect(held?.kind === "task" && held.held).toBe("held by you");
+  });
+});
+
+describe("nbwq a held card says nothing in words", () => {
+  test("nbwq_a_hold_of_any_kind_is_the_cards_pause_icon_with_no_words_and_no_run_id", () => {
+    const note = (why: string) => {
+      const [card] = boardOf([
+        {
+          id: "p",
+          autostart: { ...ON, queue: [], why_not: { "T-1": why } },
+          sessions: [],
+          tasks: [task("T-1", "todo")],
+        },
+      ]).backlog;
+      return card === undefined
+        ? undefined
+        : { note: cardNote(card), held: card.kind === "task" ? card.held : undefined };
+    };
+    for (const why of ["held by you", "held: new task", "held: last run cancelled"]) {
+      expect(note(why)).toEqual({ note: "", held: why });
+    }
+    // What is no hold still says why.
+    expect(note("after T-2")).toEqual({ note: "after T-2", held: undefined });
+  });
+});
+
+describe("f25 a task whose pull request was closed unmerged", () => {
+  const PR_CLOSED = "held: its pull request was closed unmerged";
+
+  test("f25_the_board_matches_the_kind_of_the_hold_never_its_words", () => {
+    const [card] = boardOf([
+      {
+        id: "p",
+        autostart: { ...ON, queue: [], why_not: { "GH-7": PR_CLOSED } },
+        sessions: [],
+        tasks: [task("GH-7", "todo")],
+      },
+    ]).backlog;
+    expect(card?.kind === "task" ? card.prClosed : true).toBeUndefined();
+  });
+
+  test("f25_the_reopened_task_is_in_the_backlog_held_and_its_card_says_why_with_start_in_sight", () => {
+    const board = boardOf([
+      {
+        id: "p",
+        autostart: {
+          ...ON,
+          queue: [],
+          why_not: { "GH-7": PR_CLOSED },
+          holds: { "GH-7": "pr_closed" },
+        },
+        sessions: [run("r-7", "done", 10, "GH-7")],
+        tasks: [task("GH-7", "todo")],
+      },
+    ]);
+    // The finished run stays in Done as history; the task, open again, is a card of its own in the Backlog.
+    expect(ids(board.done)).toEqual(["r-7"]);
+    expect(ids(board.backlog)).toEqual(["GH-7"]);
+    const [card] = board.backlog;
+    expect(card?.kind === "task" ? card.prClosed : undefined).toBe(true);
+    expect(card?.kind === "task" ? card.held : undefined).toBe(PR_CLOSED);
+    expect(card === undefined ? "" : cardNote(card)).toBe("PR closed unmerged");
+    expect(card === undefined ? "" : (cardNoteHint(card) ?? "")).toContain("start it by hand");
+  });
+});
+
+describe("f25 the board reads the tasks again when the node says something new of them", () => {
+  test("f25_a_change_of_why_not_or_of_a_hold_changes_the_key_and_a_failed_read_keeps_the_rows", () => {
+    const at = (why: Record<string, string>, holds?: Record<string, string>) =>
+      tasksReadKey(
+        [
+          {
+            id: "p",
+            autostart: { ...ON, why_not: why, ...(holds === undefined ? {} : { holds }) },
+          },
+          { id: "other", autostart: { ...ON, why_not: { "X-1": "held by you" } } },
+        ],
+        ["p"],
+      );
+    const before = at(
+      { "GH-7": "held: last run ended with the task open" },
+      { "GH-7": "run_ended_open" },
+    );
+    const after = at(
+      { "GH-7": "held: its pull request was closed unmerged" },
+      { "GH-7": "pr_closed" },
+    );
+    expect(after).not.toBe(before);
+    expect(at({}, {})).toBe(at({}, {}));
+    // A project not shown does not make the board read again.
+    expect(at({ a: "b" })).not.toContain("X-1");
+
+    const rows = [task("GH-7", "todo")];
+    const read = tasksAfterRead(new Map(), "p", rows);
+    expect(read.get("p")).toEqual(rows);
+    // A read that failed keeps what was shown; with nothing shown yet it says tasks are off.
+    expect(tasksAfterRead(read, "p", undefined)).toBe(read);
+    expect(tasksAfterRead(new Map(), "p", undefined).has("p")).toBe(true);
+    const newer = [task("GH-7", "progress")];
+    expect(tasksAfterRead(read, "p", newer).get("p")).toEqual(newer);
+  });
+});
+
+describe("the board reads tasks that take longer than the runs take to change", () => {
+  /** A read of the tasks that answers when the test says. */
+  function slowReads() {
+    const pending: {
+      project: string;
+      answer: (rows: string[] | undefined) => void;
+      fail: () => void;
+    }[] = [];
+    const read = (project: string) =>
+      new Promise<string[] | undefined>((resolve, reject) => {
+        pending.push({ project, answer: resolve, fail: () => reject(new Error("down")) });
+      });
+    return { pending, read };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  test("quiet_board_keeps_a_slow_tasks_answer_while_runs_change", async () => {
+    const { pending, read } = slowReads();
+    const shown: [string, string[] | undefined][] = [];
+    const ask = tasksReader(
+      read,
+      (p, rows) => shown.push([p, rows]),
+      () => true,
+    );
+    ask("kodel");
+    // the runs change three times while the read is on its way: no second read starts, and nothing is dropped
+    ask("kodel");
+    ask("kodel");
+    ask("kodel");
+    expect(pending.length).toBe(1);
+    pending[0]?.answer(["TASK-1"]);
+    await settle();
+    expect(shown).toEqual([["kodel", ["TASK-1"]]]);
+    // the reads asked meanwhile are one more read, after the first answered
+    expect(pending.length).toBe(2);
+    pending[1]?.answer(["TASK-1", "TASK-2"]);
+    await settle();
+    expect(shown.at(-1)).toEqual(["kodel", ["TASK-1", "TASK-2"]]);
+    expect(pending.length).toBe(2);
+  });
+
+  test("quiet_board_drops_an_answer_only_for_a_project_no_longer_shown", async () => {
+    const { pending, read } = slowReads();
+    const shown: string[] = [];
+    let wanted = new Set(["kodel", "app"]);
+    const ask = tasksReader(
+      read,
+      (p) => shown.push(p),
+      (p) => wanted.has(p),
+    );
+    ask("kodel");
+    ask("app");
+    wanted = new Set(["kodel"]);
+    pending[1]?.answer(["A-1"]);
+    pending[0]?.answer(["K-1"]);
+    await settle();
+    expect(shown).toEqual(["kodel"]);
+  });
+
+  test("quiet_board_a_failed_read_shows_nothing_and_the_next_one_is_made", async () => {
+    const { pending, read } = slowReads();
+    const shown: string[][] = [];
+    const ask = tasksReader(
+      read,
+      (_p, rows) => shown.push(rows ?? []),
+      () => true,
+    );
+    ask("kodel");
+    pending[0]?.fail();
+    await settle();
+    expect(shown).toEqual([]);
+    ask("kodel");
+    expect(pending.length).toBe(2);
+    pending[1]?.answer(["TASK-1"]);
+    await settle();
+    expect(shown).toEqual([["TASK-1"]]);
   });
 });

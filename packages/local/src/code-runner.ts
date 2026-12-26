@@ -11,7 +11,12 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
   type CheckRun,
+  CI_GREEN_WAIT_S,
+  type CodeCheckVerdict,
   type CodeHost,
+  judgeCiGreen,
+  judgeConflict,
+  judgePrCurrent,
   KodelError,
   MERGE_METHODS,
   type MergeMethod,
@@ -21,10 +26,13 @@ import {
   type RunHostEffect,
 } from "@kodel-ai/pipeline-core";
 import { git, readHead } from "./git";
+import { NO_COMMIT_GRAPH } from "./git-run";
 import { githubToken } from "./github-credential";
-import type { RunHostAnswer, RunHostContext, RunHostOp } from "./host";
+import type { RunCodeTools, RunHostAnswer, RunHostContext, RunHostOp } from "./host";
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
+import { projectRemote } from "./project-remote";
 import { readPlainFile } from "./sandbox/policy";
+import { readUpstream } from "./upstream";
 import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
 
 /** The variable the push's credential helper reads the token from; set only in the environment of that push. */
@@ -53,8 +61,8 @@ export interface CodeHostRunnerOptions {
   noChecksAfterMs?: number;
 }
 
-/** What the agent's tools read of the checks of the run's head. */
-export interface CodeHostRunner {
+/** What the agent's tools read of the checks of the run's head, and the engine's checks of the code host. */
+export interface CodeHostRunner extends Pick<RunCodeTools, "checkCode"> {
   /** The work of a `pr`, `ci` or `merge` node. */
   readonly op: RunHostOp;
   /** The tail of the log of each failed check of `sha`. */
@@ -145,20 +153,22 @@ export function pushCommand(input: {
 }
 
 /**
- * The push that carries the node's token reads nothing of the run's repository but its objects. Its config, the
- * worktree's `commondir` and `config.worktree`, even the `.git` pointer, are the agent's to write, and a proxy, a CA, a
- * TLS switch or a rewrite of the address there would hand the token over (a `-c` cannot outrank a setting scoped to a
- * longer address). So the commit is pushed from an empty bare repository of the node's that borrows the run's objects
- * (`objects/info/alternates`), with the person's own git setup and `pushCommand`'s hardening on top.
+ * A push reads nothing of the run's repository but its objects. Its config, the worktree's `commondir` and
+ * `config.worktree`, even the `.git` pointer, are the agent's to write: a proxy, a CA or a TLS switch there would hand
+ * the node's token over (a `-c` cannot outrank a setting scoped to a longer address), and a `url.*.insteadOf` or
+ * `pushInsteadOf` would send the run's commits, with or without a token, to another repository (F18). So the commit is
+ * pushed from an empty bare repository of the node's that borrows the run's objects (`objects/info/alternates`), with
+ * the person's own git setup (global and system) and `pushCommand`'s hardening on top.
  */
-export async function pushWithToken(input: {
+export async function pushFromNodeRepo(input: {
   /** The run's worktree: only where its objects are is read from it. */
   cwd: string;
   branch: string;
   /** The commit to push. */
   head: string;
   pushUrl: string;
-  token: string;
+  /** The node's sign-in, for a remote it is given to (`tokenRemote`); the person's own git setup pushes otherwise. */
+  token?: string;
   timeoutMs?: number;
 }): Promise<void> {
   const out = await git(
@@ -181,12 +191,13 @@ export async function pushWithToken(input: {
     const command = pushCommand({
       branch: input.branch,
       pushUrl: input.pushUrl,
-      token: input.token,
+      ...(input.token === undefined ? {} : { token: input.token }),
       remote: input.pushUrl,
       source: input.head,
     });
+    // The run's commit-graph would come along with its objects: what is sent is read from the objects themselves.
     await git(
-      command.args,
+      [...NO_COMMIT_GRAPH, ...command.args],
       dir,
       { ...command.env, GIT_DIR: dir },
       undefined,
@@ -195,6 +206,100 @@ export async function pushWithToken(input: {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Push `HEAD` of a run's worktree to the run's branch on its remote `origin`, never with force (a code-host step, and a
+ * plugin's `ctx.run.push`), from an empty bare repository of the node's (`pushFromNodeRepo`). For an https remote on
+ * github.com the node's sign-in pushes it; any other remote is pushed with the person's own git setup. The caller has checked the
+ * branch. Returns the commit pushed; an error says why it was refused, without the token.
+ */
+export async function pushRunHead(input: {
+  cwd: string;
+  branch: string;
+  credential: (name: string) => Promise<string | undefined>;
+  /** The commit to push, read by the caller where it checked it; `HEAD` of the worktree when absent. */
+  head?: string;
+  /**
+   * Where it goes: the project's remote as the node knows it (`projectRemote`), never the worktree's own `origin`,
+   * which the run's agent may rewrite.
+   */
+  pushUrl: string;
+  /** The branch the run's work goes into: what a refusal over a workflow file is told against. */
+  baseBranch?: string;
+  /** The commit the run's work began at, for the same. */
+  base?: string;
+}): Promise<string> {
+  const head = input.head ?? (await readHead(input.cwd));
+  if (head === undefined) throw new Error("the run's worktree has no commit to push");
+  const pushUrl = input.pushUrl;
+  if (pushUrl === "") throw new Error("the project has no remote to push the run's branch to");
+  const token = tokenRemote(pushUrl) ? await input.credential("github") : undefined;
+  try {
+    // To the address the node knows, never the worktree's `origin`, and from a repository of the node's, so nothing
+    // the run's repository configures (a rewrite of the address included) takes part.
+    await pushFromNodeRepo({
+      cwd: input.cwd,
+      branch: input.branch,
+      head,
+      pushUrl,
+      ...(token === undefined ? {} : { token }),
+    });
+  } catch (error) {
+    const text = scrub(describe(error), token);
+    if (WORKFLOW_SCOPE.test(text)) {
+      throw new Error(
+        await workflowRefusal({ ...input, head, ...(token === undefined ? {} : { token }) }),
+      );
+    }
+    throw new Error(`the push of ${input.branch} was refused: ${tail(text)}`);
+  }
+  return head;
+}
+
+/** GitHub's refusal of a push that creates or changes a workflow file, by a sign-in without the `workflow` scope. */
+const WORKFLOW_SCOPE = /without [`'"]?workflow[`'"]? scope/i;
+
+/**
+ * What to do about that refusal, said to the agent and the person instead of git's words. GitHub refuses it when the
+ * branch's workflow files differ from those of the repository's default branch (or of the branch's own last push),
+ * and the node's GitHub sign-in has no `workflow` scope on purpose. Most often the base branch changed a workflow after
+ * the run's branch left it: bringing the branch up to date with the base makes the files the same again.
+ */
+export async function workflowRefusal(input: {
+  cwd: string;
+  branch: string;
+  head: string;
+  pushUrl: string;
+  token?: string;
+  baseBranch?: string;
+  base?: string;
+}): Promise<string> {
+  const said = `GitHub refused the push of ${input.branch}: the node's GitHub sign-in may not create or change workflow files (.github/workflows; it has no "workflow" scope)`;
+  const baseBranch = input.baseBranch;
+  if (baseBranch === undefined) {
+    return `${said}. Bring the branch up to date with its base branch (git fetch, then git rebase onto it) so that its workflow files are the base's, and try again; a change of a workflow file itself is pushed by a person.`;
+  }
+  const upstream =
+    input.base === undefined
+      ? undefined
+      : await readUpstream({
+          cwd: input.cwd,
+          base: input.base,
+          baseBranch,
+          head: input.head,
+          url: input.pushUrl,
+          ...(input.token === undefined ? {} : { token: input.token }),
+          timeoutMs: 30_000,
+        }).catch(() => undefined);
+  const rebase = `bring the branch up to date with ${baseBranch} (git fetch origin ${baseBranch}, then git rebase origin/${baseBranch}) and try again`;
+  if (upstream !== undefined && upstream.workflowsOwn.length > 0) {
+    return `${said}, and the run's own commits change ${upstream.workflowsOwn.join(", ")}. Such a change is pushed by a person: leave the workflow files as ${baseBranch} has them, or ask the person to push the branch.`;
+  }
+  if (upstream !== undefined && upstream.workflowsBehind.length > 0) {
+    return `${said}. ${baseBranch} changed ${upstream.workflowsBehind.join(", ")} after the run's branch left it, so the branch's copy differs from it: ${rebase}.`;
+  }
+  return `${said}. The branch's workflow files differ from those of ${baseBranch} on GitHub: ${rebase}; a change of a workflow file itself is pushed by a person.`;
 }
 
 /** Whether a push url is one the node's GitHub sign-in is given to: https on github.com. */
@@ -239,10 +344,9 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
   async function open(
     ctx: RunHostContext,
   ): Promise<{ host: OpenedCodeHost; repo: RepoRef; remoteUrl: string }> {
-    let remoteUrl: string;
-    try {
-      remoteUrl = (await git(["remote", "get-url", "origin"], ctx.cwd)).stdout.trim();
-    } catch {
+    // The project's remote as the node knows it, never the worktree's `origin`: the run's agent may rewrite that.
+    const remoteUrl = await projectRemote(o.projectRoot, env);
+    if (remoteUrl === undefined) {
       throw new Refused("the run's repository has no remote named origin to push to");
     }
     const host = await openHost(remoteUrl);
@@ -292,27 +396,22 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
   }
 
   /** Push `HEAD` of the run's worktree to the run's branch on origin. */
-  async function push(ctx: RunHostContext, branch: string): Promise<string> {
-    const head = await readHead(ctx.cwd);
-    if (head === undefined) throw new Refused("the run's worktree has no commit to push");
-    const pushUrl = (
-      await git(["remote", "get-url", "--push", "origin"], ctx.cwd).catch(() => ({ stdout: "" }))
-    ).stdout.trim();
-    const token = tokenRemote(pushUrl) ? await credential("github") : undefined;
+  async function push(ctx: RunHostContext, branch: string, baseBranch: string): Promise<string> {
     try {
-      if (token === undefined) {
-        // The person's own git setup pushes it, as they would by hand.
-        const command = pushCommand({ branch, pushUrl, source: head });
-        await git(command.args, ctx.cwd, command.env, undefined, 300_000);
-      } else {
-        await pushWithToken({ cwd: ctx.cwd, branch, head, pushUrl, token });
-      }
+      const pushUrl = await projectRemote(o.projectRoot, env, undefined, { push: true });
+      if (pushUrl === undefined)
+        throw new Error("the project has no remote named origin to push to");
+      return await pushRunHead({
+        cwd: ctx.cwd,
+        branch,
+        credential,
+        pushUrl,
+        baseBranch,
+        ...(ctx.baseCommit === undefined ? {} : { base: ctx.baseCommit }),
+      });
     } catch (error) {
-      throw new Refused(
-        `the push of ${branch} was refused: ${tail(scrub(describe(error), token))}`,
-      );
+      throw new Refused(describe(error));
     }
-    return head;
   }
 
   async function firstSubject(ctx: RunHostContext): Promise<string | undefined> {
@@ -335,7 +434,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     const defaultBranch = await host.defaultBranch(repo, o);
     const base = typeof p.base === "string" && p.base !== "" ? p.base : defaultBranch;
     const branch = await branchOf(ctx, defaultBranch, base);
-    await push(ctx, branch);
+    await push(ctx, branch, base);
     let found = await host.findPr(repo, branch, o);
     const opened = found === undefined;
     if (!found) {
@@ -398,7 +497,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       typeof effect.params.retry === "number" ? Math.max(0, Math.floor(effect.params.retry)) : 0;
     const defaultBranch = await host.defaultBranch(repo, o);
     const branch = await branchOf(ctx, defaultBranch);
-    return checksOf(retry, ctx, host, repo, await push(ctx, branch));
+    return checksOf(retry, ctx, host, repo, await push(ctx, branch, defaultBranch));
   }
 
   /** Waits for the checks of `head` and says how they went (a `ci` step); reruns the failed ones `retry` times. */
@@ -925,5 +1024,109 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       withHost(ctx, (host, repo) => host.rerunFailed(repo, sha, { signal: ctx.signal })).catch(
         toKodel,
       ),
+    checkCode,
   };
+
+  /**
+   * The engine's checks of the code host. They only read: the pull request of the run's branch and the checks of `HEAD`
+   * as the host answers now, against `HEAD` and the state of the run's worktree that the node reads itself. A refusal
+   * or an error of the host is a failed verdict with its reason; an aborted wait throws.
+   */
+  async function checkCode(
+    kind: "pr_current" | "ci_green",
+    ctx: RunHostContext,
+    params: Record<string, unknown>,
+    baseBranch: string | undefined,
+  ): Promise<CodeCheckVerdict> {
+    const failed = (reason: string): CodeCheckVerdict => ({ passed: false, reason, facts: {} });
+    if (ctx.repos !== undefined && ctx.repos.length > 0) {
+      return failed(`a check ${kind} does not run yet in a workspace of several repositories`);
+    }
+    const branch = ctx.branch;
+    if (branch === undefined || branch === "") {
+      return failed("the run has no branch of its own (it works in the repository root)");
+    }
+    try {
+      return await withHost(ctx, async (host, repo) => {
+        const o = { signal: ctx.signal };
+        const head = await readHead(ctx.cwd);
+        if (head === undefined) return failed("the run's worktree has no commit");
+        let found = await host.findPr(repo, branch, o);
+        // GitHub tells whether a pull request merges only some time after a push: a conflict read as "unknown" would
+        // pass `pr_current`, and `ci_green` would then say only that no check ran (no CI runs on a conflicted one).
+        if (found !== undefined && found.state === "open" && found.head_sha === head) {
+          // The list of pull requests never says whether one merges: the pull request itself is read at once (which
+          // also has GitHub work it out), and only an answer still unknown is waited for.
+          if (found.mergeable === null) found = (await host.getPr(repo, found.number, o)) ?? found;
+          const until = now() + mergeableWaitMs;
+          while (found.mergeable === null && now() < until) {
+            await sleep(Math.min(pollMs, Math.max(0, until - now())), ctx.signal);
+            found = (await host.getPr(repo, found.number, o)) ?? found;
+          }
+        }
+        if (kind === "pr_current") {
+          const status = await git(["status", "--porcelain", "--untracked-files=normal"], ctx.cwd, {
+            GIT_OPTIONAL_LOCKS: "0",
+          });
+          const base =
+            typeof params.base === "string" && params.base !== ""
+              ? params.base
+              : (baseBranch ?? (await host.defaultBranch(repo, o)));
+          return judgePrCurrent(
+            {
+              branch,
+              base,
+              head,
+              clean: status.stdout.trim() === "",
+              ...(found === undefined ? {} : { pr: found }),
+            },
+            params,
+          );
+        }
+        // The checks of a head nobody pushed say nothing: the run's HEAD must be what its pull request points at.
+        if (found === undefined) return failed(`the branch ${branch} has no open pull request`);
+        if (found.head_sha !== head) {
+          return failed(
+            `pull request #${found.number} points at ${found.head_sha.slice(0, 12)}, the run's HEAD is ${head.slice(0, 12)}: push the run's HEAD`,
+          );
+        }
+        // A pull request that does not merge into its base gets no CI on GitHub: its conflict, not missing checks, is
+        // what the agent must fix, and there are no logs to read.
+        const conflict = judgeConflict(found);
+        if (conflict !== undefined) return conflict;
+        const waitS = typeof params.wait_s === "number" ? params.wait_s : CI_GREEN_WAIT_S.default;
+        const started = now();
+        // A green verdict counts only when the same checks were there at the poll before: a fast workflow that is
+        // done before a slower one shows up does not make the head green.
+        let before: string | undefined;
+        for (;;) {
+          const waited = (now() - started) / 1000;
+          const answer = await host.checks(repo, head, o);
+          const names = JSON.stringify(answer.checks.map((c) => c.name).sort());
+          const judged = judgeCiGreen(head, answer, params, waited);
+          const settled = names === before;
+          before = names;
+          if (!("pending" in judged) && answer.checks.length === 0) {
+            // With `no_ci: pass` too: a pull request that does not merge is not green for having no CI.
+            // GitHub may have found the conflict only while the node waited for a first check.
+            const again = await host.getPr(repo, found.number, o).catch(() => undefined);
+            const late = again === undefined ? undefined : judgeConflict(again);
+            if (late !== undefined) return late;
+          }
+          if (!("pending" in judged) && (!judged.passed || settled)) return judged;
+          if (waited >= waitS) {
+            return {
+              passed: false,
+              reason: `the checks of ${head.slice(0, 12)} did not finish within ${waitS} s`,
+              facts: judged.facts,
+            };
+          }
+          await sleep(pollMs, ctx.signal);
+        }
+      });
+    } catch (error) {
+      if (ctx.signal.aborted) throw error;
+      return failed(`the code host could not be asked: ${describe(error)}`);
+    }
+  }
 }

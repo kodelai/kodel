@@ -9,6 +9,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
+import { openScreenWindow } from "./live-screen-model";
 import { PortsSection } from "./ports";
 import {
   aheadWords,
@@ -81,9 +82,26 @@ function NodeName(props: { place: WorkspacePlace }) {
 }
 
 /** The line under a feed's header: where its working copy is. Nothing while it is read or where the node has none. */
-export function WhereLine(props: { project: string; ws: string; open?: boolean }) {
+export function WhereLine(props: {
+  project: string;
+  ws: string;
+  open?: boolean;
+  /** What else works beside it (the browser's status line), at the end of the line. */
+  aside?: ComponentChildren;
+}) {
   const state = useWorkspacePlace(props.project, props.ws);
-  if (state === undefined) return null;
+  const aside =
+    props.aside === undefined || props.aside === null || props.aside === false ? null : (
+      <span class="wh-aside">{props.aside}</span>
+    );
+  if (state === undefined) {
+    return aside === null ? null : (
+      <div class="wh-line" id="wh-line" data-ws={props.ws}>
+        <span class="ws-sp" />
+        {aside}
+      </div>
+    );
+  }
   if ("gone" in state) {
     return (
       <div class="wh-line" id="wh-line" data-ws={props.ws} data-state="gone">
@@ -128,6 +146,7 @@ export function WhereLine(props: { project: string; ws: string; open?: boolean }
           </span>
         ) : null}
       </button>
+      {aside}
     </div>
   );
 }
@@ -269,12 +288,141 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
               </span>
             </button>
           ) : null}
+          {/* No shell in the project's own checkout: it is the person's, reached on the node's machine. */}
+          {place.machine.kind === "checkout" ? null : (
+            <TerminalTile project={props.project} ws={props.ws} />
+          )}
+          <BrowserTiles project={props.project} ws={props.ws} />
         </div>
       ) : (
-        <p class="ws-faint wh-note">
-          This node serves where it works only: no files or history to read here.
-        </p>
+        <>
+          <div class="wh-open">
+            <BrowserTiles project={props.project} ws={props.ws} />
+          </div>
+          <p class="ws-faint wh-note">
+            This node serves where it works only: no files or history to read here.
+          </p>
+        </>
       )}
     </div>
+  );
+}
+
+/**
+ * A shell in the workspace (TASK-7GGE), beside Files and History: it opens the Terminal window, which opens a shell
+ * where none runs. Only where the window can reach one (a WebSocket of the node).
+ */
+function TerminalTile(props: { project: string; ws: string }) {
+  const platform = usePlatform();
+  const api = useClient();
+  const [busy, setBusy] = useState(false);
+  if (platform.voiceSocket === undefined) return null;
+  // The press is the person's ask for a shell: one is opened where none runs, then the window shows it. A refusal
+  // (the terminal off, an old node) is said in the window, where the person opens a shell by hand.
+  const press = async () => {
+    setBusy(true);
+    try {
+      const shells = await api.workspaceTerminals(props.ws, props.project).catch(() => undefined);
+      if (
+        shells !== undefined &&
+        !shells.some((t) => t.state === "running" || t.state === "starting")
+      ) {
+        await api.openWorkspaceTerminal(props.ws, undefined, props.project).catch(() => undefined);
+      }
+    } finally {
+      setBusy(false);
+      openWorkspaceWindow(props.project, props.ws, "terminal");
+    }
+  };
+  return (
+    <button
+      type="button"
+      class="ws-btn wh-big"
+      id="wh-terminal"
+      disabled={busy}
+      onClick={() => void press()}
+    >
+      <Icon name="terminal" size={15} />
+      <span>
+        <b>Terminal</b>
+        <span class="ws-faint">a shell in its sandbox</span>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * The browser the workspace's sessions share (a plugin's `sidecar.scope: "workspace"`), beside Files and History: a dot
+ * says whether it runs; a press opens it in a panel, where a stopped one is started.
+ */
+function BrowserTiles(props: { project: string; ws: string }) {
+  const api = useClient();
+  const [screens, setScreens] =
+    useState<
+      {
+        plugin: string;
+        title: string;
+        running: boolean;
+        missing?: string;
+        need?: "install" | "turn_on" | "download" | "settings";
+      }[]
+    >();
+  useEffect(() => {
+    let gone = false;
+    const load = () =>
+      api
+        .workspaceScreens(props.ws, props.project)
+        .then((s) => {
+          if (!gone) setScreens(s);
+        })
+        .catch(() => {
+          if (!gone) setScreens([]);
+        });
+    void load();
+    // It starts and stops without this panel (a session's call, its idle time): looked at again now and then.
+    const every = setInterval(() => void load(), 5_000);
+    return () => {
+      gone = true;
+      clearInterval(every);
+    };
+  }, [props.project, props.ws]);
+  return (
+    <>
+      {(screens ?? []).map((s) => (
+        <button
+          type="button"
+          class="ws-btn wh-big"
+          id={`wh-screen-${s.plugin}`}
+          key={s.plugin}
+          data-plugin={s.plugin}
+          onClick={() =>
+            openScreenWindow(
+              {
+                where: { project: props.project, workspace: props.ws },
+                plugin: s.plugin,
+                title: s.title,
+              },
+              { apart: true },
+            )
+          }
+        >
+          <Icon name="globe" size={15} />
+          <span>
+            <b>{s.title}</b>
+            <span class={`ls-state t-${s.running ? "on" : s.need ? "warn" : "off"}`}>
+              {s.running
+                ? "Running"
+                : s.need === "turn_on"
+                  ? "Off here"
+                  : s.need === "settings"
+                    ? "Held back"
+                    : s.need
+                      ? "Not installed"
+                      : "Stopped"}
+            </span>
+          </span>
+        </button>
+      ))}
+    </>
   );
 }

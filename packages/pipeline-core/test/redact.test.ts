@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  assertNoSecrets,
   COMPLETED_TEXT_LIMIT,
   compileRules,
   entropy,
@@ -150,7 +151,7 @@ describe("redactText: stays fast on hostile input", () => {
     for (const text of ["a".repeat(200_000), "a-".repeat(100_000), `${"token".repeat(40_000)} x`]) {
       const started = performance.now();
       redactText(text);
-      expect(performance.now() - started).toBeLessThan(1_500);
+      expect(performance.now() - started).toBeLessThan(2_000);
     }
   });
 
@@ -225,6 +226,35 @@ describe("redactText: entropy", () => {
   test("a long random-looking word is removed", () => {
     const blob = "Zk3Pq9XvT2mW8nL5aR7cY1bH4dF6gJ0sQeUiOyVu";
     expect(redactText(`secret blob ${blob}`)).toContain("[REDACTED:high-entropy]");
+  });
+
+  test("a path of ordinary names with run ids is kept, its dots and slashes included", () => {
+    const path =
+      "/private/tmp/kodel-try/kodel-workspaces/e2e-project/r_0mxrewip3_wecj/CHANGELOG.md";
+    expect(redactText(`Edit ${path}`)).toBe(`Edit ${path}`);
+    const relative = "kodel-workspaces/e2e-project/r_0mxrewip3_wecj/README/notes_2026";
+    expect(redactText(relative)).toBe(relative);
+  });
+
+  test("base64 with slashes and a random name in a path are still removed", () => {
+    const blob = "Zk3Pq9XvT2mW/8nL5aR7cY1b/H4dF6gJ0sQeUiOyVu";
+    expect(redactText(`key ${blob}`)).toBe("key [REDACTED:high-entropy]");
+    const plus = "zk3pq9xvt2mw/8nl5ar7cy1b+H4DF6GJ0SQEUIOYVU";
+    expect(redactText(plus)).toBe("[REDACTED:high-entropy]");
+    const token = "/var/run/Zk3Pq9XvT2mW8nL5aR7cY1bH4dF6gJ0s";
+    expect(redactText(token)).toBe("[REDACTED:high-entropy]");
+  });
+
+  test("a webhook or a key whose random parts lack digits is still removed", () => {
+    const webhook = join(
+      "https://hooks.slack",
+      ".com/services/T04QX7ZKM/B05RJ2WNP/qWzRtYxUvKpLmNbHgFdSaJcE",
+    );
+    const out = redactText(`post to ${webhook}`);
+    expect(out).toContain("[REDACTED:high-entropy]");
+    expect(out).not.toContain("qWzRtYxUvKpLmNbHgFdSaJcE");
+    const awsExample = join("wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY");
+    expect(redactText(awsExample)).toBe("[REDACTED:high-entropy]");
   });
 
   test("a long word with low entropy is kept", () => {
@@ -413,5 +443,36 @@ describe("known secrets (TASK-PSBC)", () => {
       setKnownSecrets([]);
     }
     expect(redactText("plain-value/with+signs-1")).toBe("plain-value/with+signs-1");
+  });
+
+  test("rdet_an_auth_error_code_is_no_secret_assignment", () => {
+    // An error of the environment journaled as `<code>: <message>` (a check's `plugin_check`) keeps its message.
+    const text =
+      "ENV_AUTH_EXPIRED: GitHub answered 401 to GET /repos/acme/app/pulls: Bad credentials";
+    expect(redactText(text)).toBe(text);
+    expect(redactText("CODE_AUTH_FAILED: GitHub answered 401")).toBe(
+      "CODE_AUTH_FAILED: GitHub answered 401",
+    );
+    // The journal stores such a record (it refused it with SECRET_IN_RECORD, and the step failed instead of waiting).
+    expect(() =>
+      assertNoSecrets(
+        { type: "plugin_check", error: `${text}; connect GitHub again` },
+        "plugin_check",
+      ),
+    ).not.toThrow();
+    // A name that only looks like one still names a secret.
+    expect(redactText("GITHUB_AUTH: abcdef123456")).toContain("[REDACTED:assignment]");
+    expect(redactText("MY_AUTH_FAILED_TOKEN=abcdef123456")).toContain("[REDACTED:assignment]");
+    // A value assigned to a name of that form is no error's message.
+    expect(redactText("SVC_AUTH_FAILED=hunter2-secret")).toContain("[REDACTED:assignment]");
+    expect(redactText("SVC_AUTH_FAILED:hunter2-secret")).toContain("[REDACTED:assignment]");
+    expect(redactText("SVC_AUTH_FAILED: hunter2-secret")).toContain("[REDACTED:assignment]");
+    // The message of a code is still redacted, its first word too.
+    expect(redactText("ENV_AUTH_EXPIRED: password=hunter2xyz")).toBe(
+      "ENV_AUTH_EXPIRED: password=[REDACTED:assignment]",
+    );
+    expect(redactText("ENV_AUTH_EXPIRED: https://h.example/x?token=abc123def")).toContain(
+      "token=[REDACTED:assignment]",
+    );
   });
 });

@@ -28,7 +28,7 @@ export function modelMatches(requested: string, observed: string): boolean {
 const segments = (id: string): string[] =>
   id
     .toLowerCase()
-    .replace(/\[[^\]]*\]$/, "")
+    .replace(/\[[^[\]]*\]$/, "")
     .split(/[-:]/)
     .filter((part) => part !== "");
 

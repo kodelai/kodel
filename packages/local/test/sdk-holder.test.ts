@@ -1126,4 +1126,149 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
     world.signal();
     await world.done;
   });
+
+  describe("files with a message", () => {
+    const file = (name: string, kind: "image" | "file" = "image") => ({
+      id: "a".repeat(32),
+      name,
+      mime: kind === "image" ? "image/png" : "application/octet-stream",
+      kind,
+      path: `kw-1/${"a".repeat(32)}/${name}`,
+      source: `/state/chat-files/p/kw-1/${"a".repeat(32)}.bin`,
+    });
+    const sends = (w: World) => w.adapter.calls.filter((c) => c.kind === "send");
+
+    test("send_attachments_idle_worker", async () => {
+      const world = start({
+        attachments: true,
+        turns: [{ steps: [{ kind: "wait", ms: 20 }] }, { steps: [] }],
+      });
+      await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+      const client = world.connect();
+      await eventually(() => client.welcome !== undefined);
+      expect(client.welcome?.attachments).toBe(true);
+      // files alone: no words, and the message still begins a turn
+      client.write(encodeSend({ text: "", attachments: [file("image.png")] }));
+      await eventually(() => ofType(world.feed(), "message.person").length === 1);
+      expect(client.sent.at(-1)?.bytes).toBeGreaterThan(0);
+      const call = sends(world).at(-1);
+      expect(call).toMatchObject({ kind: "send", text: "" });
+      expect(call?.kind === "send" && call.files?.[0]).toMatchObject({
+        name: "image.png",
+        kind: "image",
+        source: file("image.png").source,
+        copy: join(base, ".kodel", "chat-files", file("image.png").path),
+      });
+      // the feed has the name, never a path or the original; the window gets the file by its id
+      const said = ofType(world.feed(), "message.person")[0];
+      expect(said?.text).toBe("Attached: image.png");
+      expect(said?.files).toEqual([
+        { id: "a".repeat(32), name: "image.png", mime: "image/png", kind: "image" },
+      ]);
+      expect(world.feedText()).not.toContain("chat-files");
+      world.signal();
+      await world.done;
+    });
+
+    test("send_attachments_first_turn: a continued conversation gets its files with the first turn, words or none", async () => {
+      const world = start(
+        { attachments: true, turns: [{ steps: [] }] },
+        {
+          prompt: "",
+          sdk: { person_first: true, files: [file("notes.txt", "file")] },
+        },
+      );
+      await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+      const call = sends(world)[0];
+      expect(call).toMatchObject({ kind: "send", text: "" });
+      expect(call?.kind === "send" && call.files?.[0]).toMatchObject({
+        name: "notes.txt",
+        kind: "file",
+        source: file("notes.txt").source,
+        copy: join(base, ".kodel", "chat-files", file("notes.txt", "file").path),
+      });
+      expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["person"]);
+      expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([
+        "Attached: notes.txt",
+      ]);
+      expect(world.feedText()).not.toContain("chat-files");
+      world.signal();
+      await world.done;
+    });
+
+    test("send_attachments_queued", async () => {
+      const world = start({
+        attachments: true,
+        turns: [{ steps: [{ kind: "hang" }] }, { steps: [] }],
+      });
+      await eventually(() => world.feed().some((e) => e.type === "turn.started"));
+      const client = world.connect();
+      await eventually(() => client.welcome !== undefined);
+      client.write(encodeSend({ text: "see", attachments: [file("a.txt", "file")] }));
+      await eventually(() => client.sent.length === 1);
+      expect(ofType(world.feed(), "message.person")).toHaveLength(0);
+      client.write(encodeInterrupt());
+      await eventually(() => ofType(world.feed(), "message.person").length === 1);
+      expect(ofType(world.feed(), "message.person")[0]?.text).toBe("see\nAttached: a.txt");
+      expect(sends(world).at(-1)).toMatchObject({
+        text: "see",
+        files: [expect.objectContaining({ name: "a.txt", kind: "file" })],
+      });
+      world.signal();
+      await world.done;
+    });
+
+    test("send_attachments_steer_taken", async () => {
+      const taking = start({
+        attachments: true,
+        capabilities: { steer: true },
+        steer: "take",
+        turns: [{ steps: [{ kind: "hang" }] }],
+      });
+      await eventually(() => taking.feed().some((e) => e.type === "turn.started"));
+      const one = taking.connect();
+      await eventually(() => one.welcome !== undefined);
+      one.write(encodeSend({ text: "now", attachments: [file("b.png")] }));
+      await eventually(() => ofType(taking.feed(), "message.person").length === 1);
+      expect(taking.adapter.calls.find((c) => c.kind === "steer")).toMatchObject({
+        files: [expect.objectContaining({ name: "b.png" })],
+      });
+      expect(ofType(taking.feed(), "message.person")[0]?.text).toBe("now\nAttached: b.png");
+      taking.signal();
+      await taking.done;
+    });
+
+    test("send_attachments_steer_refused_goes_to_the_queue", async () => {
+      // refused by the engine: it waits, files and all
+      const refusing = start({
+        attachments: true,
+        capabilities: { steer: true },
+        steer: "refuse",
+        turns: [{ steps: [{ kind: "hang" }] }],
+      });
+      await eventually(() => refusing.feed().some((e) => e.type === "turn.started"));
+      const two = refusing.connect();
+      await eventually(() => two.welcome !== undefined);
+      two.write(encodeSend({ text: "later", attachments: [file("c.png")] }));
+      await eventually(() => refusing.adapter.calls.some((c) => c.kind === "steer"));
+      two.write(encodeInterrupt());
+      await eventually(() => ofType(refusing.feed(), "message.person").length === 1);
+      expect(sends(refusing).at(-1)).toMatchObject({
+        files: [expect.objectContaining({ name: "c.png" })],
+      });
+      refusing.signal();
+      await refusing.done;
+    });
+
+    test("old_holder_without_attachments_refuses", async () => {
+      // An engine that takes none: the welcome says nothing, which is how the node knows to refuse.
+      const world = start({ turns: [{ steps: [{ kind: "wait", ms: 20 }] }] });
+      await eventually(() => world.lines.includes("ready"));
+      const client = world.connect();
+      await eventually(() => client.welcome !== undefined);
+      expect(client.welcome?.attachments).toBeUndefined();
+      world.signal();
+      await world.done;
+    });
+  });
 });

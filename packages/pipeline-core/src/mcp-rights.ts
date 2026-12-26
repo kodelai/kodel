@@ -19,6 +19,8 @@ export const MCP_RIGHTS = [
   "start",
   "stop",
   "commands",
+  "queue",
+  "queue_settings",
   "cancel",
   "exec",
   "force",
@@ -61,7 +63,7 @@ export const MCP_RIGHT_INFO: readonly McpRightInfo[] = [
   },
   {
     id: "propose",
-    label: "Propose pipelines and plugins",
+    label: "Propose pipelines, plugins and settings",
     description: "They wait for you to accept them.",
   },
   {
@@ -79,6 +81,20 @@ export const MCP_RIGHT_INFO: readonly McpRightInfo[] = [
     id: "commands",
     label: "Run the project's commands",
     description: "The commands named in the project's settings.",
+  },
+  {
+    id: "queue",
+    label: "Manage the Queue",
+    description:
+      "Put tasks in the Queue, pin and hold them, change Autostart and turn the Dispatcher on or off.",
+  },
+  {
+    id: "queue_settings",
+    label: "Change the Dispatcher's rules",
+    description: "Its engine, model, effort and rules, with your words of the chat.",
+    more: true,
+    warning:
+      "Whoever has this token can change what the Dispatcher's agent is told and what its calls cost.",
   },
   {
     id: "cancel",
@@ -124,6 +140,11 @@ export const MCP_TOOL_RIGHTS: Readonly<Record<string, McpRight>> = {
   task_publish: "tasks",
   pipeline_propose_change: "propose",
   manager_propose_plugin: "propose",
+  skill_propose_change: "propose",
+  skill_read: "see",
+  settings_docs: "see",
+  settings_get: "see",
+  settings_propose_change: "propose",
   pipeline_decide_gate: "gates",
   pipeline_accept_change: "gates",
   pipeline_answer_question: "gates",
@@ -138,6 +159,8 @@ export const LOCAL_ONLY_TOOLS: readonly string[] = [
   "show_tasks",
   "show_inbox",
   "show_plugin_proposal",
+  "show_settings_proposal",
+  "show_skill_proposal",
   "debug_sleep",
 ];
 

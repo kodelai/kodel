@@ -20,6 +20,7 @@ import {
   showAttempt,
   stepLabel,
 } from "@kodel-ai/run-feed";
+import { sameVisit } from "./plugin-step-feed-model";
 
 /** The id of a step's card in the feed, as `runCards` of `@kodel-ai/run-feed` names it. */
 export const cardIdOf = (runId: string, step: Pick<RunStep, "slug" | "attempt">): string =>
@@ -50,8 +51,24 @@ export interface TaskAsk {
 export type FeedItem =
   | { kind: "ask"; ask: TaskAsk }
   | { kind: "entry"; entry: FeedEntry }
-  | { kind: "card"; card: StepCard; log: FeedEntry[] }
+  | {
+      kind: "card";
+      /** The card's attempt: for a visit, its latest. */
+      card: StepCard;
+      log: FeedEntry[];
+      /**
+       * The attempts of one visit of a plugin's step, in order, when it has more than one: they are one card, which
+       * keeps the id of the first so its place and its open state stay when the next attempt comes.
+       */
+      visit?: VisitAttempt[];
+    }
   | { kind: "system"; line: SystemLine };
+
+/** One attempt of a visit's card. */
+export interface VisitAttempt {
+  card: StepCard;
+  log: FeedEntry[];
+}
 
 const ACTIVE = new Set(["running", "waiting"]);
 const isActive = (s: RunStep) => ACTIVE.has(s.status);
@@ -77,7 +94,9 @@ export const isAgentStep = (step: RunStep): boolean => holderLabel(step) === "ag
 export function stepCards(run: RunView): StepCard[] {
   const cards: StepCard[] = [];
   for (const step of run.steps) {
-    if (step.status === "pending" || step.status === "skipped") continue;
+    // A step skipped before it began is on the rail only; an attempt that began and was skipped (TASK-S8RK) keeps its card.
+    if (step.status === "pending" || (step.status === "skipped" && step.startedAt === undefined))
+      continue;
     const human = step.holder?.kind === "human";
     const at =
       human && !isActive(step)
@@ -241,8 +260,78 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     }
     return { kind: "entry", entry };
   });
-  return [...top, ...rest];
+  return [...top, ...visits(rest)];
 }
+
+/**
+ * The attempts of one visit of a plugin's step as one card (`sameVisit`): a later attempt joins the card of the first,
+ * which stays where it stood.
+ */
+export function visits(items: FeedItem[]): FeedItem[] {
+  const out: FeedItem[] = [];
+  const open = new Map<string, Extract<FeedItem, { kind: "card" }>>();
+  for (const item of items) {
+    if (item.kind !== "card") {
+      out.push(item);
+      continue;
+    }
+    const at = `${item.card.runId}:${item.card.step.slug}`;
+    const prev = open.get(at);
+    // Only the card of a plugin's step an agent works draws a visit: another holder keeps a card of its own.
+    if (
+      prev !== undefined &&
+      sameVisit(prev.card.step, item.card.step) &&
+      holderLabel(prev.card.step) === "agent" &&
+      holderLabel(item.card.step) === "agent"
+    ) {
+      prev.visit = [
+        ...(prev.visit ?? [{ card: prev.card, log: prev.log }]),
+        { card: item.card, log: item.log },
+      ];
+      prev.card = item.card;
+      prev.log = item.log;
+      continue;
+    }
+    const own = { ...item };
+    open.set(at, own);
+    out.push(own);
+  }
+  return out;
+}
+
+/**
+ * The latest attempt of a visit as its header counts it: from the first attempt's start, with the time, tokens and
+ * cost of all its attempts.
+ */
+export function visitStep(steps: readonly RunStep[]): RunStep | undefined {
+  const first = steps[0];
+  const last = steps.at(-1);
+  if (first === undefined || last === undefined || steps.length === 1) return last;
+  const sum = (pick: (m: NonNullable<RunStep["metrics"]>) => number | undefined) => {
+    const all = steps.map((s) => (s.metrics === undefined ? undefined : pick(s.metrics)));
+    return all.every((n) => n === undefined)
+      ? undefined
+      : all.reduce<number>((a, n) => a + (n ?? 0), 0);
+  };
+  const metrics = { ...last.metrics };
+  for (const [key, v] of [
+    ["durationMs", sum((m) => m.durationMs)],
+    ["tokens", sum((m) => m.tokens)],
+    ["costUsd", sum((m) => m.costUsd)],
+  ] as const) {
+    if (v === undefined) delete metrics[key];
+    else metrics[key] = v;
+  }
+  return {
+    ...last,
+    ...(first.startedAt === undefined ? {} : { startedAt: first.startedAt }),
+    ...(last.metrics === undefined && Object.keys(metrics).length === 0 ? {} : { metrics }),
+  };
+}
+
+/** The id of a feed item's card: a visit keeps the id of its first attempt. */
+export const visitIdOf = (item: Extract<FeedItem, { kind: "card" }>): string =>
+  item.visit?.[0]?.card.entry.id ?? item.card.entry.id;
 
 // Words and numbers.
 
@@ -261,7 +350,7 @@ export function toolLabel(raw: string): string {
   if (!name) return "tool";
   const known = TOOL_WORDS[name];
   if (known) return known;
-  const mcp = /^mcp__(.+?)__(.+)$/i.exec(name);
+  const mcp = mcpParts(name);
   if (mcp) {
     const server = mcp[1] ?? "";
     const tool = server === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : (mcp[2] ?? "");
@@ -414,6 +503,12 @@ export interface RailItem {
   current: boolean;
   /** Not started yet: nothing to scroll to. */
   todo: boolean;
+  /** Ran before and comes again on the run's route: it may be marked to be skipped on that entry. */
+  ahead?: boolean;
+  /** No mark can skip it (a gate, a join, no plain edge): the rail offers none. */
+  noSkip?: boolean;
+  /** A person marked the step to be skipped when the run comes to it (TASK-S8RK): the reason. */
+  skipMark?: string;
 }
 
 export function railOf(run: RunView, now: number): RailItem[] {
@@ -450,6 +545,9 @@ export function railOf(run: RunView, now: number): RailItem[] {
       meta,
       current: live && step === cur && isActive(step),
       todo: step.status === "pending",
+      ...(step.ahead === true && live ? { ahead: true } : {}),
+      ...(step.noSkip === true ? { noSkip: true } : {}),
+      ...(step.skipMark === undefined ? {} : { skipMark: step.skipMark.reason }),
     };
   });
 }
@@ -466,6 +564,8 @@ export interface RunChanges {
   /** Files the node counted but did not list. */
   more: number;
   note?: string;
+  /** The node could not read the run's changes: an empty list then says nothing. */
+  unreadable?: boolean;
 }
 
 /**
@@ -481,26 +581,40 @@ export function runChangesOf(detail: GateDetail | undefined): RunChanges | undef
       return {
         files: c.files.map(([path, lines]) => ({ path, lines })),
         more: Math.max(0, c.totalFiles - c.files.length),
+        ...(c.note === undefined ? {} : { note: c.note }),
       };
     case "none":
-      return { files: [], more: 0 };
+      return { files: [], more: 0, ...(c.note === undefined ? {} : { note: c.note }) };
     case "no_repo":
-      return { files: [], more: 0, note: "This project is not a git repository." };
+      return {
+        files: [],
+        more: 0,
+        note: "This project is not a git repository.",
+        unreadable: true,
+      };
     default:
-      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}` };
+      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}`, unreadable: true };
   }
+}
+
+/** The server and the tool of `mcp__<server>__<tool>`: `[name, server, tool]`. */
+function mcpParts(name: string): [string, string, string] | undefined {
+  if (!/^mcp__/i.test(name)) return undefined;
+  const at = name.indexOf("__", 6);
+  if (at < 0 || at + 2 >= name.length) return undefined;
+  return [name, name.slice(5, at), name.slice(at + 2)];
 }
 
 /** A shell line that only decides a gate (`kodel gate approve <run> …`): the window has the buttons for that. */
 const DECISION_HINT =
-  /^(?:(?:node|bun|bunx|npx)\s+)?\S*kodel(?:\.js)?\s+(?:--?[\w-]+(?:[ =]\S+)?\s+)*gate\s+(?:approve|reject)\b/;
+  /^(?:(?:node|bun|bunx|npx)\s+)?\S*kodel(?:\.js)?\s+(?:-[\w-]+(?:=\S+| (?!-)\S+)?\s+)*gate\s+(?:approve|reject)\b/;
 
 const isDecisionHint = (line: string): boolean =>
   DECISION_HINT.test(
     line
       .trim()
       .replace(/^(?:[-*+]\s+|>\s*)/, "")
-      .replace(/^`+|`+$/g, "")
+      .replace(/^`+|(?<!`)`+$/g, "")
       .replace(/^\$\s*/, "")
       .trim(),
   );
@@ -754,6 +868,14 @@ export function idleAgentStep(run: RunView): RunStep | null {
   return cur?.status === "running" && cur.agentStopped !== undefined ? cur : null;
 }
 
+/**
+ * Whether the pause at `node` waits for the person to fix a plugin's environment (`ENV_*`): no check failed, so there
+ * is nothing to override; Resume, once it is fixed, or a skip goes on (TASK-RDET part 6).
+ */
+export function pausedForEnvironment(run: RunView | undefined, node: string): boolean {
+  return run?.steps.findLast((s) => s.slug === node)?.plugin?.env !== undefined;
+}
+
 /** `Waiting for you · the agent stopped (17:37)`: what an idle agent's step and the run say. */
 export function agentStoppedWords(step: RunStep): string {
   const at = clockOf(step.agentStopped);
@@ -796,7 +918,7 @@ export function openByDefault(
 /** The first and last lines of a long output: a card shows the tail. */
 export function tail(text: string | undefined, max = 30): string {
   if (!text) return "";
-  const all = text.replace(/\s+$/, "").split("\n");
+  const all = text.trimEnd().split("\n");
   return all.length <= max ? all.join("\n") : ["…", ...all.slice(-max)].join("\n");
 }
 
@@ -909,7 +1031,7 @@ export function toolSummary(tool: string, preview: string): { text: string; raw?
   const body = trimmed.replace(/^[A-Za-z0-9_.:-]+:\s*(?=[{[])/, "");
   if (!/^[{[]/.test(body)) return { text: trimmed };
   const fields = stringFields(body);
-  const mcp = /^mcp__(.+?)__(.+)$/i.exec(tool.trim()) ?? /^(kodel)[.](.+)$/i.exec(tool.trim());
+  const mcp = mcpParts(tool.trim()) ?? /^(kodel)[.](.+)$/i.exec(tool.trim());
   const kodelTool =
     mcp && mcp[1] === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : undefined;
   const known = kodelTool === undefined ? undefined : KODEL_SUMMARY[kodelTool];

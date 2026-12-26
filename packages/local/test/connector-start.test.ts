@@ -11,12 +11,11 @@ let state: string;
 const env = () => ({ ...process.env, KODEL_STATE_DIR: state });
 const host = () => new LocalPipelineHost({ root: dir, heartbeatMs: 0, environment: env() });
 
-const pipeline = (servers: string) =>
+const pipeline = (tools: string) =>
   [
     "version: 1",
     "name: dev",
-    "mcp:",
-    `  servers: ${servers}`,
+    `tools: ${tools}`,
     "nodes:",
     "  - slug: write",
     "    kind: agent",
@@ -39,7 +38,7 @@ afterEach(async () => {
 
 describe("yx58 the start of a run that asks for connectors", () => {
   test("yx58_a_required_connector_not_available_refuses_the_start", async () => {
-    await writeFile(join(dir, ".kodel", "pipelines", "dev.yaml"), pipeline("[{ name: github }]"));
+    await writeFile(join(dir, ".kodel", "pipelines", "dev.yaml"), pipeline('["mcp.github.*"]'));
     const refused = await host()
       .start({ pipeline: "dev", task: "t", restart: false })
       .catch((e: unknown) => e);
@@ -54,9 +53,39 @@ describe("yx58 the start of a run that asks for connectors", () => {
   test("yx58_an_optional_connector_never_stops_a_start", async () => {
     await writeFile(
       join(dir, ".kodel", "pipelines", "dev.yaml"),
-      pipeline("[{ name: github, optional: true }]"),
+      pipeline("[{ use: mcp.github.*, optional: true }]"),
     );
     const started = await host().start({ pipeline: "dev", task: "t", restart: false });
     expect(started.status).toBe("started");
+  });
+});
+
+describe("papi5 the start of a run and the implicit grant", () => {
+  test("papi5_a_step_without_tools_never_stops_a_start", async () => {
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "dev.yaml"),
+      [
+        "version: 1",
+        "name: dev",
+        "nodes:",
+        "  - slug: write",
+        "    kind: agent",
+        "    prompt: x",
+        "",
+      ].join("\n"),
+    );
+    const started = await host().start({ pipeline: "dev", task: "t", restart: false });
+    expect(started.status).toBe("started");
+  });
+
+  test("papi5_a_required_plugin_not_available_refuses_the_start", async () => {
+    await writeFile(join(dir, ".kodel", "pipelines", "dev.yaml"), pipeline('["wiki.search"]'));
+    const refused = await host()
+      .start({ pipeline: "dev", task: "t", restart: false })
+      .catch((e: unknown) => e);
+    expect((refused as KodelError).code).toBe("CONNECTOR_UNAVAILABLE");
+    expect((refused as KodelError).details).toEqual({
+      connectors: [{ name: "wiki", status: "not_configured" }],
+    });
   });
 });

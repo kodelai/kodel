@@ -32,7 +32,9 @@ describe("tokens", () => {
     const store = new TokenStore(dir);
     const { token, info } = await store.add({ name: "laptop", rights: ["see"], projects: "all" });
     expect(token.startsWith("kodel_")).toBe(true);
-    expect(await readFile(join(dir, "tokens.json"), "utf8")).not.toContain(token.split("_")[2]);
+    expect(await readFile(join(dir, "tokens.json"), "utf8")).not.toContain(
+      token.slice(token.indexOf("_", "kodel_".length) + 1),
+    );
     expect(await store.verify(token)).toMatchObject({
       id: info.id,
       rights: ["see"],

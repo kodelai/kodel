@@ -16,6 +16,9 @@ import {
 import {
   type Caller,
   ChoiceNeeded,
+  type ConnectorAccess,
+  type ConnectorStatus,
+  connectorsUnavailableError,
   type Effort,
   type ForcedWarning,
   KodelError,
@@ -65,6 +68,8 @@ export interface ManualStartHost extends GatherHostPort {
     workdir?: { path: string };
   }>;
   withWorkerStartLock?<T>(fn: () => Promise<T>): Promise<T>;
+  /** The connectors a new run of `pipeline` needs and cannot have now; absent where none are kept. */
+  blockingConnectors?(pipeline: string): Promise<ConnectorAccess[]>;
 }
 
 /** What the caller's tracker says about the task, as the start needs it. */
@@ -132,7 +137,13 @@ export interface ManualWarning {
   counts?: Extract<StartWarning, { why: "full" }>["counts"];
 }
 
-export type ManualRefusalWhy = ForcedWarning | "has_run" | "done" | "not_ready" | "agent_failed";
+export type ManualRefusalWhy =
+  | ForcedWarning
+  | "has_run"
+  | "done"
+  | "not_ready"
+  | "agent_failed"
+  | "connectors";
 
 export type ManualStartResult =
   | {
@@ -156,6 +167,8 @@ export type ManualStartResult =
       run_id?: string;
       /** The lock is held by another start: try again. */
       retry?: true;
+      /** `connectors`: the connectors the pipeline needs and cannot have, and why each (F33 of the GitHub e2e). */
+      connectors?: { name: string; status: ConnectorStatus }[];
     };
 
 const messageOf = (error: unknown): string =>
@@ -171,8 +184,8 @@ export function warningOf(
     const c = warning.counts;
     const bound = limits === undefined ? "max_agents" : runPlaces(limits).bound;
     const reason =
-      warning.limit === "max_runs"
-        ? `the project's agents.max_runs is reached: ${c.runs} of ${c.max_runs} runs with an agent are open`
+      warning.limit === "max_open"
+        ? `the project's agents.max_open is reached: ${c.workers + c.waiting} of ${c.max_open} runs are open (${c.waiting} wait for you)`
         : bound === "cap" && limits?.project.max !== undefined
           ? `the project's agents.max is reached: ${c.workers + limits.sessions} of ${limits.project.max} of its agents are at work`
           : limits === undefined
@@ -188,6 +201,24 @@ const refuse = (
   reason: string,
   extra: Partial<Extract<ManualStartResult, { status: "refused" }>> = {},
 ): ManualStartResult => ({ status: "refused", why, reason, ...extra });
+
+/** The refusal of a start whose pipeline needs connectors it cannot have: the node's words, and each by name. */
+const connectorsRefusal = (blocking: readonly ConnectorAccess[], message?: string) =>
+  refuse("connectors", message ?? connectorsUnavailableError(blocking).message, {
+    connectors: blocking.map((a) => ({ name: a.name, status: a.status })),
+  });
+
+/** The connectors of a refusal of the engine (`CONNECTOR_UNAVAILABLE`), as its details name them. */
+function connectorsOfError(error: KodelError): ConnectorAccess[] {
+  const listed = error.details?.connectors;
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((c: unknown) => {
+    const o = c as { name?: unknown; status?: unknown };
+    return typeof o.name === "string" && typeof o.status === "string"
+      ? [{ name: o.name, status: o.status as ConnectorStatus, required: true, tools: [] }]
+      : [];
+  });
+}
 
 const FORCE_HINT = "start it anyway with force: true, only if the person asked for that";
 
@@ -260,7 +291,7 @@ async function assess(
       : {
           limits: {
             max_workers: runPlaces(serve.limits).max,
-            max_runs: serve.limits.project.max_runs,
+            max_open: serve.limits.project.max_open,
           },
         }),
   });
@@ -269,14 +300,17 @@ async function assess(
       return { ok: false, result: refuse("done", `the task is ${task.view.status}`) };
     }
     const run = admitted.run;
+    // Only a run that is read and open is named as the task's: the window opens it (F34). One that cannot be read
+    // may be another task's, so it stays a refusal in words.
+    const known = run !== undefined && gathered.runs.some((r) => r.runId === run);
     return {
       ok: false,
       result: refuse(
         "has_run",
-        run === undefined
-          ? `${key} may have a run that cannot be read`
-          : `${key} is already started: run ${run}`,
-        run === undefined ? {} : { run_id: run },
+        known
+          ? `${key} is already started: run ${run}`
+          : `${key} may have a run that cannot be read${run === undefined ? "" : `: ${run}`}`,
+        known ? { run_id: run } : {},
       ),
     };
   }
@@ -352,6 +386,15 @@ export async function checkManualStart(
   if (!found.ok) {
     return { ok: false, result: found.result as Extract<ManualStartResult, { status: "refused" }> };
   }
+  // Asked before the person confirms, where the pipeline is known: a connector that needs the person is said now,
+  // not after a yes (F33). Where the person may choose another pipeline, the start checks the one chosen.
+  const blocking = await blockingFor(deps, found);
+  if (blocking.length > 0) {
+    return {
+      ok: false,
+      result: connectorsRefusal(blocking) as Extract<ManualStartResult, { status: "refused" }>,
+    };
+  }
   return {
     ok: true,
     pipelines: found.pipelines,
@@ -359,6 +402,21 @@ export async function checkManualStart(
     ...(found.note === undefined ? {} : { note: found.note }),
     ...(found.engines === undefined ? {} : { engines: found.engines }),
   };
+}
+
+async function blockingFor(
+  deps: ManualStartDeps,
+  found: Extract<Assessed, { ok: true }>,
+): Promise<ConnectorAccess[]> {
+  if (deps.host.blockingConnectors === undefined || found.pipelines.length > 1) return [];
+  let pipeline: string;
+  try {
+    pipeline = pipelineFor(found.task.view, undefined, found.pipelines, found.serve);
+  } catch {
+    return [];
+  }
+  // A check that cannot be made now leaves the answer to the start, which makes it again.
+  return deps.host.blockingConnectors(pipeline).catch(() => []);
 }
 
 function pipelineFor(
@@ -458,6 +516,9 @@ async function startLocked(
   } catch (error) {
     if (error instanceof PipelineNotCommitted) {
       return refuse("not_ready", error.message);
+    }
+    if (error instanceof KodelError && error.code === "CONNECTOR_UNAVAILABLE") {
+      return connectorsRefusal(connectorsOfError(error), error.message);
     }
     if (error instanceof ChoiceNeeded) {
       return refuse(

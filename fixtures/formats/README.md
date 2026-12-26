@@ -308,3 +308,34 @@ host. They were taken with `node scripts/take-format-fixture.mjs v3-local <run d
 - `r_0mx5ybyjy_isk4` (canceled): started at the TUI and canceled over the socket (`run_finished` with `decided_via: local`).
 
 The tests open both (`status`, `report`), write them back as they were read, and continue the open one in format 2.
+
+## `v3-plugin-views/`
+
+One run of format 3 with what a plugin shows of its step (TASK-RDET, part 4): `step_status` (of the step and of the
+run), `step_facts` from a tool and from a check, a tool's row (`plugin_call.display`) and a check's verdict for the
+person (`plugin_check.summary`). Made by `bun scripts/take-plugin-views-fixture.ts`, which drives `LocalPipelineHost`
+with nothing replaced but the plugin's process (its answers are played, as `packages/local/test/papi7-steps-host.test.ts`
+plays them) and the agent, with no `CLAUDE*` variable and a state base of its own; taken with
+`node scripts/take-format-fixture.mjs v3-plugin-views <run dir>`. Reading it needs the node to know the plugin `hub`
+(the test host is given its manifest).
+
+- `r_0mxzbmfga_bvnc` (completed): the step `pr` of kind `hub.pr`. The agent's tool `pr_open` left its row and set the
+  fact `pr` and a status (set twice with the same value: journaled once); the check `hub.ci_green` failed on attempt 1
+  (`summary` with a mark, facts `ci`) and passed on attempt 2.
+
+## `v3-skills/`
+
+One run of format 3 that pinned skills (`docs/skills.md`, `docs/run-formats.md`, "Skills"). It was made by
+`bun scripts/take-skills-fixture.ts`, which drives `LocalPipelineHost` with nothing replaced and plays the agent, and
+taken with `node scripts/take-format-fixture.mjs v3-skills <run dir>`. The project had two skills of its own under the
+state base, `migrations` and `review`; the pipeline `demo` gives `project.*` and invokes `project.migrations` on its one
+step. `run_started` names both pinned versions; the step's `step_served` line and its served record name both, the
+invoked one marked, without their text; the agent read `project.review` with `pipeline_skill_read` and completed the
+step, and the run finished.
+
+## `automations-v1/`
+
+The files of an automation on the node (`docs/automations.md`), format 1, written by hand from the schemas in
+`packages/pipeline-core/src/automations/`: its definition, one start of it, the end a session's server writes, the
+cursor of its triggers and one line of what the session created. `packages/pipeline-core/test/automations.test.ts`
+reads each and writes it back byte for byte.

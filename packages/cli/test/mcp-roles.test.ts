@@ -188,6 +188,8 @@ const withoutAttachments = (names: readonly string[]) =>
     (n) =>
       !n.startsWith("pipeline_attachment_") &&
       !n.startsWith("pipeline_ci_") &&
+      // Given by a host whose runs give skills: none outside a project.
+      n !== "pipeline_skill_read" &&
       !n.startsWith("workspace_"),
   );
 /** None of these configs sets `decisions.agent.start_task` or `stop_agent`, so the acting tools are not served. */
@@ -196,7 +198,12 @@ const withoutKeyed = (names: readonly string[]) =>
 const withoutDecisions = (names: readonly string[]) =>
   names.filter((n) => !DECISION_TOOLS.includes(n));
 /** `manager_cancel_run` (NE3N) needs `decisions.agent.cancel_run`, which DECISIONS leaves off, and a manager. */
+/** The Queue's changes (TASK-NBWQ) are served only to a manager's server, never to one with no role. */
+const QUEUE_CHANGES = ["manager_queue_change", "manager_dispatcher_rules"];
 const withoutCancel = (names: readonly string[]) => names.filter((n) => n !== "manager_cancel_run");
+/** A server with no role: what a manager has, but the cancel and the Queue's changes. */
+const noRole = (names: readonly string[]) =>
+  withoutCancel(names).filter((n) => !QUEUE_CHANGES.includes(n));
 
 /** Every name outside the set is refused, whether the client listed it or not. */
 async function expectOnly(server: Connected, expected: readonly string[]) {
@@ -268,6 +275,7 @@ describe("5m9d a server serves exactly its set", () => {
         "pipeline_docs",
         "pipeline_resolve",
         "pipeline_plan",
+        "pipeline_skill_read",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
         "pipeline_ci_logs",
@@ -285,6 +293,7 @@ describe("5m9d a server serves exactly its set", () => {
         "manager_watch",
         "manager_sessions",
         "manager_session_log",
+        "manager_queue",
         "manager_workspaces",
         "manager_files",
         "manager_file_read",
@@ -304,6 +313,7 @@ describe("5m9d a server serves exactly its set", () => {
         expected.filter(
           (name) =>
             name !== "pipeline_plan" &&
+            name !== "pipeline_skill_read" &&
             name !== "pipeline_ci_logs" &&
             name !== "workspace_list_ports",
         ),
@@ -350,7 +360,7 @@ describe("5m9d a server serves exactly its set", () => {
 
       // With no role: the union after the overrides. Each removed tool was in one role only, so it is gone.
       const all = await connect(dir, []);
-      let union = withoutCancel(withoutKeyed(KNOWN_TOOL_NAMES)).filter(
+      let union = noRole(withoutKeyed(KNOWN_TOOL_NAMES)).filter(
         (name) => name !== "pipeline_plan" && name !== "history_stats",
       );
       if (!config.tasks) union = withoutTasks(union);
@@ -363,7 +373,7 @@ describe("5m9d a server serves exactly its set", () => {
   test("5m9d_no_role_serves_every_tool_as_before", async () => {
     const dir = makeRepo(OFF + DECISIONS + TASKS);
     const all = await connect(dir, []);
-    await expectOnly(all, withoutCancel(withoutKeyed(KNOWN_TOOL_NAMES)));
+    await expectOnly(all, noRole(withoutKeyed(KNOWN_TOOL_NAMES)));
     expect(all.tools.find((t) => t.name === "pipeline_next_step")?.annotations?.readOnlyHint).toBe(
       false,
     );
@@ -807,10 +817,14 @@ describe("5m9d a server that only reads", () => {
             "manager_gate_changes",
             "pipeline_attachment_list",
             "pipeline_attachment_read",
+            // Reads a skill a run pinned, which this test has none of.
+            "pipeline_skill_read",
             // Asks the code host of a run, which this project has none of.
             "pipeline_ci_logs",
             // Asks the node's workspace of a run.
             "workspace_list_ports",
+            // Reads the project's Queue under the node's state base, which this test does not make.
+            "manager_queue",
           ]).toContain(name);
       }
       const inbox = await server.call("manager_inbox");

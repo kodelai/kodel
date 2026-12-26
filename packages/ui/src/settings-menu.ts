@@ -11,32 +11,48 @@ export interface MenuItem<T extends string> {
 export type ProjectSection =
   | "tasks"
   | "sources"
+  | "plugins"
   | "pipelines"
   | "agents"
+  | "runs"
+  | "rights"
+  | "history"
   | "analyzer"
+  | "queue"
   | "repositories"
   | "workspaces"
   | "secrets"
   | "connectors"
+  | "skills"
   | "remove";
 
 export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "tasks", label: "Tasks" },
   { id: "sources", label: "Task sources" },
+  { id: "plugins", label: "Plugins" },
   { id: "pipelines", label: "Pipelines" },
   { id: "agents", label: "Agents" },
-  { id: "analyzer", label: "Analyzer" },
+  { id: "runs", label: "Runs" },
+  { id: "rights", label: "Agent rights" },
+  { id: "history", label: "History" },
+  { id: "queue", label: "Queue and dispatcher" },
   { id: "repositories", label: "Repositories" },
   { id: "workspaces", label: "Workspaces" },
   { id: "secrets", label: "Secrets" },
   { id: "connectors", label: "Connectors" },
+  { id: "skills", label: "Skills" },
   { id: "remove", label: "Remove project" },
 ];
 
 export type NodeSection =
   | "readiness"
+  | "proposals"
+  | "sandbox"
+  | "agents"
   | "github"
+  | "plugins"
   | "folder"
+  | "ports"
   | "devices"
   | "mcp"
   | "connectors"
@@ -47,19 +63,37 @@ export type NodeSection =
 
 export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "readiness", label: "Readiness" },
+  { id: "proposals", label: "Proposals" },
+  { id: "sandbox", label: "Sandbox" },
+  { id: "agents", label: "Agents" },
   { id: "github", label: "GitHub" },
+  { id: "plugins", label: "Plugins" },
   { id: "folder", label: "Projects folder" },
+  { id: "ports", label: "Ports" },
   { id: "devices", label: "Devices" },
   { id: "mcp", label: "MCP access" },
   { id: "connectors", label: "Connectors" },
   { id: "manager", label: "Manager" },
   { id: "voice", label: "Voice" },
   { id: "kodel", label: "Kodel" },
-  { id: "app", label: "This app" },
+  { id: "app", label: "App" },
 ];
 
+/**
+ * The sections drawn whole from the catalog of the settings (TASK-9W9E, `settings-form.tsx`), with the one line that
+ * says what each is for.
+ */
+export const CATALOG_SECTIONS: Readonly<Record<string, string>> = {
+  runs: "Where the runs of this project work and how they go.",
+  rights: "What an agent may decide for you when you tell it to, and what it is offered.",
+  history: "What the history of each run keeps.",
+  sandbox: "What the agents of this node may touch on this machine.",
+  agents: "How many agents this node runs and where their workspaces are.",
+  ports: "How a port an agent forwards opens in a browser on another device.",
+};
+
 /** The sections of the project's settings that are one form, saved together. */
-export const FORM_SECTIONS: ReadonlySet<ProjectSection> = new Set(["tasks", "pipelines", "agents"]);
+export const FORM_SECTIONS: ReadonlySet<ProjectSection> = new Set(["tasks", "pipelines"]);
 
 /** The section an address names, else the first one. */
 export function projectSection(section: string | undefined): ProjectSection {

@@ -130,7 +130,7 @@ describe("the node meets the calls of the window", () => {
     const changedBefore = world.changed.length;
 
     // TASK-SCVH: the settings are a file under the state base, not the config; the node watches both.
-    const set = await admin.setSettings("app", { tasks: { store: "project" } });
+    const set = await admin.setTaskSources("app", { sources: [{ kind: "local", prefix: "APP" }] });
     expect(set.ok).toBe(true);
     // The call starts no look, and the real stamp (the file the call wrote) moved.
     expect(world.opened.length).toBe(1);
@@ -184,7 +184,7 @@ describe("the node meets the calls of the window", () => {
     expect(world.opened.length).toBe(1);
     expect(world.cycles.length).toBe(1);
 
-    await admin.setSettings("app", { tasks: { store: "project" } });
+    await admin.setTaskSources("app", { sources: [{ kind: "local", prefix: "APP" }] });
     await world.daemon.tick();
     await settle();
     // The cycle is still in hand: the node does not rebuild the project under it.

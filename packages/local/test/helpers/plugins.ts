@@ -2,7 +2,7 @@
  * Plugin folders for tests (TASK-PC62): a tracker built from the testkit's in-memory adapter, and small
  * hand-written plugins that misbehave on purpose. Each is a self-contained folder, as a real plugin is.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -59,6 +59,12 @@ export async function writeMemoryTracker(
     { stderr: "pipe", stdout: "pipe" },
   );
   if (built.exitCode !== 0) throw new Error(built.stderr.toString());
+  // The host answers only `node:` modules and the plugin api: the bundle's builtins are named so.
+  const out = join(dir, "plugin.mjs");
+  writeFileSync(
+    out,
+    readFileSync(out, "utf8").replace(/__require\("([a-z_]+)"\)/g, '__require("node:$1")'),
+  );
   writeFileSync(join(dir, "kodel-plugin.json"), JSON.stringify(manifestFor(id, manifest), null, 2));
   return dir;
 }

@@ -16,13 +16,14 @@ import {
   encodeRecord,
   IDLE_STOP_LIMITS,
   MAX_SESSION_TIMEOUT_MS,
+  parseAttachments,
   type RedactRule,
   redactCutPrivateKey,
   redactText,
   SANDBOX_MODES,
   SESSION_FORMAT_VERSION,
 } from "@kodel-ai/pipeline-core";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { killTree } from "./command";
 import { processIdentity } from "./process-table";
 import { type PtyHolderParts, type PtyLoader, runPtyHolder } from "./session-pty";
@@ -71,6 +72,22 @@ const holderInputSchema = z.object({
       personText: z.string().optional(),
       /** Kodel's words that come first in the prompt (notes of a manager's cards): shown as kodel's. */
       kodelText: z.string().optional(),
+      /** The person's files of the first turn: an original out of the node's store is no file of a message. */
+      files: z
+        .array(z.unknown())
+        .optional()
+        .transform((value, ctx) => {
+          if (value === undefined) return undefined;
+          const files = parseAttachments(value);
+          if (files === undefined) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: "not a list of a message's files",
+            });
+            return z.NEVER;
+          }
+          return files;
+        }),
       session: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       resume: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       wake: z
@@ -91,6 +108,23 @@ const holderInputSchema = z.object({
         .object({ argv: z.array(z.string()).min(1), env: z.record(z.string()) })
         .strict()
         .optional(),
+      /** The session's skills: the folder kodel filled, whether the person's own stay, and kodel's record of it. */
+      skills: z
+        .object({
+          dir: z.string().min(1),
+          personal: z.boolean(),
+          record: z.string().min(1).optional(),
+        })
+        .strict()
+        .optional(),
+      /** Where the files the agent's tools show the person are kept (`SessionSdk.agent_files`). */
+      agent_files: z
+        .object({
+          root: z.string().startsWith("/"),
+          wid: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+        })
+        .strict()
+        .optional(),
     })
     .strict()
     .optional(),
@@ -100,14 +134,32 @@ const holderInputSchema = z.object({
       settings: z
         .object({
           mode: z.enum(SANDBOX_MODES),
+          available: z.array(z.enum(SANDBOX_MODES)).optional(),
           read_paths: z.array(z.string()),
           write_paths: z.array(z.string()),
+          workspace_paths: z.array(z.string()).optional(),
+          // A setup's volumes and its docker block (TASK-8K3T), resolved by the launcher.
+          volumes: z
+            .array(
+              z
+                .object({
+                  path: z.string(),
+                  to: z.string().optional(),
+                  access: z.enum(["read", "write"]),
+                })
+                .strict(),
+            )
+            .optional(),
           docker: z
             .object({
               image: z.string(),
               memory: z.string(),
               pids: z.number().int(),
               cpus: z.number(),
+              limits: z.literal("off").optional(),
+              pull: z.enum(["always", "missing"]).optional(),
+              before_clone: z.array(z.string()).optional(),
+              prepared_image: z.string().optional(),
             })
             .strict()
             .optional(),

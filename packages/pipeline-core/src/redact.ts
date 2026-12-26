@@ -77,13 +77,25 @@ export const BUILTIN_RULES: RedactRule[] = [
     pattern:
       /([A-Za-z0-9_.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)(?!(?:\d+|null|true|false)(?:[\s"',;&}\]\\]|$))([^\s"',;&]{6,})/gi,
     replace: (match, head: string, value: string) =>
-      value.startsWith("[REDACTED:") ||
-      /^(?:bearer|basic|token)$/i.test(value) ||
-      !namesASecret(head)
+      value.startsWith("[REDACTED:") || /^(?:bearer|basic|token)$/i.test(value)
         ? match
-        : `${head}${tag("assignment")}`,
+        : // An error code of Kodel's before its message names no secret, but its message may still hold one, and this
+          // match took the message's first word: that word is redacted on its own (TASK-RDET).
+          authErrorCode(head)
+          ? `${head}${redactText(value)}`
+          : !namesASecret(head)
+            ? match
+            : `${head}${tag("assignment")}`,
   },
 ];
+
+/**
+ * Kodel's error code of a sign-in that is refused or expired, before its message (`ENV_AUTH_EXPIRED: GitHub answered
+ * 401…`, `CODE_AUTH_FAILED: …`), as a journal record holds an error: only Kodel's own surfaces, and only with a colon
+ * and a space, so a value assigned to a name of that shape (`SVC_AUTH_FAILED=…`) is still a secret.
+ */
+const AUTH_ERROR_HEAD = /^(?:ENV|CODE|TASK|LLM)_AUTH_(?:EXPIRED|FAILED):\s+$/;
+const authErrorCode = (head: string): boolean => AUTH_ERROR_HEAD.test(head);
 
 const SECRET_WORD =
   /password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?/gi;
@@ -118,10 +130,31 @@ function namesASecret(head: string): boolean {
 const ENTROPY_WORD = /[A-Za-z0-9+/_=-]{32,}/g;
 const ENTROPY_BITS = 4.3;
 
+const mixesCase = (text: string): boolean =>
+  /[a-z]/.test(text) && /[A-Z]/.test(text) && /\d/.test(text);
+
+/**
+ * A file path: names joined by `/` (with no `+`, `=` or empty name, which base64 has), none of which mixes lower
+ * case, upper case and digits. A path of ordinary names (`/tmp/kodel-workspaces/r_0mxrewip3_wecj/CHANGELOG`) is
+ * random as a whole only because its names differ; a base64 blob cut at its slashes still mixes all three in its
+ * parts, and a random name in a path keeps the whole path judged as one word. A long name of mixed case is not an
+ * ordinary name either: a random part often misses digits (a Slack webhook's last part, an AWS secret key cut at its
+ * slashes), so it keeps the whole word judged.
+ */
+const LONG_NAME = 16;
+const randomName = (name: string): boolean =>
+  mixesCase(name) || (name.length >= LONG_NAME && /[a-z]/.test(name) && /[A-Z]/.test(name));
+
+function isPath(word: string): boolean {
+  if (!word.includes("/") || /[+=]/.test(word)) return false;
+  const names = word.split("/");
+  if (names[0] === "") names.shift();
+  return names.every((name, i) => (name !== "" || i === names.length - 1) && !randomName(name));
+}
+
 function looksRandom(word: string): boolean {
   if (word.startsWith("[REDACTED")) return false;
-  const mixed = /[a-z]/.test(word) && /[A-Z]/.test(word) && /\d/.test(word);
-  return mixed && entropy(word) >= ENTROPY_BITS;
+  return mixesCase(word) && !isPath(word) && entropy(word) >= ENTROPY_BITS;
 }
 
 /** A known secret shorter than this is not redacted as a literal: it would eat ordinary words. */

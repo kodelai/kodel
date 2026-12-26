@@ -24,8 +24,9 @@ use crate::node::remote::{describe, http};
 
 /// The largest message taken from the node, as the node takes from a client.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
-/// How many voices the window may hold open at once: one talk, and one that is ending.
-pub const MAX_VOICES: usize = 2;
+/// How many sockets the window may hold open at once: a talk and one that is ending, two screens, and the shells of
+/// the Terminal windows that are shown (one each, TASK-7GGE).
+pub const MAX_VOICES: usize = 8;
 /// How long the upgrade may take.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest head of the node's answer to the upgrade.
@@ -68,6 +69,94 @@ pub fn voice_path_ok(path: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The live screen of a plugin's sidecar in an agent's session (`docs/plugins.md`, "The screen"): a run's agent
+/// (`/v1/projects/{id}/runs/{run}/agent/screen/{plugin}`) or a session started by hand
+/// (`/v1/projects/{id}/workers/{wid}/screen/{plugin}`). Nothing else of the node is opened this way.
+pub fn screen_path_ok(path: &str) -> bool {
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+            && id != "."
+            && id != ".."
+    };
+    let Some(rest) = path.strip_prefix("/v1/projects/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let plugin_ok = |plugin: &str| {
+        !plugin.is_empty()
+            && plugin.len() <= 64
+            && plugin
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    // A workspace by the window's id of it: `run:<id>`, `session:<wid>` or `ws:<id>`, its colon encoded.
+    let workspace_ok = |ws: &str| {
+        ["run%3A", "session%3A", "ws%3A"]
+            .iter()
+            .any(|kind| ws.strip_prefix(kind).is_some_and(id_ok))
+    };
+    match parts.as_slice() {
+        [project, "runs", run, "agent", "screen", plugin]
+        | [project, "workers", run, "screen", plugin] => {
+            id_ok(project) && id_ok(run) && plugin_ok(plugin)
+        }
+        [project, "workspaces", ws, "screen", plugin] => {
+            id_ok(project) && workspace_ok(ws) && plugin_ok(plugin)
+        }
+        _ => false,
+    }
+}
+
+/// A person's shell in a workspace (TASK-7GGE, `docs/workspaces.md`, "Terminal"):
+/// `/v1/projects/{id}/workspaces/{ws}/terminals/{term}/io`, with at most the size of the window's terminal as its
+/// query (`?cols=<n>&rows=<n>`). Nothing else of the node is opened this way.
+pub fn terminal_path_ok(path: &str) -> bool {
+    let (path, query) = match path.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path, None),
+    };
+    let number = |v: &str| !v.is_empty() && v.len() <= 4 && v.bytes().all(|b| b.is_ascii_digit());
+    if let Some(query) = query {
+        let Some((cols, rows)) = query.split_once('&') else {
+            return false;
+        };
+        let ok = cols.strip_prefix("cols=").is_some_and(number)
+            && rows.strip_prefix("rows=").is_some_and(number);
+        if !ok {
+            return false;
+        }
+    }
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+            && id != "."
+            && id != ".."
+    };
+    let workspace_ok = |ws: &str| {
+        ["run%3A", "session%3A", "ws%3A"]
+            .iter()
+            .any(|kind| ws.strip_prefix(kind).is_some_and(id_ok))
+    };
+    let Some(rest) = path.strip_prefix("/v1/projects/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        // Not the project's checkout (`main`): no shell opens there (the node refuses one in it by any name).
+        [project, "workspaces", ws, "terminals", term, "io"] => {
+            id_ok(project) && workspace_ok(ws) && id_ok(term)
+        }
+        _ => false,
+    }
 }
 
 /// Bytes no one can guess ahead, for the key of the upgrade and the masks of the frames. RFC 6455 asks only that a
@@ -207,10 +296,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 /// The upgrade of the voice's path: over this machine's socket, or to a remote node with the device's credential.
 pub async fn connect(target: &Target, path: &str) -> Result<Box<dyn Io>, CommandError> {
-    if !voice_path_ok(path) {
+    if !voice_path_ok(path) && !screen_path_ok(path) && !terminal_path_ok(path) {
         return Err(CommandError::new(
             NODE_REQUEST_INVALID,
-            "not a path of the node's voice",
+            "not a path of the node's voice, of a screen or of a shell",
         ));
     }
     let key = base64_encode(&random_bytes::<16>());
@@ -428,6 +517,8 @@ pub async fn carry(
 /// task that carries it. A reserved voice holds its place before it is open, so voices being opened count against
 /// [`MAX_VOICES`] too, and a close of all (a new page, a forgotten node) reaches them before they open.
 struct Voice {
+    /// The window that opened it: a new page there, or the window closing, ends it.
+    window: String,
     node: String,
     carried: Option<(mpsc::UnboundedSender<Outgoing>, tokio::task::AbortHandle)>,
 }
@@ -441,9 +532,9 @@ pub struct Voices {
 }
 
 impl Voices {
-    /// An id for a new voice to `node`, which holds its place until [`Self::insert`] or [`Self::release`], unless
-    /// the window holds as many as it may.
-    pub fn reserve(&self, node: &str) -> Result<u32, CommandError> {
+    /// An id for a new voice to `node` from the window `window`, which holds its place until [`Self::insert`] or
+    /// [`Self::release`], unless that window holds as many as it may.
+    pub fn reserve(&self, window: &str, node: &str) -> Result<u32, CommandError> {
         let mut open = self.open.lock().map_err(poisoned)?;
         open.retain(|_, voice| {
             voice
@@ -451,7 +542,7 @@ impl Voices {
                 .as_ref()
                 .is_none_or(|(_, task)| !task.is_finished())
         });
-        if open.len() >= MAX_VOICES {
+        if open.values().filter(|voice| voice.window == window).count() >= MAX_VOICES {
             return Err(CommandError::new(
                 NODE_REQUEST_INVALID,
                 format!("the window holds {MAX_VOICES} voices already"),
@@ -461,6 +552,7 @@ impl Voices {
         open.insert(
             id,
             Voice {
+                window: window.to_owned(),
                 node: node.to_owned(),
                 carried: None,
             },
@@ -558,14 +650,18 @@ impl Voices {
         }
     }
 
-    /// Ends every voice at once (the app quits, or the page that held them is gone).
-    pub fn close_all(&self) {
+    /// Ends every voice of the window `window` at once (a new page in it, or it closed).
+    pub fn close_all(&self, window: &str) {
         if let Ok(mut open) = self.open.lock() {
-            for (_, voice) in open.drain() {
-                if let Some((_, task)) = voice.carried {
+            open.retain(|_, voice| {
+                if voice.window != window {
+                    return true;
+                }
+                if let Some((_, task)) = &voice.carried {
                     task.abort();
                 }
-            }
+                false
+            });
         }
     }
 }
@@ -597,6 +693,67 @@ mod tests {
             "/v1/node/voice",
         ] {
             assert!(!voice_path_ok(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn browser_only_the_paths_of_a_screen_are_opened() {
+        assert!(screen_path_ok(
+            "/v1/projects/etude/runs/r_0mx6bhhdd_2nvi/agent/screen/browser"
+        ));
+        assert!(screen_path_ok(
+            "/v1/projects/etude/workers/w-abc/screen/browser"
+        ));
+        assert!(screen_path_ok(
+            "/v1/projects/etude/workspaces/session%3Aw-abc/screen/browser"
+        ));
+        assert!(screen_path_ok(
+            "/v1/projects/etude/workspaces/run%3Ar_0mx6bhhdd_2nvi/screen/browser"
+        ));
+        for path in [
+            "/v1/projects/etude/runs/r1/agent/screen/",
+            "/v1/projects/etude/runs/r1/agent/screen/Browser",
+            "/v1/projects/etude/runs/../agent/screen/browser",
+            "/v1/projects/etude/runs/r1/agent/screen/browser/x",
+            "/v1/projects/etude/runs/r1/agent/screen/a%2Fb",
+            "/v1/projects/etude/workers/w1/screen/browser?x=1",
+            "/v1/projects/etude/forwards/y/tunnel",
+            "/v1/projects//runs/r1/agent/screen/browser",
+            "/v1/projects/etude/workspaces/main/screen/browser",
+            "/v1/projects/etude/workspaces/session%3A../screen/browser",
+            "/v1/projects/etude/workspaces/session:w1/screen/browser",
+        ] {
+            assert!(!screen_path_ok(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn t7gge_only_the_path_of_a_shell_is_opened() {
+        assert!(terminal_path_ok(
+            "/v1/projects/etude/workspaces/run%3Ar_0mx6bhhdd_2nvi/terminals/a_0mxirvoth_xrah/io"
+        ));
+        assert!(terminal_path_ok(
+            "/v1/projects/etude/workspaces/session%3Aw1/terminals/a_0mxirvoth_xrah/io?cols=80&rows=24"
+        ));
+        assert!(terminal_path_ok(
+            "/v1/projects/etude/workspaces/ws%3A1a99276a-6d83-44e9-b114-3cf42d3139ef/terminals/a_0mxirvoth_xrah/io?cols=120&rows=40"
+        ));
+        for path in [
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?cols=120",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?rows=4&cols=4",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?cols=12345&rows=4",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?cols=1&rows=2&x=3",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/../io",
+            "/v1/projects/etude/workspaces/run:r1/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/main/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/main/terminals/a_1/io?cols=80&rows=24",
+            "/v1/projects/etude/workspaces/mainx/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a%2Fb/io",
+            "/v1/projects//workspaces/run%3Ar1/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/run%3Ar1/screen/browser",
+        ] {
+            assert!(!terminal_path_ok(path), "{path}");
         }
     }
 
@@ -765,15 +922,18 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             for _ in 0..MAX_VOICES {
-                let id = voices.reserve("local").unwrap();
+                let id = voices.reserve("main", "local").unwrap();
                 let (send, _keep) = mpsc::unbounded_channel();
                 let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
                 voices.insert(id, send, task).unwrap();
                 std::mem::forget(_keep);
             }
-            assert!(voices.reserve("local").is_err());
+            assert!(voices.reserve("main", "local").is_err());
+            // Another window has room of its own.
+            let other = voices.reserve("node-2", "box").unwrap();
+            voices.release(other);
             assert!(voices.send(999, Outgoing::Text("x".into())).is_err());
-            voices.close_all();
+            voices.close_all("main");
         });
     }
 }

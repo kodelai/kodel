@@ -241,6 +241,29 @@ describe("the way in", () => {
     expect(client.auth).toBe("cookie");
   });
 
+  test("s1_cross_origin_cookie_goes_to_the_named_host_and_its_streams", () => {
+    const { seen, fetch } = recorder();
+    const inits: ({ withCredentials?: boolean } | undefined)[] = [];
+    class FakeSource {
+      constructor(_url: string, init?: { withCredentials?: boolean }) {
+        inits.push(init);
+      }
+      addEventListener() {}
+      close() {}
+    }
+    const client = createNodeClient({
+      baseUrl: "https://api.server.test",
+      auth: { kind: "cookie", crossOrigin: true },
+      fetch,
+      EventSource: FakeSource satisfies EventSourceLike,
+    });
+    void client.me();
+    client.events("/v1/events", { events: {} }).close();
+    expect(seen[0]?.init?.credentials).toBe("include");
+    expect(headersOf(seen[0]).has("authorization")).toBe(false);
+    expect(inits).toEqual([{ withCredentials: true }]);
+  });
+
   test("with a token, every call carries it and sends no cookie", async () => {
     const { seen, fetch } = recorder();
     const client = createNodeClient({
@@ -687,7 +710,7 @@ describe("onboard the projects of the node's machine", () => {
             ],
             default_create: "local",
           },
-          agents: { max_runs: 1, max_parallel: 8 },
+          agents: { max_open: 1, max_parallel: 8 },
           pipelines: { store: "home" as const, chosen: false },
         },
         folder: "/p",
@@ -719,7 +742,7 @@ describe("onboard the projects of the node's machine", () => {
     expect(await client.pauseQueue(false)).toBeUndefined();
     // TASK-SCVH: the settings are read and changed; the answer is the view without `ok`.
     expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
-    expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
+    expect(await client.setTaskSources("my app", [{ kind: "local" }])).toEqual({
       settings: {
         tasks: {
           store: "project",
@@ -728,7 +751,7 @@ describe("onboard the projects of the node's machine", () => {
           ],
           default_create: "local",
         },
-        agents: { max_runs: 1, max_parallel: 8 },
+        agents: { max_open: 1, max_parallel: 8 },
         pipelines: { store: "home" as const, chosen: false },
       },
       folder: "/p",
@@ -746,7 +769,11 @@ describe("onboard the projects of the node's machine", () => {
       ["POST", "/v1/projects/my%20app/autostart", JSON.stringify({ paused: true })],
       ["POST", "/v1/node/autostart", JSON.stringify({ paused: false })],
       ["GET", "/v1/projects/my%20app/settings", undefined],
-      ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: { store: "project" } })],
+      [
+        "POST",
+        "/v1/projects/my%20app/task-sources",
+        JSON.stringify({ sources: [{ kind: "local" }] }),
+      ],
     ]);
     // A call with no body says no type: the removal is its address alone.
     expect(headersOf(seen[3]).get("content-type")).toBeNull();
@@ -800,7 +827,7 @@ describe("onboard the projects of the node's machine", () => {
       () => remote.addProject("/p"),
       () => remote.removeProject("a"),
       () => remote.projectSettings("a"),
-      () => remote.setProjectSettings("a", { tasks: { store: "home" } }),
+      () => remote.setTaskSources("a", [{ kind: "local" }]),
     ]) {
       const error = await call().catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ApiError);
@@ -833,5 +860,67 @@ describe("the node itself", () => {
   test("the API version is one constant, and its header is lower case", () => {
     expect(NODE_API_VERSION).toBe("1");
     expect(NODE_API_HEADER).toBe(NODE_API_HEADER.toLowerCase());
+  });
+});
+
+describe("the upload of a file", () => {
+  const view = { id: "a".repeat(32), name: "ф.txt", mime: "text/plain", size: 3, kind: "file" };
+  const make = (answer: (url: string) => Response) => {
+    const { seen, fetch } = recorder(answer);
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    client.setProject("app");
+    return { seen, client };
+  };
+
+  test("tc16_upload_sends_the_bytes_with_the_name_percent_encoded", async () => {
+    const { seen, client } = make(() => Response.json({ ok: true, attachment: view }));
+    const progress: number[] = [];
+    const made = await client.workerAttach("kx-1", new Blob(["abc"]), "ф ./x.txt", {
+      onProgress: (share) => progress.push(share),
+    });
+    expect(made.id).toBe(view.id);
+    const call = seen[0];
+    expect(call?.url).toContain("/workers/kx-1/attachments");
+    expect(call?.init?.method).toBe("POST");
+    const headers = headersOf(call);
+    expect(headers.get("content-type")).toBe("application/octet-stream");
+    expect(decodeURIComponent(headers.get("x-kodel-filename") ?? "")).toBe("ф ./x.txt");
+    expect(headers.get("x-kodel-filename")).not.toContain(" ");
+    expect(call?.init?.body).toBeInstanceOf(Blob);
+    expect(progress.at(-1)).toBe(1);
+  });
+
+  test("tc16_a_413_that_is_not_json_is_said_as_too_large", async () => {
+    const { client } = make(() => new Response("<html>too big</html>", { status: 413 }));
+    const error = await client.managerAttach("km-1", new Blob(["x"]), "a.txt").catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe("too_large");
+    expect((error as ApiError).status).toBe(413);
+  });
+
+  test("tc16_the_nodes_refusal_keeps_its_code_and_a_cancel_stops_the_call", async () => {
+    const { client } = make(() =>
+      Response.json({ ok: false, code: "too_many", message: "too many files" }, { status: 409 }),
+    );
+    const refused = await client.workerAttach("kx-1", new Blob(["x"]), "a.txt").catch((e) => e);
+    expect((refused as ApiError).code).toBe("too_many");
+    const stop = new AbortController();
+    stop.abort();
+    const never = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch: async (_url, init) => {
+        if (init?.signal?.aborted) throw new Error("aborted");
+        return Response.json({ ok: true, attachment: view });
+      },
+    });
+    const cancelled = await never
+      .workerAttach("kx-1", new Blob(["x"]), "a.txt", { signal: stop.signal })
+      .catch((e) => e);
+    expect((cancelled as ApiError).code).toBe("aborted");
   });
 });

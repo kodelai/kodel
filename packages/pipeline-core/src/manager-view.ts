@@ -60,7 +60,8 @@ export const MANAGER_NOTE =
  * One thing that waits for a person. `kind` is one of: `gate`, `paused`, `pipeline_change`, `proposal`,
  * `task_approval`, `task_open` (a finished run whose task waits to be closed), `run_failed` (a failed
  * run whose task is still open), `repo_request` (a repository of the catalog the run's agent asked the person
- * to add to its workspace), `worker_gone`, `worker_stalled`, `worker_not_moving`, and `unreadable`
+ * to add to its workspace), `worker_gone`, `worker_stalled`, `worker_not_moving`, `worker_outdated` (a live agent
+ * started by another build of kodel), and `unreadable`
  * (a run this kodel cannot read: `problem` says which way). A host that gives its items ids
  * (TASK-VAKC) gives the same `id` to the event of the same wait.
  */
@@ -102,6 +103,34 @@ export interface ServeStatusData extends Obj {
   reason?: string;
 }
 
+/** A project's Queue as a manager reads it (TASK-NBWQ): its members, holds, why not, Autostart and the Dispatcher. */
+export interface ManagerQueueData extends Obj {
+  members: Obj[];
+}
+
+/** What a manager changes of the Queue: one of an operation on tasks, Autostart, "Hold new tasks", the Dispatcher. */
+export type ManagerQueueChange =
+  | {
+      op: "add" | "remove" | "pin" | "unpin" | "pin_next" | "hold" | "release" | "dismiss_after";
+      keys: string[];
+    }
+  | { autostart: { enabled?: boolean; size?: number; min?: number } }
+  | { hold_new: boolean }
+  | {
+      dispatcher: {
+        enabled?: boolean;
+        n?: number;
+        reconsider?: boolean;
+        analyze?: boolean;
+        engine?: "claude" | "codex" | "opencode";
+        model?: string | null;
+        effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+        prompt?: string | null;
+      };
+      /** The person's words of the chat that asked for it; needed for the engine, the model, the effort and the rules. */
+      instruction?: string;
+    };
+
 export interface AgentsData {
   agents: Obj[];
   /** Why the list is empty by nature (no background agents on this platform). */
@@ -140,6 +169,10 @@ export interface ManagerHost {
   runReport?(runId: string): Promise<{ pipeline: string; report: RunReport } | undefined>;
   gateChanges?(runId: string): Promise<GateChangesData | undefined>;
   serveStatus?(): Promise<ServeStatusData>;
+  /** The project's Queue (TASK-NBWQ). */
+  queue?(): Promise<ManagerQueueData>;
+  /** A manager's change of the Queue; marked `by: manager`, it never lifts the Dispatcher's stop or its budget. */
+  queueChange?(change: ManagerQueueChange): Promise<ManagerQueueData>;
   agents?(): Promise<AgentsData>;
   agentLog?(id: string, lines: number): Promise<ManagerAgentLogData | undefined>;
   /**
@@ -437,6 +470,20 @@ export async function gateChangesAnswer(
       : { attachments_fingerprint: found.attachments_fingerprint }),
     note: MANAGER_NOTE,
   };
+}
+
+/** A host that keeps no Queue answers as for a read it does not offer. */
+export const queueUnavailable = (): KodelError => unavailable();
+
+/** The Queue as a tool answers it: redacted, with the note that it is data. */
+export const queueOf = (host: ManagerHost, data: ManagerQueueData): Obj => ({
+  queue: historyScrub(data, redactOf(host)),
+  note: MANAGER_NOTE,
+});
+
+export async function queueAnswer(host: ManagerHost): Promise<Obj> {
+  if (host.queue === undefined) throw unavailable();
+  return queueOf(host, await host.queue());
 }
 
 export async function serveStatusAnswer(host: ManagerHost): Promise<Obj> {

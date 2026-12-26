@@ -3,7 +3,7 @@
  * the run. Types and schemas only; the maths is in `usage.ts`. A record is a delta, appended by a pass of the host and
  * summed by whoever reads; nothing is rewritten. The state holds numbers, ids and hashes, never text.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { MODEL_ID } from "./model-id";
 
 export const USAGE_RECORD_FORMAT = 1;

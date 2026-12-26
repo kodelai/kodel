@@ -48,6 +48,11 @@ export interface FakePull {
   merge_commit_sha: string | null;
   mergeable: boolean | null;
   html_url: string;
+  requested_reviewers?: { login: string }[];
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+  commits?: number;
 }
 
 export interface FakeGitHubState {
@@ -64,6 +69,10 @@ export interface FakeGitHubState {
   workflowRuns: Record<string, Json[]>;
   jobLogs: Record<string, string>;
   reruns: string[];
+  /** The reviews of a pull request, by its number, as GitHub lists them. */
+  reviews: Record<number, { user: { login: string }; state: string }[]>;
+  /** The job logs are behind a redirect to the log storage (as on github.com), served there without a sign-in. */
+  logRedirect?: boolean;
   /** A path prefix that answers 403 with a used-up rate limit. */
   rateLimited?: string;
   /** The answer of the merge endpoint, when a test wants another than a merge. */
@@ -106,6 +115,8 @@ export function setIssueField(
 
 export interface FakeGitHub {
   url: string;
+  /** Answer one request as the server does: for a plugin run in this process (`createTestHost`). */
+  handle(req: Request): Promise<Response>;
   token: string | undefined;
   state: FakeGitHubState;
   reset(): void;
@@ -125,6 +136,7 @@ const fresh = (): FakeGitHubState => ({
   workflowRuns: {},
   jobLogs: {},
   reruns: [],
+  reviews: {},
   issueTypes: [
     { id: 1, name: "Bug", description: "Something is broken", is_enabled: true },
     { id: 2, name: "Feature", description: null, is_enabled: true },
@@ -165,16 +177,18 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 
 const notFound = () => json(404, { message: "Not Found" });
 
-export function startFakeGitHub(): FakeGitHub {
+/** `serve: false`: no server, only `handle` (a plugin run in this process; no port to open). */
+export function startFakeGitHub(o: { serve?: boolean } = {}): FakeGitHub {
   const fake: FakeGitHub = {
     url: "",
+    handle: async () => notFound(),
     token: "gho_first_token_value",
     state: fresh(),
     reset() {
       fake.state = fresh();
     },
     stop() {
-      server.stop(true);
+      server?.stop(true);
     },
   };
 
@@ -188,6 +202,14 @@ export function startFakeGitHub(): FakeGitHub {
     const url = new URL(req.url);
     const path = url.pathname;
     s.requests.push(`${req.method} ${path}${url.search}`);
+    // The log storage a job's log redirects to: a signed address of its own, no sign-in.
+    const stored = /^\/logs\/(\d+)$/.exec(path);
+    if (stored && req.method === "GET") {
+      const log = s.jobLogs[stored[1] as string];
+      return log === undefined
+        ? notFound()
+        : new Response(log, { status: 200, headers: { "content-type": "text/plain" } });
+    }
     if (fake.token === undefined || req.headers.get("authorization") !== `Bearer ${fake.token}`) {
       return json(401, { message: "Bad credentials" });
     }
@@ -351,9 +373,13 @@ export function startFakeGitHub(): FakeGitHub {
     // ── pull requests
     if (rest === "/pulls" && req.method === "GET") {
       const head = url.searchParams.get("head");
+      const state = url.searchParams.get("state") ?? "open";
       const list = s.pulls.filter(
-        (p) => p.state === "open" && (head === null || `${s.owner}:${p.head.ref}` === head),
+        (p) =>
+          (state === "all" || p.state === state) &&
+          (head === null || `${s.owner}:${p.head.ref}` === head),
       );
+      if (state === "all") list.reverse();
       return json(200, list);
     }
     if (rest === "/pulls" && req.method === "POST") {
@@ -385,6 +411,15 @@ export function startFakeGitHub(): FakeGitHub {
       const pr = s.pulls.find((p) => p.number === Number(m?.[1]));
       return pr ? json(200, pr) : notFound();
     }
+    if (m && req.method === "PATCH") {
+      const pr = s.pulls.find((p) => p.number === Number(m?.[1]));
+      if (!pr) return notFound();
+      if (typeof body?.title === "string") pr.title = body.title;
+      if (typeof body?.body === "string") pr.body = body.body;
+      return json(200, pr);
+    }
+    m = /^\/pulls\/(\d+)\/reviews$/.exec(rest);
+    if (m && req.method === "GET") return json(200, paged(s.reviews[Number(m[1])] ?? []));
     m = /^\/pulls\/(\d+)\/merge$/.exec(rest);
     if (m && req.method === "PUT") {
       const pr = s.pulls.find((p) => p.number === Number(m?.[1]));
@@ -449,6 +484,12 @@ export function startFakeGitHub(): FakeGitHub {
       return json(201, {});
     }
     m = /^\/actions\/jobs\/(\d+)\/logs$/.exec(rest);
+    if (m && s.logRedirect) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: `https://productionresultssa1.blob.core.windows.net/logs/${m[1]}` },
+      });
+    }
     if (m) {
       const log = s.jobLogs[m[1] as string];
       if (log === undefined) return notFound();
@@ -457,7 +498,9 @@ export function startFakeGitHub(): FakeGitHub {
     return notFound();
   };
 
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: handle });
-  fake.url = `http://127.0.0.1:${server.port}`;
+  const server =
+    o.serve === false ? undefined : Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: handle });
+  fake.url = server === undefined ? "https://api.github.com" : `http://127.0.0.1:${server.port}`;
+  fake.handle = handle;
   return fake;
 }

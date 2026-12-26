@@ -4,13 +4,11 @@
  * `POST /v1/projects/clone`). Plain functions, no I/O.
  */
 
+import { withoutTrailing } from "./trailing";
+
 /** The name of the folder a clone of `url` takes: the last part of the address, without `.git`; "" when none. */
 export function repositoryName(url: string): string {
-  const tail = url
-    .trim()
-    .replace(/[/\\]+$/, "")
-    .split(/[/:]/)
-    .pop();
+  const tail = withoutTrailing(url.trim(), "/\\").split(/[/:]/).pop();
   return (tail ?? "").replace(/\.git$/i, "");
 }
 
@@ -28,7 +26,7 @@ export function sshAsHttps(url: string): string | undefined {
   const found = SCP_LIKE.exec(trimmed) ?? SSH_URL.exec(trimmed);
   if (!found) return undefined;
   const host = (found[1] ?? "").toLowerCase();
-  const path = (found[2] ?? "").replace(/\/+$/, "").replace(/\.git$/i, "");
+  const path = withoutTrailing(found[2] ?? "", "/").replace(/\.git$/i, "");
   if (host === "" || path === "" || path.split("/").some((p) => p === "" || p === "..")) {
     return undefined;
   }
@@ -54,7 +52,7 @@ export function tokenSecretName(url: string): string {
 
 /** `folder/name`, with one separator, as a path of the node's machine is written (`/` or `\`). */
 export function folderFor(folder: string, name: string): string {
-  const base = folder.trim().replace(/[/\\]+$/, "");
+  const base = withoutTrailing(folder.trim(), "/\\");
   const sep =
     /^[A-Za-z]:\\/.test(base) || (base.includes("\\") && !base.includes("/")) ? "\\" : "/";
   return base === "" ? name : `${base}${sep}${name}`;
@@ -62,7 +60,7 @@ export function folderFor(folder: string, name: string): string {
 
 /** A folder as its parent and its last part: what `POST /v1/projects/clone` takes as `path` and `name`. */
 export function splitFolder(folder: string): { parent: string; name: string } {
-  const trimmed = folder.trim().replace(/[/\\]+$/, "");
+  const trimmed = withoutTrailing(folder.trim(), "/\\");
   const at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   if (at < 0) return { parent: "", name: trimmed };
   // `/repo` and `C:\repo`: the parent is the root itself.

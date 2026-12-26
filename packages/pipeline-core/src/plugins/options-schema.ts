@@ -9,6 +9,8 @@
 
 export interface ScalarSchema {
   type: "string" | "number" | "integer" | "boolean";
+  /** The label of the field in the form. */
+  title?: string;
   description?: string;
   enum?: (string | number)[];
   minLength?: number;
@@ -17,23 +19,35 @@ export interface ScalarSchema {
   minimum?: number;
   maximum?: number;
   default?: string | number | boolean;
-  /** A secret's name: the form draws it as the name of a variable, never asks for the value. */
-  format?: "env-name" | "url";
+  /**
+   * How the form shows and checks a string. The list is open (`url`, `email`, `multiline`, ...): a format this kodel
+   * does not know is a plain field.
+   */
+  format?: string;
+  /** Options only: the value is a secret, kept in the node's store of secrets, never shown again. */
+  secret?: boolean;
+  /** Options only: one value for the node (the default) or one for each project. */
+  scope?: OptionScope;
 }
+
+export type OptionScope = "node" | "project";
 
 export interface ArraySchema {
   type: "array";
+  title?: string;
   description?: string;
   items: ScalarSchema;
   minItems?: number;
   maxItems?: number;
   default?: (string | number | boolean)[];
+  scope?: OptionScope;
 }
 
 export type PropertySchema = ScalarSchema | ArraySchema;
 
 export interface ObjectSchema {
   type: "object";
+  title?: string;
   description?: string;
   properties: Record<string, PropertySchema>;
   required?: string[];
@@ -64,6 +78,33 @@ const SCALAR_KEYS = new Set([
 const ARRAY_KEYS = new Set(["type", "description", "items", "minItems", "maxItems", "default"]);
 const OBJECT_KEYS = new Set(["type", "description", "properties", "required"]);
 
+/** The formats this kodel knows how to show and check; any other is a plain field. */
+export const KNOWN_FORMATS = ["url", "email", "multiline"] as const;
+
+/**
+ * How a schema is read: `secret` and `scope` belong to the plugin's own `options` only (`role: "options"`), never to
+ * the input of a tool, the settings of a step or the params of a check.
+ */
+export interface SchemaReading {
+  role?: "options" | "schema";
+  /** The name of the schema in issues; `options` when absent. */
+  at?: string;
+}
+
+const keysOf = (base: Set<string>, r: Required<SchemaReading>): Set<string> => {
+  const out = new Set([...base, "title"]);
+  if (r.role === "options") {
+    out.add("scope");
+    if (base.has("format")) out.add("secret");
+  }
+  return out;
+};
+
+const reading = (r: SchemaReading | undefined): Required<SchemaReading> => ({
+  role: r?.role ?? "options",
+  at: r?.at ?? "options",
+});
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -81,8 +122,32 @@ function unknownKeys(
   }
 }
 
-function checkScalar(at: string, value: Record<string, unknown>, issues: string[]): void {
-  unknownKeys(at, value, SCALAR_KEYS, issues);
+function checkFormKeys(at: string, value: Record<string, unknown>, issues: string[]): void {
+  if (value.title !== undefined && (typeof value.title !== "string" || value.title.length > 200)) {
+    issues.push(`${at}: title must be text of at most 200 characters`);
+  }
+  if (value.scope !== undefined && value.scope !== "node" && value.scope !== "project") {
+    issues.push(`${at}: scope must be node or project`);
+  }
+  if (value.secret !== undefined) {
+    if (typeof value.secret !== "boolean") issues.push(`${at}: secret must be true or false`);
+    else if (value.secret) {
+      if (value.type !== "string") issues.push(`${at}: only a string can be a secret`);
+      if (value.default !== undefined)
+        issues.push(`${at}: a secret has no default: the person enters it`);
+      if (value.enum !== undefined) issues.push(`${at}: a secret is not chosen from a list`);
+    }
+  }
+}
+
+function checkScalar(
+  at: string,
+  value: Record<string, unknown>,
+  issues: string[],
+  r: Required<SchemaReading>,
+): void {
+  unknownKeys(at, value, keysOf(SCALAR_KEYS, r), issues);
+  checkFormKeys(at, value, issues);
   const type = value.type;
   if (type !== "string" && type !== "number" && type !== "integer" && type !== "boolean") {
     issues.push(`${at}: type must be string, number, integer, boolean or array`);
@@ -125,8 +190,12 @@ function checkScalar(at: string, value: Record<string, unknown>, issues: string[
   }
   if (value.format !== undefined) {
     if (type !== "string") issues.push(`${at}: format is for strings only`);
-    else if (value.format !== "env-name" && value.format !== "url") {
-      issues.push(`${at}: format must be env-name or url`);
+    else if (value.format === "env-name") {
+      issues.push(
+        `${at}: format env-name is not a format: declare the field itself with "secret": true`,
+      );
+    } else if (typeof value.format !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value.format)) {
+      issues.push(`${at}: format must be the name of a format (url, email, multiline, ...)`);
     }
   }
   if (value.default !== undefined) {
@@ -135,16 +204,22 @@ function checkScalar(at: string, value: Record<string, unknown>, issues: string[
   }
 }
 
-function checkProperty(at: string, value: unknown, issues: string[]): void {
+function checkProperty(
+  at: string,
+  value: unknown,
+  issues: string[],
+  r: Required<SchemaReading>,
+): void {
   if (!isRecord(value)) {
     issues.push(`${at}: must be a schema object`);
     return;
   }
   if (value.type !== "array") {
-    checkScalar(at, value, issues);
+    checkScalar(at, value, issues, r);
     return;
   }
-  unknownKeys(at, value, ARRAY_KEYS, issues);
+  unknownKeys(at, value, keysOf(ARRAY_KEYS, r), issues);
+  checkFormKeys(at, value, issues);
   let items: Record<string, unknown> | undefined;
   if (!isRecord(value.items)) {
     issues.push(`${at}: items must be a schema of a string, number, integer or boolean`);
@@ -152,7 +227,7 @@ function checkProperty(at: string, value: unknown, issues: string[]): void {
     issues.push(`${at}.items: lists hold strings, numbers, integers or booleans only`);
   } else {
     const before = issues.length;
-    checkScalar(`${at}.items`, value.items, issues);
+    checkScalar(`${at}.items`, value.items, issues, { ...r, role: "schema" });
     if (issues.length === before) items = value.items;
   }
   for (const key of ["minItems", "maxItems"] as const) {
@@ -190,36 +265,43 @@ function checkList(
 }
 
 /** Problems of a schema against the subset, empty when it fits. */
-export function checkOptionsSchema(value: unknown): string[] {
+export function checkOptionsSchema(value: unknown, how?: SchemaReading): string[] {
+  const r = reading(how);
+  const at = r.at;
   const issues: string[] = [];
   if (!isRecord(value) || value.type !== "object") {
-    return ["options: the schema must be an object schema (type: object)"];
+    return [`${at}: the schema must be an object schema (type: object)`];
   }
-  unknownKeys("options", value, OBJECT_KEYS, issues);
+  unknownKeys(at, value, new Set([...OBJECT_KEYS, "title"]), issues);
   if (!isRecord(value.properties)) {
-    issues.push("options: properties must be an object");
+    issues.push(`${at}: properties must be an object`);
     return issues;
   }
   const names = Object.keys(value.properties);
   if (names.length > OPTION_LIMITS.properties) {
-    issues.push(`options: at most ${OPTION_LIMITS.properties} properties`);
+    issues.push(`${at}: at most ${OPTION_LIMITS.properties} properties`);
   }
   for (const name of names) {
-    if (!NAME.test(name))
-      issues.push(`options.${name}: a name is lower case letters, digits and _`);
-    checkProperty(`options.${name}`, value.properties[name], issues);
+    if (!NAME.test(name)) issues.push(`${at}.${name}: a name is lower case letters, digits and _`);
+    checkProperty(`${at}.${name}`, value.properties[name], issues, r);
   }
   if (value.required !== undefined) {
-    if (!Array.isArray(value.required) || !value.required.every((r) => typeof r === "string")) {
-      issues.push("options: required must be a list of property names");
+    if (!Array.isArray(value.required) || !value.required.every((n) => typeof n === "string")) {
+      issues.push(`${at}: required must be a list of property names`);
     } else {
-      for (const r of value.required) {
-        if (!names.includes(r)) issues.push(`options: required "${r}" is not a property`);
+      for (const n of value.required) {
+        if (!names.includes(n)) issues.push(`${at}: required "${n}" is not a property`);
       }
     }
   }
   return issues;
 }
+
+/** The names of the fields of an options schema that are secrets (`"secret": true`). */
+export const secretFields = (schema: ObjectSchema | undefined): string[] =>
+  Object.entries(schema?.properties ?? {})
+    .filter(([, p]) => p.type !== "array" && p.secret === true)
+    .map(([name]) => name);
 
 function checkValue(schema: ScalarSchema, value: unknown): string | undefined {
   switch (schema.type) {
@@ -230,11 +312,10 @@ function checkValue(schema: ScalarSchema, value: unknown): string | undefined {
       if (schema.pattern !== undefined && !new RegExp(schema.pattern, "u").test(value)) {
         return "does not match its pattern";
       }
-      if (schema.format === "env-name" && !/^[A-Z_][A-Z0-9_]{0,127}$/.test(value)) {
-        return "must be the name of an environment variable (capital letters, digits and _)";
-      }
       if (schema.format === "url" && !/^https?:\/\/[^\s]+$/.test(value))
         return "must be an http(s) URL";
+      if (schema.format === "email" && !/^[^\s@]+@[^\s@]+$/.test(value))
+        return "must be an email address";
       break;
     }
     case "number":
@@ -280,7 +361,9 @@ export function validateOptions(
   for (const [name, prop] of Object.entries(properties)) {
     const v = (Object.hasOwn(given, name) ? given[name] : undefined) ?? prop.default;
     if (v === undefined) {
-      if (schema?.required?.includes(name)) issues.push(`options.${name} is required`);
+      // A secret is kept by the node, never in the settings: a required one waits for the person there (`authWaits`).
+      const kept = prop.type !== "array" && prop.secret === true;
+      if (!kept && schema?.required?.includes(name)) issues.push(`options.${name} is required`);
       continue;
     }
     if (prop.type === "array") {

@@ -8,10 +8,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { withFileLock } from "./file-lock";
+import { withFileLock } from "@kodel-ai/local";
 
 /** How long a pairing code can be used, once. */
 export const PAIRING_TTL_MS = 5 * 60_000;
+/** A pairing code with no time limit (`kodel daemon run --pairing-ttl never`): still one use. */
+export const PAIRING_NO_LIMIT_MS = 100 * 365 * 24 * 60 * 60_000;
 /** A device's `lastSeenAt` is written at most this often, so that reads do not turn into writes. */
 const SEEN_EVERY_MS = 60 * 60_000;
 /** Pairing codes kept at once; an older one is dropped when a new one is made. */

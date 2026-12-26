@@ -45,8 +45,31 @@ export type AnalyzedTask = Pick<
   "key" | "title" | "body" | "type" | "priority" | "parent" | "labels"
 >;
 
-/** A `<task>` or `</task>` inside a task's text cannot open or close the block. */
-const unfence = (text: string): string => text.replace(/<(\/?)task>/gi, "<$1task​>");
+/**
+ * Nothing in a task's text can open or close the block: every `<` that a model could read as the start of a `task`
+ * tag (`</task>`, `</task >`, `< /task>`, `</TASK foo>`) loses its angle.
+ */
+const unfence = (text: string): string => {
+  // A scan, not a regular expression: each `<` looks ahead over its own run of spaces only, so a task's text of any
+  // shape costs time in proportion to its length.
+  const space = (c: string | undefined) => c !== undefined && /\s/.test(c);
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] as string;
+    if (c !== "<") {
+      out += c;
+      continue;
+    }
+    let j = i + 1;
+    while (space(text[j])) j++;
+    if (text[j] === "/") j++;
+    while (space(text[j])) j++;
+    const word = text.slice(j, j + 4).toLowerCase();
+    const after = text[j + 4];
+    out += word === "task" && (after === undefined || !/\w/.test(after)) ? "\u2039" : c;
+  }
+  return out;
+};
 
 export function taskBlock(task: AnalyzedTask): string {
   const lines = [`Key: ${unfence(task.key)}`];

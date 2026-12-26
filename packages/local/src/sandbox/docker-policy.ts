@@ -54,6 +54,7 @@ export function configHash(
       settings.memory,
       settings.pids,
       settings.cpus,
+      settings.limits ?? "on",
       uid,
       gid,
       mounts,
@@ -76,6 +77,8 @@ export function assertMountablePath(path: string): void {
 export interface Mount {
   path: string;
   readOnly: boolean;
+  /** Where it appears inside the container; the same path by default (a setup's volume may name another). */
+  target?: string;
 }
 
 /** PID 1 (under `--init`) lives while the area is needed and ends on a stop. */
@@ -88,10 +91,12 @@ export interface RunArgsInput {
   gid: number;
   owner: string;
   settings: DockerSandboxSettings;
-  /** Every folder is mounted at the same path: a path the node names is the path inside. */
+  /** A folder is mounted at the same path, but a setup's volume that names its own place inside (`target`). */
   mounts: readonly Mount[];
   /** The label of the settings (`LABEL_CFG`); the hash of the settings and every mount by default. */
   cfg?: string;
+  /** A sidecar's container: in the network of another container (`container:<name>`), with no host alias of its own. */
+  network?: string;
 }
 
 /**
@@ -102,7 +107,8 @@ export interface RunArgsInput {
  */
 export function buildRunArgs(i: RunArgsInput): string[] {
   assertImageName(i.settings.image);
-  assertMemory(i.settings.memory);
+  const limited = i.settings.limits !== "off";
+  if (limited) assertMemory(i.settings.memory);
   const args = [
     "run",
     "-d",
@@ -118,18 +124,24 @@ export function buildRunArgs(i: RunArgsInput): string[] {
     `${i.uid}:${i.gid}`,
     "--pids-limit",
     String(i.settings.pids),
-    "--memory",
-    i.settings.memory,
-    "--memory-swap",
-    i.settings.memory,
-    "--cpus",
-    String(i.settings.cpus),
+    // A setup may turn the limits of memory and CPU off (TASK-8K3T); the limit of processes always stays.
+    ...(limited
+      ? [
+          "--memory",
+          i.settings.memory,
+          "--memory-swap",
+          i.settings.memory,
+          "--cpus",
+          String(i.settings.cpus),
+        ]
+      : []),
   ];
   for (const m of i.mounts) {
     assertMountablePath(m.path);
+    if (m.target !== undefined) assertMountablePath(m.target);
     args.push(
       "--mount",
-      `type=bind,source=${m.path},target=${m.path}${m.readOnly ? ",readonly" : ""}`,
+      `type=bind,source=${m.path},target=${m.target ?? m.path}${m.readOnly ? ",readonly" : ""}`,
     );
   }
   args.push(
@@ -141,9 +153,11 @@ export function buildRunArgs(i: RunArgsInput): string[] {
     `${LABEL_AREA}=${shortHash(i.area)}`,
     "--label",
     `${LABEL_CFG}=${i.cfg ?? configHash(i.settings, i.uid, i.gid, i.mounts)}`,
-    // The host as the container sees it (Linux: through `host-gateway`; Docker Desktop and OrbStack have the name).
-    "--add-host",
-    `${HOST_ALIAS}:host-gateway`,
+    // The host as the container sees it (Linux: through `host-gateway`; Docker Desktop and OrbStack have the name). A
+    // container in another's network has that one's names, and takes none of its own.
+    ...(i.network === undefined
+      ? ["--add-host", `${HOST_ALIAS}:host-gateway`]
+      : ["--network", assertNetwork(i.network)]),
     "-e",
     "HOME=/tmp",
     "--entrypoint",
@@ -153,6 +167,14 @@ export function buildRunArgs(i: RunArgsInput): string[] {
     SLEEP_SCRIPT,
   );
   return args;
+}
+
+/** Only the network of another container (`container:<name>`), never the host's or a named one. */
+function assertNetwork(network: string): string {
+  if (!/^container:[a-z0-9][a-z0-9_.-]{0,127}$/.test(network)) {
+    throw new Error(`sandbox docker: ${JSON.stringify(network)} is not the network of a container`);
+  }
+  return network;
 }
 
 /** Variables of the host that mean nothing in a container (host paths). */
@@ -214,6 +236,17 @@ export function buildExecArgs(i: {
   cwd: string;
   envFile: string;
   command: string[];
+  /** A terminal of its own in the container (`-t`): a person's shell (TASK-7GGE), whose client runs on a terminal. */
+  tty?: boolean;
 }): string[] {
-  return ["exec", "-i", "-w", i.cwd, "--env-file", i.envFile, i.name, ...i.command];
+  return [
+    "exec",
+    i.tty === true ? "-it" : "-i",
+    "-w",
+    i.cwd,
+    "--env-file",
+    i.envFile,
+    i.name,
+    ...i.command,
+  ];
 }

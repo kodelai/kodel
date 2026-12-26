@@ -132,6 +132,80 @@ impl Tunnels {
         Ok(port)
     }
 
+    /// The port of this machine's loopback that leads to the forward of the node `node`, reached at a unix socket of
+    /// this machine (a node on a server reached through SSH, `ssh_tunnel.rs`): the same upgrade, over the socket, with
+    /// no credential (the socket signs in its user as the person, as the node's own socket does). The tunnel is known
+    /// by the node's id, so forgetting the node ends it ([`Self::close_for`]).
+    pub async fn open_socket(
+        &self,
+        node: &str,
+        socket: std::path::PathBuf,
+        project: &str,
+        forward: &str,
+    ) -> Result<u16, CommandError> {
+        check_ids(project, forward)?;
+        let key = format!("{node}/{project}/{forward}");
+        if let Some(tunnel) = self.open.lock().map_err(poisoned)?.get(&key)
+            && !tunnel.task.is_finished()
+        {
+            return Ok(tunnel.port);
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| {
+            CommandError::new(
+                NODE_UNREACHABLE,
+                format!("no local port for the tunnel: {e}"),
+            )
+        })?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| CommandError::new(NODE_UNREACHABLE, e.to_string()))?
+            .port();
+        let path = format!("/v1/projects/{project}/forwards/{forward}/tunnel");
+        let task = tokio::spawn(async move {
+            // Dropped with this task, the set aborts every connection still carried.
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((mut browser, _)) = accepted else { return };
+                        let (socket, path) = (socket.clone(), path.clone());
+                        connections.spawn(async move {
+                            if let Ok(mut node) = connect_socket(&socket, &path).await {
+                                let _ = tokio::io::copy_bidirectional(&mut browser, &mut node).await;
+                            }
+                        });
+                    }
+                    Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                }
+            }
+        })
+        .abort_handle();
+        let tunnel = Tunnel {
+            origin: node.to_owned(),
+            credential: String::new(),
+            port,
+            task,
+        };
+        let mut open = match self.open.lock() {
+            Ok(open) => open,
+            Err(e) => {
+                tunnel.task.abort();
+                return Err(poisoned(e));
+            }
+        };
+        // Two calls at once for one forward: the first tunnel kept is the one both get.
+        if let Some(other) = open.get(&key)
+            && !other.task.is_finished()
+        {
+            tunnel.task.abort();
+            return Ok(other.port);
+        }
+        if let Some(replaced) = open.insert(key, tunnel) {
+            replaced.task.abort();
+        }
+        Ok(port)
+    }
+
     /// Ends the tunnels to the node at `origin` that carry a credential other than `credential`, the one the app
     /// holds for it now.
     pub fn close_stale(&self, origin: &str, credential: &str) {
@@ -201,6 +275,59 @@ async fn connect(target: &str, credential: &str) -> Result<reqwest::Upgraded, Co
         .upgrade()
         .await
         .map_err(|e| CommandError::new(NODE_UNREACHABLE, describe(&e)))
+}
+
+/// One connection through a node at a unix socket: the upgrade of the tunnel's route, written by hand.
+#[cfg(unix)]
+async fn connect_socket(
+    socket: &std::path::Path,
+    path: &str,
+) -> Result<tokio::net::UnixStream, CommandError> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .map_err(|e| CommandError::new(NODE_UNREACHABLE, format!("the node's socket: {e}")))?;
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: {TUNNEL_PROTOCOL}\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|e| CommandError::new(NODE_UNREACHABLE, e.to_string()))?;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 * 1024
+            || stream
+                .read(&mut byte)
+                .await
+                .map_err(|e| CommandError::new(NODE_UNREACHABLE, e.to_string()))?
+                == 0
+        {
+            return Err(CommandError::new(
+                NODE_UNREACHABLE,
+                "the node ended the tunnel before it answered",
+            ));
+        }
+        head.push(byte[0]);
+    }
+    let status = String::from_utf8_lossy(&head);
+    if !status.starts_with("HTTP/1.1 101") {
+        let line = status.lines().next().unwrap_or_default().to_owned();
+        return Err(CommandError::new(
+            NODE_UNREACHABLE,
+            format!("the node refused the tunnel ({line})"),
+        ));
+    }
+    Ok(stream)
+}
+
+#[cfg(not(unix))]
+async fn connect_socket(
+    _socket: &std::path::Path,
+    _path: &str,
+) -> Result<tokio::net::TcpStream, CommandError> {
+    Err(CommandError::new(NODE_UNREACHABLE, "no unix sockets here"))
 }
 
 #[cfg(test)]

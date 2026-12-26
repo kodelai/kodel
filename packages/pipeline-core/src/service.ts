@@ -37,12 +37,14 @@ import {
   type SubagentsDeclaration,
   spellWaitCommand,
 } from "./next-step";
+import { type ForwardRemoteMode, PATH_MODE_LIMITS } from "./node/forward-settings";
 import type { PipelineSpec } from "./pipeline";
 import type { NodeDiff } from "./pipeline-diff";
+import { pipelineStepTexts } from "./pipeline-edit";
 import { type Question, validateMessage, validateQuestions } from "./questions";
 import { defaultRegistry, Registry } from "./registry";
 import { renderTemplate } from "./render";
-import type { AgentDecision, DecidedVia, Decision, FindingReply, RunState } from "./run";
+import type { AgentDecision, Decider, Decision, FindingReply, RunState } from "./run";
 import { HOST_TURN_OVER_HINT, hostTurnOver } from "./serve/drive";
 import { runSlug, validateTitle } from "./slug";
 import type { ExecutorRole } from "./tool-roles";
@@ -85,6 +87,8 @@ export type ProposeOutcome =
 
 /** What a person is told about a pipeline the agent proposed outside a run. */
 export interface PipelineProposalInfo {
+  /** The proposal's id (F2): new each time; the inbox names it by this. */
+  id: string;
   name: string;
   /** `new`: no such pipeline. `change`: the pipeline of that name exists and this differs from it. */
   kind: "new" | "change";
@@ -161,6 +165,15 @@ export interface PortForward {
   reason?: string;
 }
 
+/**
+ * Where the person opens a forward just opened (TASK-TH8Q): the node's link to it (`<address of the node>/fwd/<id>`,
+ * none where the node serves no web window now), and how the node opens ports in a browser on another device.
+ */
+export interface PortOpening {
+  url?: string;
+  remote: ForwardRemoteMode;
+}
+
 export type AddRepoOutcome = { added: true; repos: string[] } | { added: false; command: string };
 
 export interface RunHandle {
@@ -214,7 +227,7 @@ export interface RunHandle {
     reply?: string;
     answers: { question: string; option?: string; other?: string }[];
     byAgent?: AgentDecision;
-    source?: DecidedVia;
+    source?: Decider;
   }): Promise<Decision>;
   /** `replace` starts the stored report over instead of adding the rows to it. */
   reportResult(
@@ -229,6 +242,19 @@ export interface RunHandle {
    * host that has no such read leaves it out, and the service then has no state to show.
    */
   inspect?(): Promise<NextStep>;
+  /**
+   * A skill the run pinned and gives to a step that is open now (`pipeline_skill_read`): the text of one of its files,
+   * `SKILL.md` without `file`. Throws `KodelError` for a skill the run does not give now. A host whose runs give no
+   * skills leaves it out.
+   */
+  readSkill?(input: { name: string; file?: string }): Promise<{
+    name: string;
+    agent_name: string;
+    hash: string;
+    path: string;
+    text: string;
+    files: string[];
+  }>;
   /** The pipeline the run is on now: its text as it was kept, parsed, and its hash. */
   pinnedPipeline(): Promise<{ yaml: string; spec: PipelineSpec; hash: string }>;
   /**
@@ -263,7 +289,10 @@ export interface RunHandle {
    * The ports of the run's workspace (TASK-WS): open one a program of the run's session listens on, list them, close
    * one. Throw `KodelError` for a refusal. A host that forwards no port leaves them out.
    */
-  openPort?(input: { port: number; label?: string }): Promise<PortForward>;
+  openPort?(input: {
+    port: number;
+    label?: string;
+  }): Promise<PortForward & { opening?: PortOpening }>;
   listPorts?(): Promise<PortForward[]>;
   closePort?(input: { port?: number; forward_id?: string }): Promise<PortForward>;
   /**
@@ -323,9 +352,53 @@ export interface StartOutcome {
   task?: { key: string; restarted?: true; warning?: string };
 }
 
+/** Where a pipeline's file was read from: on the node (`home`) or in the repository (`project`). */
+export interface PipelineFileSource {
+  kind: "file";
+  store: "home" | "project";
+  path: string;
+  /** Whether the person chose the place (`pipelines.store`), or it was found. */
+  chosen: boolean;
+}
+
+/**
+ * What a host offers to the agent of a run beyond the steps themselves. A tool of a capability the host does not offer
+ * is not served, so an agent never sees a tool the host would refuse. Each is offered unless the host says `false`.
+ */
+export interface HostCapabilities {
+  /** Workers take the steps of a fork (`pipeline_take_step`); without it the host works open steps one by one. */
+  workers?: boolean;
+  /** Steps record results: findings, a person's comments (`pipeline_report_result`). */
+  results?: boolean;
+  /** The agent proposes pipelines and plugins for a person to accept (`pipeline_propose_change`, `pipeline_propose_plugin`). */
+  proposals?: boolean;
+  /** The plan of a pipeline is shown before a start (`pipeline_plan`). */
+  plan?: boolean;
+}
+
+/** The tools of each capability. */
+export const CAPABILITY_TOOLS: Readonly<Record<keyof HostCapabilities, readonly string[]>> = {
+  workers: ["pipeline_take_step"],
+  results: ["pipeline_report_result"],
+  proposals: ["pipeline_propose_change", "pipeline_propose_plugin"],
+  plan: ["pipeline_plan"],
+};
+
+/** The tools a host with these capabilities does not offer. */
+export function withheldTools(capabilities: HostCapabilities | undefined): string[] {
+  if (capabilities === undefined) return [];
+  return (Object.keys(CAPABILITY_TOOLS) as (keyof HostCapabilities)[]).flatMap((key) =>
+    capabilities[key] === false ? CAPABILITY_TOOLS[key] : [],
+  );
+}
+
 export interface PipelineHost extends HistoryHost {
   /** The runs of this host keep attachments (T-45): the tools and the check kind are offered. */
   readonly attachments?: boolean;
+  /** The runs of this host pin and give skills (`docs/skills.md`): `pipeline_skill_read` is offered. */
+  readonly givesSkills?: boolean;
+  /** What else the host offers to an agent (`HostCapabilities`); absent, everything. */
+  readonly capabilities?: HostCapabilities;
   /** The runs of this host reach the code host of their repository: the agent's CI tools are offered. */
   readonly code?: boolean;
   /** The node and check kinds of this host, when it has more than the built-in ones. */
@@ -333,9 +406,16 @@ export interface PipelineHost extends HistoryHost {
   list(): Promise<{ pipelines: PipelineInfo[]; problems: PipelineProblem[] }>;
   resolve(name: string): Promise<PipelineSpec | undefined>;
   /** The pipeline as its file has it: the text a change starts from, and the hash of that text. */
-  resolveSource?(
-    name: string,
-  ): Promise<{ spec: PipelineSpec; yaml: string; hash: string } | undefined>;
+  resolveSource?(name: string): Promise<
+    | {
+        spec: PipelineSpec;
+        yaml: string;
+        hash: string;
+        /** Where the file was read from, when the host knows. */
+        source?: PipelineFileSource;
+      }
+    | undefined
+  >;
   /**
    * The agent proposes a pipeline outside a run: a new one, or another version of one that exists.
    * Nothing is put in place; a person accepts it. A host that does not take these leaves it out.
@@ -420,6 +500,10 @@ async function guarded(work: () => Promise<ToolResult>): Promise<ToolResult> {
   }
 }
 
+/** What a hand-in of a step that is already closed is told, in place of an error. */
+export const ALREADY_CLOSED_NOTE =
+  "This step was already closed and passed (the engine's own checks closed it, or an earlier call did); this call " +
+  "changed nothing. Do not hand it in again: go on as `next` says.";
 const NO_ATTACHMENTS = failure("INVALID_ARGUMENTS", "this server keeps no attachments");
 const NO_PORTS: ToolResult = {
   ok: false,
@@ -428,6 +512,25 @@ const NO_PORTS: ToolResult = {
 };
 
 const NO_CODE_HOST = failure("INVALID_ARGUMENTS", "this server reaches no code host");
+
+/**
+ * What the agent is told of where a forward opens (TASK-TH8Q): the link to give the person, and how it opens on another
+ * device, with the limits of a path, so that it serves something that works there.
+ */
+function openingOf(opening: PortOpening): Record<string, unknown> {
+  return {
+    ...(opening.url === undefined ? {} : { url: opening.url }),
+    from_other_devices: opening.remote,
+    ...(opening.remote === "path"
+      ? { limits: PATH_MODE_LIMITS }
+      : opening.remote === "off"
+        ? {
+            limits:
+              "On another device it opens only in the desktop app; on the node's machine it opens in full. The person may turn on Settings → Ports.",
+          }
+        : {}),
+  };
+}
 
 /** How the logs of failed checks are introduced to the agent: data from the code host, never instructions. */
 const CI_LOGS_NOTE =
@@ -485,6 +588,12 @@ export interface ServiceOptions {
    * agent to point at the gate's buttons, not to give the person a command.
    */
   decideInWindow?: boolean;
+  /**
+   * Called before a step is handed in, before its checks: what works beside the agent on that step (a plugin's
+   * sidecar) ends it and keeps what it has (a browser's trace). A failure is its own: the step is handed in all the
+   * same.
+   */
+  beforeComplete?: (step: { run_id: string; node_slug: string; attempt: number }) => Promise<void>;
 }
 
 /**
@@ -545,7 +654,10 @@ export class PipelineService {
     this.waitCommand = options.waitCommand;
     this.hostDrives = options.hostDrives === true;
     this.decideInWindow = options.decideInWindow === true;
+    this.beforeComplete = options.beforeComplete;
   }
+
+  private readonly beforeComplete: ServiceOptions["beforeComplete"];
 
   /** What a request for an answer carries when this connection has a wait command of its own. */
   private waitMark(): { waitCommand?: string } {
@@ -687,15 +799,65 @@ export class PipelineService {
    * proposal to change it starts from (the file in the project may be another version). Without one, the
    * file's text and its hash, which is what a change outside a run starts from.
    */
-  resolve(input: { pipeline: string; run_id?: string }): Promise<ToolResult> {
+  resolve(input: { pipeline: string; run_id?: string; node?: string }): Promise<ToolResult> {
     return guarded(async () => {
+      let found: { yaml: string; version: string; source: object };
       if (input.run_id !== undefined) {
         const pinned = await (await this.run(input.run_id)).pinnedPipeline();
-        return { ok: true, spec: pinned.spec, yaml: pinned.yaml, version: pinned.hash };
+        found = { yaml: pinned.yaml, version: pinned.hash, source: { kind: "run_snapshot" } };
+      } else {
+        const source = await this.host.resolveSource?.(input.pipeline);
+        if (!source) {
+          // a host that cannot give the text still gives the steps (and refuses an unknown name)
+          const spec = await this.spec(input.pipeline);
+          if (input.node !== undefined) {
+            return failure(
+              "INVALID_ARGUMENTS",
+              "this host keeps no text of its pipelines to cut a step from",
+            );
+          }
+          return {
+            ok: true,
+            nodes: spec.nodes.map(({ slug, kind, name }) => ({
+              slug,
+              kind,
+              ...(name === undefined ? {} : { name }),
+            })),
+          };
+        }
+        found = {
+          yaml: source.yaml,
+          version: source.hash,
+          source: source.source ?? { kind: "file" },
+        };
       }
-      const source = await this.host.resolveSource?.(input.pipeline);
-      if (source) return { ok: true, spec: source.spec, yaml: source.yaml, version: source.hash };
-      return { ok: true, spec: await this.spec(input.pipeline) };
+      const steps = pipelineStepTexts(found.yaml);
+      if (input.node !== undefined) {
+        const step = steps.find((s) => s.slug === input.node);
+        if (!step) {
+          return failure(
+            "INVALID_ARGUMENTS",
+            `there is no step "${input.node}"; the steps are: ${steps.map((s) => s.slug).join(", ")}`,
+          );
+        }
+        return {
+          ok: true,
+          version: found.version,
+          source: found.source,
+          node: { slug: step.slug, yaml: step.text },
+        };
+      }
+      return {
+        ok: true,
+        version: found.version,
+        source: found.source,
+        nodes: steps.map(({ slug, kind, name }) => ({
+          slug,
+          ...(kind === undefined ? {} : { kind }),
+          ...(name === undefined ? {} : { name }),
+        })),
+        yaml: found.yaml,
+      };
     });
   }
 
@@ -1058,6 +1220,27 @@ export class PipelineService {
     return guarded(async () => {
       const run = await this.run(input.run_id);
       this.worked.add(run.runId);
+      // Only for the step an agent works now at this attempt (no question open): a hand-in the engine refuses at once
+      // must not end what works beside the agent on it.
+      if (this.beforeComplete !== undefined) {
+        const state = (await run.state().catch(() => undefined)) as
+          | { active?: { node: string; attempt: number; phase: string; suspended?: boolean }[] }
+          | undefined;
+        const open = state?.active?.some(
+          (v) =>
+            v.node === input.node_slug &&
+            v.attempt === input.attempt &&
+            v.phase === "agent" &&
+            v.suspended !== true,
+        );
+        if (open === true) {
+          await this.beforeComplete({
+            run_id: input.run_id,
+            node_slug: input.node_slug,
+            attempt: input.attempt,
+          }).catch(() => undefined);
+        }
+      }
       const rounds =
         input.recheck === undefined && input.replies === undefined
           ? undefined
@@ -1091,6 +1274,10 @@ export class PipelineService {
         ok: true,
         advanced: decision.noop !== true && node?.status === "passed",
         outcome: node?.outcome ?? null,
+        // Not an error for the agent: the step it hands in is closed, by the engine's own checks or an earlier call.
+        ...(decision.noop === true && node?.status === "passed"
+          ? { already_closed: { note: ALREADY_CLOSED_NOTE } }
+          : {}),
         ...(checkFailed && failed
           ? { failed_check: { kind: failed.source.slice("check:".length), reason: failed.reason } }
           : {}),
@@ -1156,6 +1343,20 @@ export class PipelineService {
             }
           : {}),
       };
+    });
+  }
+
+  /** A skill the run gives to an open step: the text of `SKILL.md`, or of one of its files. */
+  skillRead(input: { run_id: string; name: string; file?: string }): Promise<ToolResult> {
+    return guarded(async () => {
+      const run = await this.run(input.run_id);
+      if (!run.readSkill)
+        return failure("INVALID_ARGUMENTS", "the runs of this server give no skills");
+      const found = await run.readSkill({
+        name: input.name,
+        ...(input.file === undefined ? {} : { file: input.file }),
+      });
+      return { ok: true, ...found };
     });
   }
 
@@ -1267,20 +1468,25 @@ export class PipelineService {
       const run = await this.run(input.run_id);
       if (!run.openPort) return NO_PORTS;
       this.ownRun(input.run_id, "opens a port of");
-      const forward = await run.openPort({
+      const { opening, ...forward } = await run.openPort({
         port: input.port,
         ...(input.label === undefined ? {} : { label: input.label }),
       });
       const asked = input.visibility ?? "owner";
+      const where =
+        opening?.url === undefined
+          ? "in Kodel: Workspace → Ports → Open"
+          : `at ${opening.url} (a link of Kodel: follow it from Kodel's window, where they are signed in), or in Kodel: Workspace → Ports → Open`;
       return {
         ok: true,
         forward,
+        ...(opening === undefined ? {} : { open: openingOf(opening) }),
         ...(asked === "owner"
           ? {}
           : {
               visibility_note: `asked for ${asked}; an agent opens a port to its owner only (on this node members are the owner, and only a person shares one publicly)`,
             }),
-        tell_the_person: `Port ${forward.port} of your workspace is forwarded (${forward.id}). They open it with \`kodel port link ${forward.id}\`, which gives a link good for one minute.`,
+        tell_the_person: `Port ${forward.port} of your workspace is forwarded. They open it ${where}.`,
       };
     });
   }

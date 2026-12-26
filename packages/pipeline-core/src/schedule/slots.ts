@@ -207,6 +207,16 @@ export class HostQueue {
     return sum;
   }
 
+  /**
+   * Whether a session kodel starts for the project may take a place now: under the executor's limit and the project's
+   * own cap. With a cap the project's report counts its `sessions` already; without one they are added here.
+   */
+  roomFor(project: string, sessions: number, cap: number | undefined): boolean {
+    const held = this.held.get(project);
+    const own = (held?.working ?? 0) + (held?.pending ?? 0) + (cap === undefined ? sessions : 0);
+    return own + this.othersWorking(project) < this.capacity() && (cap === undefined || own < cap);
+  }
+
   /** The executor's load: its limit, the agents at work over every project, and each project's. */
   load(): { max_agents: number; working: number; projects: Record<string, number> } {
     const projects: Record<string, number> = {};

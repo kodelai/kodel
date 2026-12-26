@@ -16,10 +16,13 @@ import {
   systemGuardView,
 } from "@kodel-ai/local";
 import { AGENT_HUMAN_COMMANDS } from "../src/agent-commands";
+import { WORKER_DENIED_COMMANDS } from "../src/claude-worker";
 import { runCli } from "../src/cli";
 import { CONNECTOR_HUMAN_COMMANDS } from "../src/connector-commands";
+import { DICTATION_HUMAN_COMMANDS } from "../src/dictation-command";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
+import { QUEUE_HUMAN_COMMANDS } from "../src/queue-command";
 
 const RUN = "r_0mw53d7fj_none";
 const SESSION = "a_000000001_0000";
@@ -33,13 +36,19 @@ const ARGS: Record<string, string[]> = {
   ack: ["ack", RUN],
   seal: ["seal", RUN],
   "run stop": ["run", "stop", RUN],
+  "run override": ["run", "override", RUN, "--check", "impl/command#1", "--reason", "flaky"],
+  "run skip": ["run", "skip", RUN, "--node", "build", "--reason", "flaky"],
   "run cancel": ["run", "cancel", RUN, "--reason", "a duplicate"],
+  "run intervene": ["run", "intervene", RUN, "--reason", "fix the typo"],
   "run link": ["run", "link", RUN, "KDL-NONE"],
   "pipeline changes apply": ["pipeline", "changes", "apply", RUN],
   "pipeline changes discard": ["pipeline", "changes", "discard", RUN],
   "pipeline changes restore": ["pipeline", "changes", "restore", RUN],
   "pipeline proposals apply": ["pipeline", "proposals", "apply", "none"],
   "pipeline proposals discard": ["pipeline", "proposals", "discard", "none"],
+  "skill accept": ["skill", "accept", "none"],
+  "skill proposals apply": ["skill", "proposals", "apply", "none"],
+  "skill proposals discard": ["skill", "proposals", "discard", "none"],
   "task approve": ["task", "approve", "KDL-NONE"],
   "task publish": ["task", "publish", "KDL-NONE", "--to", "none"],
   "web pair": ["web", "pair"],
@@ -49,6 +58,14 @@ const ARGS: Record<string, string[]> = {
   "daemon stop": ["daemon", "stop"],
   "project add": ["project", "add"],
   "project rm": ["project", "rm", "none"],
+  "queue add": ["queue", "add", "T-1"],
+  "queue rm": ["queue", "rm", "T-1"],
+  "queue pin": ["queue", "pin", "T-1"],
+  "queue unpin": ["queue", "unpin", "T-1"],
+  "queue hold": ["queue", "hold", "T-1"],
+  "queue release": ["queue", "release", "T-1"],
+  "queue hold-new": ["queue", "hold-new", "on"],
+  "queue autostart": ["queue", "autostart", "on"],
   "project pause": ["project", "pause", "none"],
   "project resume": ["project", "resume", "none"],
   "plugin add": ["plugin", "add", "/nowhere", "--prefix", "ACM"],
@@ -58,8 +75,17 @@ const ARGS: Record<string, string[]> = {
   "secret rm": ["secret", "rm", "TOKEN"],
   "plugin trust": ["plugin", "trust", "none"],
   "plugin untrust": ["plugin", "untrust", "none"],
+  "plugin grant": ["plugin", "grant", "none"],
   "plugin policy": ["plugin", "policy", "none", "--autostart", "off"],
+  "plugin options": ["plugin", "options", "none", "--set-secret", "token"],
   "plugin accept": ["plugin", "accept", "none"],
+  "plugin migrate": ["plugin", "migrate"],
+  "plugin install": ["plugin", "install", "/nowhere"],
+  "plugin enable": ["plugin", "enable", "none"],
+  "plugin disable": ["plugin", "disable", "none"],
+  "plugin uninstall": ["plugin", "uninstall", "none"],
+  "plugin sidecar install": ["plugin", "sidecar", "install", "none"],
+  "plugin logins rm": ["plugin", "logins", "rm", "browser", "example.com"],
   "plugin dev new": ["plugin", "dev", "new", "none"],
   "plugin dev restore": ["plugin", "dev", "restore", "none", "--to", "v1"],
   "workspace rm": ["workspace", "rm", "ws_none"],
@@ -86,6 +112,8 @@ const ARGS: Record<string, string[]> = {
   "agent start": ["agent", "start", "--resume", "none"],
   "agent prune": ["agent", "prune", "--dry-run"],
   "agent login": ["agent", "login", "no-such-engine"],
+  "dictation command set": ["dictation", "command", "set", "whisper-cli"],
+  "dictation command clear": ["dictation", "command", "clear"],
 };
 
 let dir: string;
@@ -155,15 +183,25 @@ describe("t47 a person's commands inside an agent session", () => {
       HUMAN_ONLY_COMMANDS.length -
         AGENT_HUMAN_COMMANDS.length -
         PLUGIN_HUMAN_COMMANDS.length -
-        CONNECTOR_HUMAN_COMMANDS.length +
+        CONNECTOR_HUMAN_COMMANDS.length -
+        QUEUE_HUMAN_COMMANDS.length -
+        DICTATION_HUMAN_COMMANDS.length +
         1,
     );
-    // One call per command of `kodel plugin` and of `kodel secret` (set and rm; ls only names them).
-    expect(source("plugin-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
-      PLUGIN_HUMAN_COMMANDS.length,
+    // One call per command of `kodel queue` that changes it (TASK-NBWQ); `kodel queue` alone only reads.
+    expect(source("queue-command.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      // add, rm, pin, unpin, hold and release share one action.
+      QUEUE_HUMAN_COMMANDS.length - 5,
     );
-    expect(source("connector-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
-      CONNECTOR_HUMAN_COMMANDS.length,
+    // One call per command of `kodel plugin` and of `kodel secret` (set and rm; ls only names them): `human()` is
+    // the guard followed by the move of the plugins into their records (TASK-Y5R7), its own guard counted once; a
+    // command that takes access away calls `human(true)`. `kodel plugin installed --json` guards a read besides.
+    const guards = (file: string) =>
+      (source(file).match(/ctx\.requireHuman\(\);|await human\((?:true)?\);/g)?.length ?? 0) - 1;
+    expect(guards("plugin-commands.ts")).toBe(PLUGIN_HUMAN_COMMANDS.length + 1);
+    expect(guards("connector-commands.ts")).toBe(CONNECTOR_HUMAN_COMMANDS.length);
+    expect(source("dictation-command.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      DICTATION_HUMAN_COMMANDS.length,
     );
     // `agent login --token-stdin` asks it with `pipedInput`: a call all the same.
     expect(source("agent-commands.ts").match(/ctx\.requireHuman\(/g)?.length).toBe(
@@ -293,5 +331,13 @@ describe("t47 a person's commands inside an agent session", () => {
       await cli({ inside: counted, interactive: false, engine: true }, args);
     }
     expect(asked).toBe(0);
+  });
+
+  test("s8rk_every_persons_command_is_in_the_workers_deny_list", () => {
+    // A background worker's deny list refuses each command of the registry by its verb, so a command
+    // added to one list and not the other is caught here.
+    for (const command of HUMAN_ONLY_COMMANDS) {
+      expect(WORKER_DENIED_COMMANDS, command).toContain(`${command}*`);
+    }
   });
 });

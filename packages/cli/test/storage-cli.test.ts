@@ -598,6 +598,23 @@ describe("the place is never built by hand", () => {
         file: "packages/local/src/plugins/proposals.ts",
         contains: 'join(base, "plugins", "proposals")',
       },
+      // The node's proposals of settings (TASK-9W9E): addresses of its API and its own folder under the state base.
+      { file: "packages/node-client/src/client.ts", contains: "/v1/settings/proposals/" },
+      // The contract check reads a proposal of a pipeline at its address in the API (F2), not a folder.
+      {
+        file: "packages/node-client/src/contract-check.ts",
+        contains: "${project}/proposals/${pathOf([proposal.name])}",
+      },
+      {
+        file: "packages/local/src/settings/records-file.ts",
+        contains: 'join(folder(base), "proposals")',
+      },
+      // The skills agents proposed (docs/skills.md): addresses of the node's API and its folder under the state base.
+      { file: "packages/node-client/src/client.ts", contains: "/v1/skills/proposals/" },
+      {
+        file: "packages/local/src/skill-proposals.ts",
+        contains: 'join(base, "skills", "proposals")',
+      },
     ];
     const pathLiteral = /\.kodel\/(?:runs|proposals)\b/;
     // A string "runs" or "proposals" as an argument of join/resolve, or `/runs` in a template string.

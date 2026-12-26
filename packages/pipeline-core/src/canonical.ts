@@ -7,9 +7,10 @@
  * The forms are text, not hashes: hashing needs `node:crypto`, which the core does not import. The
  * host hashes them (see `EngineOptions.fingerprint`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
+import { KodelError } from "./errors";
 import { type NodeSpec, type PipelineSpec, parsePipeline } from "./pipeline";
-import { type CheckHandler, defaultRegistry, type Registry } from "./registry";
+import { type CheckHandler, defaultRegistry, type NodeHandler, type Registry } from "./registry";
 
 /** JSON with the keys of every object sorted, so the same value always gives the same text. */
 export function stableJson(value: unknown): string {
@@ -85,7 +86,16 @@ export function canonicalPipeline(spec: PipelineSpec): string {
       work: workOf(node),
       checks: node.checks,
       routing: routingOf(spec, node),
+      // Who owns a step and what it is given change no work of it, so they are not in its forms (a result keeps
+      // its definition), but they are a change of the pipeline all the same.
+      ...(node.stage === undefined ? {} : { stage: node.stage }),
+      ...(node.owner === undefined ? {} : { owner: node.owner }),
+      ...(node.tools === undefined ? {} : { tools: node.tools }),
+      ...(node.push === undefined ? {} : { push: node.push }),
     })),
+    ...(spec.owner === undefined ? {} : { owner: spec.owner }),
+    ...(spec.stages === undefined ? {} : { stages: spec.stages }),
+    ...(spec.tools === undefined ? {} : { tools: spec.tools }),
   });
 }
 
@@ -107,12 +117,37 @@ export function parseSnapshot(
     firstDuplicateEdgeWins?: boolean;
     /** The kinds a host adds to the built-in ones (a check kind of its own); read as they are now. */
     extraChecks?: readonly CheckHandler[];
+    /** The node kinds a host adds (a plugin's kinds of steps); read as they are now. */
+    extraNodes?: readonly NodeHandler[];
   } = {},
 ): PipelineSpec {
-  return parsePipeline(source, {
-    registry: snapshotRegistry(options.extraChecks ?? []),
-    ...(options.firstDuplicateEdgeWins ? { firstDuplicateEdgeWins: true } : {}),
-  });
+  try {
+    return parsePipeline(source, {
+      registry: snapshotRegistry(options.extraChecks ?? [], options.extraNodes ?? []),
+      ...(options.firstDuplicateEdgeWins ? { firstDuplicateEdgeWins: true } : {}),
+    });
+  } catch (error) {
+    // A pipeline kept before `tools` replaced the `mcp` block (plugin API 2): a format this engine no longer
+    // reads, not a pipeline someone broke. No compatibility before the first release (AGENTS.md).
+    if (
+      error instanceof KodelError &&
+      error.code === "PIPELINE_INVALID" &&
+      (error.issues ?? []).some(
+        (issue) =>
+          typeof issue === "object" &&
+          issue !== null &&
+          String((issue as { message?: unknown }).message).startsWith(
+            "the mcp block is replaced by tools",
+          ),
+      )
+    ) {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        "the pipeline kept with this run has an mcp block, written before tools replaced it: this kodel cannot read it (clear the run)",
+      );
+    }
+    throw error;
+  }
 }
 
 /**
@@ -126,10 +161,14 @@ const REMOVED_NODE_FIELDS: Record<string, z.ZodRawShape> = {
   human: { files: z.array(z.string()).optional() },
 };
 
-const snapshotRegistry = (extra: readonly CheckHandler[]): Registry => {
-  if (extra.length > 0) {
+const snapshotRegistry = (
+  extra: readonly CheckHandler[],
+  nodes: readonly NodeHandler[],
+): Registry => {
+  if (extra.length > 0 || nodes.length > 0) {
     const registry = withRemovedFields(defaultRegistry());
     for (const check of extra) registry.registerCheck(check);
+    for (const node of nodes) registry.registerNode(node);
     return registry;
   }
   snapshotKinds ??= withRemovedFields(defaultRegistry());

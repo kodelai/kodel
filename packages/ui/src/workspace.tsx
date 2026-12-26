@@ -5,31 +5,63 @@
  * `App`.
  */
 
-import type { Me } from "@kodel-ai/node-client";
+import type { ManagerView, Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject, BrokenProject } from "./add-project";
+import { ArtifactScreen } from "./artifact-screen";
+import { dropForms, keepsForms } from "./automation-form";
+import {
+  AutomationPanel,
+  AutomationsScreen,
+  automationTitle,
+  freshAutomations,
+} from "./automations";
+import {
+  AUTOMATION_PANEL_EVENT,
+  type AutomationPanelDetail,
+  isAutomationWindow,
+} from "./automations-model";
 import { useProjectMe } from "./card-gate";
+import { CATALOG_WINDOW_EVENT, CatalogPluginPanel, type CatalogWindowDetail } from "./catalog";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
 import { useTasks } from "./home";
 import { Icon } from "./icons";
+import {
+  INSTALLED_WINDOW_EVENT,
+  InstalledPluginPanel,
+  type InstalledWindowDetail,
+} from "./installed";
+import { SCREEN_WINDOW_EVENT, type ScreenWindowDetail, screenRefOf } from "./live-screen-model";
 import type { NodeData } from "./node-data";
+import type { NodeMenu } from "./node-menu";
+import { NodeSwitchTop } from "./node-switch-top";
 import { type PanelHead, Panels, type RefWords } from "./panels";
 import {
   CENTER_MIN,
+  closePanel,
   closeRef,
   EMPTY,
   fit,
+  hereOf,
+  hidePanels,
   type Layout,
   openFromMain,
   openInside,
   PANEL_MIN,
+  panelCount,
   panelsOf,
+  replaceRef,
   roomForPanel,
   shownAnywhere,
   usedWidth,
 } from "./panels-model";
+import {
+  PIPELINE_CHANGE_WINDOW_EVENT,
+  PipelineChangePanel,
+  type PipelineChangeWindowDetail,
+} from "./pipeline-change";
 import {
   NewPipelineScreen,
   PipelineScreen,
@@ -41,12 +73,17 @@ import {
   type StepWindowDetail,
 } from "./pipelines";
 import { PluginScreen, PluginsScreen, usePluginProposalCount } from "./plugin-dev";
+import { PLUGIN_PANEL_EVENT, type PluginPanelDetail, PluginPanelView } from "./plugin-places";
+import { PLUGIN_WINDOW_EVENT, PluginPanel, type PluginWindowDetail } from "./plugin-screen";
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
+import { ScreenWindow } from "./screen-window";
 import { SessionPlace } from "./session-place";
 import { ProjectSettingsScreen } from "./settings";
 import { projectSection } from "./settings-menu";
+import { SKILL_PROPOSAL_WINDOW_EVENT, SkillProposalPanel } from "./skill-proposal";
+import { SKILL_WINDOW_EVENT, SkillPanel, type SkillWindowDetail } from "./skills-section";
 import {
   FILE_WINDOW_EVENT,
   type FileWindowDetail,
@@ -58,6 +95,7 @@ import {
 import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
+import { TerminalPanel } from "./terminal";
 import { ThemeButton } from "./theme";
 import { Toast } from "./ui";
 import { VoiceMark } from "./voice";
@@ -79,6 +117,7 @@ import {
   leftColumnOf,
   leftCurrentOf,
   type ProjectFilter,
+  panelRefOf,
   projectOfRun,
   runStateText,
   settingsHash,
@@ -375,6 +414,26 @@ function SessionsPending() {
   );
 }
 
+/** The page's own node, where the platform lists no nodes (the web UI of a node): one row, with its settings. */
+function pageNode(data: NodeData | undefined): NodeMenu {
+  return {
+    open: "this",
+    rows: [
+      {
+        id: "this",
+        name: "This node",
+        kind: "local",
+        where: "this node",
+        state: data === undefined ? "starting" : data.live ? "live" : "down",
+        waiting: null,
+      },
+    ],
+    settings: () => {
+      location.hash = hashOf({ kind: "readiness" });
+    },
+  };
+}
+
 /**
  * The left column. Its frame (the space under the window's buttons, the sections, the nodes and the foot) stays
  * through a switch of node; what the node fills in (its projects and sessions) is drawn afresh for each node, and
@@ -401,6 +460,7 @@ function Left(props: {
           style={{ height: `${platform.titleBarInset}px` }}
         />
       ) : null}
+      <NodeSwitchTop menu={platform.nodes?.() ?? pageNode(data)} />
       {data ? (
         <ProjectSwitch
           key={props.node ?? ""}
@@ -432,6 +492,14 @@ function Left(props: {
           Pipelines
         </NavLink>
         <NavLink
+          id="ws-automations"
+          href="#/automations"
+          on={route.kind === "automations" || route.kind === "artifact"}
+          {...(data ? { count: freshAutomations(data, props.filter) } : {})}
+        >
+          Automations
+        </NavLink>
+        <NavLink
           id="ws-plugins"
           href="#/plugins"
           on={route.kind === "plugins" || route.kind === "plugin"}
@@ -454,26 +522,7 @@ function Left(props: {
           <SessionsPending />
         )}
       </div>
-      <div class="ws-nodes" id="ws-nodes">
-        {platform.nodes ? (
-          platform.nodes({ live: data?.live ?? false })
-        ) : (
-          <div class="ws-node" data-live={data?.live ?? false}>
-            <span class={`ws-dot ${data?.live ? "d-done" : "d-fail"}`} />
-            <b>This node</b>
-            <span class="ws-sp" />
-            <span class="ws-faint">{data?.live ? "live" : "offline"}</span>
-            <a
-              class="ws-nodegear"
-              id="ws-node-settings"
-              href={hashOf({ kind: "readiness" })}
-              title="Settings of this node"
-              aria-label="Settings of this node"
-            >
-              <Icon name="gear" size={14} />
-            </a>
-          </div>
-        )}
+      <div class="ws-sidefoot">
         <div class="ws-footer">
           {platform.sideFooter ?? (
             <div class="ws-footer-line">
@@ -502,6 +551,9 @@ function Sessions(props: {
   );
   // A tracker's task run is headed by a slug of its branch: its task's title is read for it.
   const [taskRows] = useTasks(data, slugTaskProjects(column.work));
+  // One an automation started is called by it: its first words are the same every time.
+  const titled = (m: ManagerView) =>
+    data.automations?.view.automations.find((a) => a.id === m.automation?.id)?.name ?? m.title;
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
   const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
@@ -525,11 +577,13 @@ function Sessions(props: {
           data-manager={manager.id}
           aria-current={manager.id === current}
           title={
-            manager.engine === undefined ? manager.title : `${manager.title} · ${manager.engine}`
+            manager.engine === undefined
+              ? titled(manager)
+              : `${titled(manager)} · ${manager.engine}`
           }
         >
           <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
-          <span class="ws-t">{manager.title}</span>
+          <span class="ws-t">{titled(manager)}</span>
           <VoiceMark manager={manager.id} />
           {manager.engine === undefined ? null : (
             <span class="ws-a ws-sess-engine">{manager.engine}</span>
@@ -738,6 +792,8 @@ function Center(props: {
         <PluginsScreen
           key={route.proposal ?? ""}
           {...(route.proposal === undefined ? {} : { proposal: route.proposal })}
+          {...(route.tab === undefined ? {} : { tab: route.tab })}
+          {...(data.project === undefined ? {} : { project: data.project })}
         />
       );
     case "plugin":
@@ -783,6 +839,18 @@ function Center(props: {
           {platform.pairNode ?? null}
         </div>
       );
+    case "automations":
+      return <AutomationsScreen data={data} filter={props.filter} />;
+    case "artifact":
+      return (
+        <ArtifactScreen
+          key={`${route.automation}/${route.start}/${route.artifact}`}
+          automation={route.automation}
+          start={route.start}
+          artifact={route.artifact}
+          data={data}
+        />
+      );
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>
@@ -800,7 +868,19 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   workspace: "Workspace",
   files: "Files",
   history: "History",
+  terminal: "Terminal",
   wfile: "File",
+  plugin: "Plugin",
+  "catalog-plugin": "Plugin",
+  "pipeline-change": "Pipeline change",
+  "installed-plugin": "Plugin",
+  "plugin-panel": "Plugin",
+  skill: "Skill",
+  "skill-proposal": "Skill",
+  screen: "Browser",
+  automation: "Automation",
+  "automation-form": "Automation",
+  "automation-start": "Start",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -808,6 +888,12 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
   const kind = KIND_WORDS[ref.kind];
   const project = ref.project ?? data.project ?? "";
   switch (ref.kind) {
+    case "automation":
+    case "automation-form":
+    case "automation-start": {
+      const title = automationTitle(data, ref);
+      return { kind, title, tip: title };
+    }
     case "run": {
       const run = data.runs.get(project)?.sessions.find((s) => s.id === ref.id);
       const title = runWindowTitle(run, ref.id);
@@ -827,13 +913,16 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
     }
     case "workspace":
     case "files":
-    case "history": {
+    case "history":
+    case "terminal": {
       const what =
         ref.kind === "workspace"
           ? "Where"
           : ref.kind === "files"
             ? "The files of"
-            : "The history of";
+            : ref.kind === "terminal"
+              ? "The shells of"
+              : "The history of";
       return { kind, title: workspaceTitle(ref.id), tip: `${what} ${workspaceTitle(ref.id)}` };
     }
     case "wfile": {
@@ -848,6 +937,43 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
     }
     case "task":
       return { kind, title: ref.id, tip: `Task ${ref.id}` };
+    case "plugin":
+      return { kind, title: ref.id, tip: `The plugin ${ref.id} of ${project}` };
+    case "catalog-plugin":
+      return { kind, title: ref.id, tip: `The plugin ${ref.id} of the plugin catalog` };
+    case "pipeline-change":
+      return { kind, title: "Pipeline change", tip: `The change of the pipeline of run ${ref.id}` };
+    case "installed-plugin":
+      return { kind, title: ref.id, tip: `The plugin ${ref.id} installed on this node` };
+    case "skill":
+      return ref.id === "new"
+        ? { kind, title: "New skill", tip: `A new skill of ${project}` }
+        : { kind, title: ref.id, tip: `The skill ${ref.id}` };
+    case "skill-proposal":
+      return { kind, title: "Proposal", tip: `The skill proposal ${ref.id}` };
+    case "screen": {
+      const sc = screenRefOf(ref.id, project);
+      if (sc === undefined) return { kind, title: ref.id, tip: ref.id };
+      const w = sc.where;
+      const whose =
+        "run" in w ? w.run : "worker" in w ? `session ${w.worker}` : workspaceTitle(w.workspace);
+      return {
+        kind: sc.title,
+        title: whose,
+        tip:
+          "workspace" in w
+            ? `The ${sc.title.toLowerCase()} of ${whose}, which its sessions share`
+            : `The ${sc.title.toLowerCase()} of the agent of ${"run" in w ? "run " : ""}${whose}`,
+      };
+    }
+    case "plugin-panel": {
+      const p = panelRefOf(ref.id);
+      return {
+        kind,
+        title: p?.name ?? ref.id,
+        tip: p ? `${p.plugin}: ${p.name} of run ${p.run}` : ref.id,
+      };
+    }
   }
 }
 
@@ -863,6 +989,14 @@ function PanelBody(props: {
   const { data, route, at } = props;
   const project = at.project ?? data.project ?? "";
   const words = refWords(data, at);
+  if (isAutomationWindow(at)) {
+    return (
+      <>
+        {props.deep ? props.head(words.title, words.tip) : null}
+        <AutomationPanel key={`${at.kind}:${at.id}`} at={at} data={data} />
+      </>
+    );
+  }
   const file = at.kind === "file" ? fileRefOf(at.id) : undefined;
   const step = at.kind === "step" ? stepRefOf(at.id) : undefined;
   const wfile = at.kind === "wfile" ? wfileRefOf(at.id) : undefined;
@@ -885,8 +1019,34 @@ function PanelBody(props: {
       <FilesPanel project={project} ws={at.id} />
     ) : at.kind === "history" ? (
       <HistoryPanel project={project} ws={at.id} now={data.now} />
+    ) : at.kind === "terminal" ? (
+      <TerminalPanel project={project} ws={at.id} />
     ) : wfile ? (
       <WorkspaceFileView project={project} file={wfile} />
+    ) : at.kind === "plugin" ? (
+      <PluginPanel key={`${project}:${at.id}`} project={project} plugin={at.id} />
+    ) : at.kind === "catalog-plugin" ? (
+      <CatalogPluginPanel key={at.id} id={at.id} {...(project === "" ? {} : { project })} />
+    ) : at.kind === "pipeline-change" ? (
+      <ProjectPipelineChange runId={at.id} project={project} data={data} />
+    ) : at.kind === "installed-plugin" ? (
+      <InstalledPluginPanel key={at.id} id={at.id} />
+    ) : at.kind === "skill" ? (
+      <SkillPanel key={`${project}:${at.id}`} project={project} id={at.id} />
+    ) : at.kind === "skill-proposal" ? (
+      <SkillProposalPanel key={at.id} id={at.id} />
+    ) : at.kind === "screen" && screenRefOf(at.id, project) !== undefined ? (
+      <ScreenWindow
+        key={at.id}
+        screen={screenRefOf(at.id, project) as NonNullable<ReturnType<typeof screenRefOf>>}
+        data={data}
+      />
+    ) : at.kind === "plugin-panel" && panelRefOf(at.id) !== undefined ? (
+      <PluginPanelView
+        key={at.id}
+        project={project}
+        {...(panelRefOf(at.id) as NonNullable<ReturnType<typeof panelRefOf>>)}
+      />
     ) : step ? (
       <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
     ) : at.kind === "run" ? (
@@ -907,8 +1067,26 @@ function PanelBody(props: {
   return (
     <>
       {head}
-      <div class={`ws-wbody${wfile ? " ws-wfile-body" : ""}`}>{body}</div>
+      <div
+        class={`ws-wbody${wfile ? " ws-wfile-body" : ""}${at.kind === "screen" ? " ws-screen-body" : ""}`}
+      >
+        {body}
+      </div>
     </>
+  );
+}
+
+/** The change of a run's pipeline, with what this device may do in the run's project (whether it may decide it). */
+function ProjectPipelineChange(props: { runId: string; project: string; data: NodeData }) {
+  const me = useProjectMe(props.project, props.data);
+  return (
+    <PipelineChangePanel
+      key={`${props.project}\n${props.runId}`}
+      project={props.project}
+      runId={props.runId}
+      canDecide={me?.canDecide === true}
+      notify={props.data.notify}
+    />
   );
 }
 
@@ -923,6 +1101,7 @@ function ProjectTaskPanel(props: {
   const me = useProjectMe(project, data);
   return (
     <TaskPanel
+      key={`${project}\n${props.taskKey}`}
       taskKey={props.taskKey}
       project={project}
       sessions={data.runs.get(project)?.sessions}
@@ -944,6 +1123,8 @@ function PhoneBar(props: {
   menu: boolean;
   onMenu: () => void;
   waiting: number;
+  /** The open panels: how many, whether they are on the screen, and the switch between them and the centre. */
+  panels?: { count: number; shown: boolean; flip: () => void } | undefined;
 }) {
   const { data } = props;
   return (
@@ -968,6 +1149,20 @@ function PhoneBar(props: {
           {data === undefined ? "connecting" : data.live ? "live" : "offline"}
         </span>
       </a>
+      {props.panels !== undefined && !props.menu ? (
+        <button
+          type="button"
+          class={`ws-phonepanels${props.panels.shown ? " on" : ""}`}
+          id="ws-panels-flip"
+          aria-pressed={props.panels.shown}
+          aria-label={`Panels (${props.panels.count})`}
+          title={props.panels.shown ? "Hide the panels" : "Show the panels"}
+          onClick={props.panels.flip}
+        >
+          <span aria-hidden="true">▤</span>
+          <span class="ws-phonepanels-n">{props.panels.count}</span>
+        </button>
+      ) : null}
       {data?.me?.canCreateTask && !props.menu ? (
         <a
           class="ws-phonenew"
@@ -1003,7 +1198,9 @@ export function Workspace(props: {
   const nodeKey = props.node ?? "";
   const platform = usePlatform();
   const start = targetOf(location.hash);
-  const [chosen, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
+  const [chosen, setRoute] = useState<WsRoute>(
+    "route" in start ? start.route : { kind: "automation" in start ? "automations" : "home" },
+  );
   // With no project, only the node's own places open besides adding one.
   const route: WsRoute =
     props.empty && chosen.kind !== "node-add" && chosen.kind !== "readiness"
@@ -1063,11 +1260,17 @@ export function Workspace(props: {
   // The panels open on this node are kept in the page's storage: a reload, an update of the app or a screen folded
   // to the phone's opens them again. The window the address names is shown among them.
   const layoutKey = `kodel.panels.${props.node ?? ""}`;
-  const [layout, setLayout] = useState<Layout>(() => {
+  const [layout, setRawLayout] = useState<Layout>(() => {
     const kept = readLayout(layoutKey);
     const first = windowOf(start);
     return first === undefined ? kept : openFromMain(kept, first, {}, roomNow());
   });
+  // An automation's form with changes is never closed under them: what would close it is refused, and the form says so.
+  const setLayout = (next: Layout | ((l: Layout) => Layout)) =>
+    setRawLayout((old) => {
+      const l = typeof next === "function" ? next(old) : next;
+      return keepsForms(old, l) ? l : old;
+    });
   // Set when the node changed: the layout drawn then is still the last node's, and is not saved under the new one.
   const nodeSwitched = useRef(false);
   useEffect(() => {
@@ -1086,6 +1289,12 @@ export function Workspace(props: {
   routeRef.current = route;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  // A phone's panels put aside stay open; a wider screen shows them all the same.
+  const aside = phone && layout.hidden === true && layout.cols.length > 0;
+  // A wider screen shows them, and forgets that they were put aside.
+  useEffect(() => {
+    if (!phone && layout.hidden === true) setLayout((l) => hidePanels(l, false));
+  }, [phone, layout.hidden]);
 
   // A narrower window, or a wider left column, shrinks the panels; they never grow back by themselves.
   const [room, setRoom] = useState(roomNow);
@@ -1120,14 +1329,14 @@ export function Workspace(props: {
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
   }, []);
-  const openRef = (ref: WinRef) => {
+  const openRef = (ref: WinRef, o: { apart?: boolean } = {}) => {
     const click = lastClick.current;
     lastClick.current = undefined;
     const fresh = click !== undefined && Date.now() - click.at < 1500;
     const r = roomNow();
     setLayout((l) =>
       fresh && click.panel !== undefined && panelsOf(l).some((p) => p.id === click.panel)
-        ? openInside(l, click.panel, ref, { cmd: click.cmd }, r)
+        ? openInside(l, click.panel, ref, { cmd: click.cmd || o.apart === true }, r)
         : openFromMain(l, ref, { shift: fresh && click.shift }, r),
     );
   };
@@ -1157,7 +1366,8 @@ export function Workspace(props: {
     shownNode.current = props.node;
     firstWindow.current = undefined;
     nodeSwitched.current = true;
-    setLayout(readLayout(layoutKey));
+    dropForms();
+    setRawLayout(readLayout(layoutKey));
     setFilterState({ all: true });
   }, [props.node]);
 
@@ -1183,6 +1393,94 @@ export function Workspace(props: {
     return () => window.removeEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
   }, []);
 
+  // The browser beside an agent opens in a panel, by where its status line was pressed.
+  useEffect(() => {
+    const onScreen = (e: Event) => {
+      const d = (e as CustomEvent<ScreenWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "screen", id: d.id, project: d.project }, { apart: d.apart === true });
+    };
+    window.addEventListener(SCREEN_WINDOW_EVENT, onScreen);
+    return () => window.removeEventListener(SCREEN_WINDOW_EVENT, onScreen);
+  }, []);
+
+  // A plugin opens in a panel, by where it was clicked (its screen, part 9 of the plugin api).
+  useEffect(() => {
+    const onPlugin = (e: Event) => {
+      const d = (e as CustomEvent<PluginWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "plugin", id: d.plugin, project: d.project });
+    };
+    window.addEventListener(PLUGIN_WINDOW_EVENT, onPlugin);
+    return () => window.removeEventListener(PLUGIN_WINDOW_EVENT, onPlugin);
+  }, []);
+
+  // The change of a run's pipeline opens in a panel, by where it was clicked.
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      const d = (e as CustomEvent<PipelineChangeWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "pipeline-change", id: d.id, project: d.project });
+    };
+    window.addEventListener(PIPELINE_CHANGE_WINDOW_EVENT, onChange);
+    return () => window.removeEventListener(PIPELINE_CHANGE_WINDOW_EVENT, onChange);
+  }, []);
+
+  // A plugin of the catalog opens in a panel, by where it was clicked (TASK-Y5R7).
+  useEffect(() => {
+    const onCatalog = (e: Event) => {
+      const d = (e as CustomEvent<CatalogWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "catalog-plugin", id: d.plugin });
+    };
+    window.addEventListener(CATALOG_WINDOW_EVENT, onCatalog);
+    return () => window.removeEventListener(CATALOG_WINDOW_EVENT, onCatalog);
+  }, []);
+
+  // A plugin's panel, opened by a `kodel://` link of its page or text (TASK-RDET part 3).
+  useEffect(() => {
+    const onPanel = (e: Event) => {
+      const d = (e as CustomEvent<PluginPanelDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "plugin-panel", id: d.id, project: d.project });
+    };
+    window.addEventListener(PLUGIN_PANEL_EVENT, onPanel);
+    return () => window.removeEventListener(PLUGIN_PANEL_EVENT, onPanel);
+  }, []);
+
+  // A plugin of Installed opens in a panel the same way: its record, all its projects (TASK-Y5R7, task 5).
+  useEffect(() => {
+    const onInstalled = (e: Event) => {
+      const d = (e as CustomEvent<InstalledWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "installed-plugin", id: d.plugin });
+    };
+    window.addEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
+    return () => window.removeEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
+  }, []);
+
+  // A skill opens in its form in a panel (`docs/skills.md`, "Writing a skill").
+  useEffect(() => {
+    const onSkill = (e: Event) => {
+      const d = (e as CustomEvent<SkillWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "skill", id: d.id, project: d.project });
+    };
+    window.addEventListener(SKILL_WINDOW_EVENT, onSkill);
+    return () => window.removeEventListener(SKILL_WINDOW_EVENT, onSkill);
+  }, []);
+
+  // A skill an agent proposed opens beside the conversation that showed its card.
+  useEffect(() => {
+    const onProposal = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string }>).detail;
+      if (!d) return;
+      openRef({ kind: "skill-proposal", id: d.id });
+    };
+    window.addEventListener(SKILL_PROPOSAL_WINDOW_EVENT, onProposal);
+    return () => window.removeEventListener(SKILL_PROPOSAL_WINDOW_EVENT, onProposal);
+  }, []);
+
   // A step of a pipeline opens in a panel, by where it was clicked: the view panel takes the next step in its place.
   useEffect(() => {
     const onStep = (e: Event) => {
@@ -1194,12 +1492,41 @@ export function Workspace(props: {
     return () => window.removeEventListener(STEP_WINDOW_EVENT, onStep);
   }, []);
 
+  // An automation's form gives its panel to what it saved, and Escape closes a panel of theirs.
+  useEffect(() => {
+    const onPanel = (e: Event) => {
+      const d = (e as CustomEvent<AutomationPanelDetail>).detail;
+      if (!d) return;
+      const { from, to } = d;
+      setLayout((l) => (to === undefined ? closeRef(l, from) : replaceRef(l, from, to)));
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [role="listbox"]') !== null) return;
+      const panel = panelsOf(layoutRef.current).find((p) => isAutomationWindow(hereOf(p)));
+      if (panel !== undefined) setLayout((l) => closePanel(l, panel.id));
+    };
+    window.addEventListener(AUTOMATION_PANEL_EVENT, onPanel);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener(AUTOMATION_PANEL_EVENT, onPanel);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
   useEffect(() => {
     const onHash = () => {
       const target = targetOf(location.hash);
       const win = windowOf(target);
       if (win === undefined) {
-        if ("route" in target) setRoute(target.route);
+        if ("route" in target) {
+          setRoute(target.route);
+          // On a phone a place opened from a panel is under it: the panel makes way.
+          const click = lastClick.current;
+          if (!matchMedia(WIDE_QUERY).matches && click?.panel !== undefined) {
+            if (Date.now() - click.at < 1500) setLayout((l) => hidePanels(l, true));
+          }
+        }
         return;
       }
       // A task or a run's panel opens beside the place, which stays: the address goes back to it.
@@ -1228,10 +1555,14 @@ export function Workspace(props: {
     if (route.kind !== "work") return { state: "closed", flip: () => undefined };
     const win: WinRef = { kind: "run", id: route.run, project: route.project };
     return {
-      state: shownAnywhere(layout, win) ? "open" : "closed",
+      state: shownAnywhere(layout, win) && !aside ? "open" : "closed",
       flip: () =>
         setLayout((l) =>
-          shownAnywhere(l, win) ? closeRef(l, win) : openFromMain(l, win, {}, roomNow()),
+          aside
+            ? openFromMain(l, win, {}, roomNow())
+            : shownAnywhere(l, win)
+              ? closeRef(l, win)
+              : openFromMain(l, win, {}, roomNow()),
         ),
     };
   })();
@@ -1256,10 +1587,11 @@ export function Workspace(props: {
     document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
   }, [waiting]);
 
+  // A phone's panels put aside stay drawn, out of the screen, so that they slide away and back.
   const right = data !== undefined && layout.cols.length > 0;
   return (
     <div
-      class={`ws${right ? "" : " no-right"}${phone ? " phone" : ""}${menu ? " menu" : ""}`}
+      class={`ws${right && !aside ? "" : " no-right"}${phone ? " phone" : ""}${aside ? " aside" : ""}${menu ? " menu" : ""}`}
       data-route={route.kind}
       data-pending={data === undefined ? "" : undefined}
       style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${usedWidth(layout)}px` }}
@@ -1271,6 +1603,15 @@ export function Workspace(props: {
           menu={menu}
           onMenu={() => setMenu(!menu)}
           waiting={waiting}
+          panels={
+            right
+              ? {
+                  count: panelCount(layout),
+                  shown: !aside,
+                  flip: () => setLayout((l) => hidePanels(l, !aside)),
+                }
+              : undefined
+          }
         />
       ) : null}
       <Left data={data} node={props.node} route={route} filter={filter} onFilter={setFilter} />

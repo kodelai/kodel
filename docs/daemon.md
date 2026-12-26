@@ -24,6 +24,7 @@ a file of yours with a strict schema; the commands below rewrite it whole (comme
 ```yaml
 version: 3
 autostart: true                # optional, default true: the node starts the ready tasks of its projects on its own
+terminal: true                 # optional, default true: a person may open a shell in a workspace from the window
 paused: { by: laptop, at: 1796112001000 }  # written by the node: the queue of every project is paused
 executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
@@ -79,8 +80,8 @@ again at every look, and the sandbox at every start.
 An optional block holds what the person set for the manager conversations of the node (below): the connectors granted
 to them (`docs/connectors.md`), the person's `instructions` every conversation is told (at most 8 KiB), `idle_stop_s`
 (how long an idle conversation keeps its process, 60 s to a week) and `wake` (`false` turns the wake-up off). Settings →
-Manager in the window writes the last three (`GET`/`POST /v1/node/manager`, a paired device's only, audited with the length of
-the instructions only). The engine, the model and the effort are not in it: they are chosen per conversation
+Manager in the window writes the last three as settings of the node (`node.manager.*`, `POST /v1/settings`,
+`docs/settings.md`; a paired device's only, audited by the settings' names, never the words of the instructions). The engine, the model and the effort are not in it: they are chosen per conversation
 in the window, which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
 it is yours):
 
@@ -122,7 +123,7 @@ POST /v1/managers/{id}/options     {model?, effort?}   from the next turn on; ke
 POST /v1/managers/{id}/interrupt   ends the turn that runs
 POST /v1/managers/{id}/stop        ends the conversation's session
 GET  /v1/node/manager              the person's settings of the conversations: {instructions, idle_stop_s, wake, ...}
-POST /v1/node/manager              {instructions?, idle_stop_s?: number | null, wake?}   a key left out stays
+(changed through POST /v1/settings: node.manager.instructions, node.manager.idle_stop_s, node.manager.wake)
 GET  /v1/events                    also `event: managers` when the list changed
 ```
 
@@ -132,7 +133,8 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
 - **Rights.** In a project the manager may do what the manager server of that project may, by the keys of
   `decisions.agent` **as committed** (a key on only in the working copy gives nothing, a project whose config is not in git
   gives nothing): `manager_start_task` and `manager_stop_agent` need their key, `manager_exec` needs `exec`, and `force`
-  the word of the person in the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal) is not
+  the word of the person in the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal, applying a proposal of
+  settings) is not
   there. One check reads the rights, at every call.
 - **Sessions started by hand.** The manager sees and drives the sessions of the Worker mode (`kx-<wid>`, `docs/web.md`)
   of every project: `manager_sessions` lists them (the ones this conversation opened say `yours: true`) and
@@ -245,6 +247,12 @@ turned on) it says so: a line in its log and in the audit (`<state base>/web/aud
 etude: the node now starts tasks here on its own (autostart on, the queue not paused)
 ```
 
+## Automations
+
+The node also starts sessions by the schedules a person made in the window: `docs/automations.md`. They are kept in
+`automations/` of the state base. A paused node or project starts none of them (each time is recorded as skipped); Run now
+works all the same. A worker one starts takes a place of the same limit as the Queue's.
+
 ## `kodel daemon run`
 
 ```
@@ -326,7 +334,9 @@ local sign-in: /home/me/.kodel/run/node.sock
 - **One person to the node.** Two clients of the socket are the same device to the node: the check one made can
   be finished by the other. That is the price of having no pairing.
 - **A bridge hands it over.** `socat`, `ssh -L`, a socket path shared into a container or a VM give whoever reaches
-  the other end the rights of the person, with no sign-in at all. Do not forward this socket.
+  the other end the rights of the person, with no sign-in at all. Do not forward this socket yourself. The one
+  forward that is part of Kodel is the desktop app's own for a node it reaches through SSH (`docs/desktop.md`, "A
+  node reached through SSH"), an accepted risk below.
 
 `kodel daemon status` and `stop` are below.
 
@@ -372,18 +382,28 @@ What the node does with it:
   with expiring user tokens, as GitHub makes every new one from 2027), the node keeps the refresh token beside it and
   the client id it signed in with, and renews the pair itself, with no client secret (the device flow needs none),
   within 10 minutes of the end, the first time the token is wanted. Every process of the node renews under one lock
-  beside the file, and the node redacts the new token at once. When GitHub refuses the renewal (the refresh token
-  expired or was revoked), the token kept is used as it is and the call says GitHub refused it: connect GitHub again.
-  A sign-in kept before the node did this has no refresh token: connect GitHub again once.
+  beside the file, and the node redacts the new token at once. GitHub's documents say a token of the device flow is
+  renewed with no client secret, but GitHub has refused such a renewal with `incorrect_client_credentials` (F26), so
+  an app used with kodel should not expire its tokens: in the app's settings on GitHub leave **Expire user
+  authorization tokens** off (Optional features of a GitHub App: opt out of user-to-server token expiration). A token
+  that does not expire comes with no refresh token, and the node then never asks for a renewal; the node does not ask
+  for `offline_access`, which would make GitHub expire it all the same.
+- When GitHub refuses a renewal (an error answer that is not a server error or a rate limit: the refresh token expired, was revoked, or the app wants its
+  secret), or answers 401 to a call made with the token, the node keeps that with the sign-in, writes one line to its
+  log (GitHub's error code, never a token) and stops asking. A refused renewal leaves the token working until it runs
+  out; Node → GitHub says until when. Node → GitHub then says **Sign-in expired** or **GitHub refused the sign-in**
+  with a **Reconnect** button (the device flow again), and a task source that uses the sign-in says it needs
+  attention. The window's view of the sign-in asks GitHub at most every 5 minutes whether the token is still accepted,
+  so a token revoked on GitHub shows there too. A sign-in kept before the node did this has no refresh token: connect
+  GitHub again once.
 - The clone form lists the account's repositories (`GET /v1/node/github/repos`, through the node) and clones the one
   you pick over https with the token. The project then gets a `GITHUB_TOKEN` secret that is a **link** to the node's
-  sign-in, given to its agents, so they can push and a plugin that reads the variable has it. A link, not a copy: it
-  is read each time it is used, so after you sign in again the next agent and plugin process get the new token (an
-  agent or plugin process already running keeps the one it started with). Project → Secrets shows it as the node's
+  sign-in, given to its agents, so they can push. A link, not a copy: it is read each time it is used, so after you
+  sign in again the next agent gets the new token (an agent already running keeps the one it started with). Project → Secrets shows it as the node's
   GitHub sign-in; a value typed there replaces the link for that project only.
-- A plugin that declares `"credentials": ["github"]` in its manifest asks the node for the token with
-  `host.credentials.get("github")` at each call, and gets the current one even in a process that is already running
-  (`docs/plugins.md`, "Writing a plugin").
+- A plugin that declares the sign-in in its manifest's `auth` (`{ "name": "github", "provider": "github" }`) sends
+  `fetch(url, { auth: "github" })`: the node sets its current sign-in on each request, even in a process that is
+  already running, and the plugin never holds the token (`docs/plugins.md`, "Secrets and sign-ins of a plugin").
 - **Disconnect GitHub** in the node's settings deletes the node's token; the links in projects then give nothing. To
   take the access away everywhere, also revoke the app on GitHub (Settings → Applications → Authorized OAuth Apps).
 - A clone by address with a token of your own stays the way for every other host.
@@ -499,7 +519,7 @@ decide whether a step is done, and gates, pauses and stops stay yours.
 
 `GET` and `POST /v1/projects/<project>/settings` read and change **your** settings of a project: where its tasks are
 kept (`store`: `home` or `project`), their sources (`sources`) and the one a new task goes to (`default_create`) (`docs/tasks.md`, "Where tasks are
-kept"), and the limits of its agents (`agents.max`, `agents.max_runs`, `agents.max_parallel`; `docs/serve.md`, "The
+kept"), and the limits of its agents (`agents.max`, `agents.max_open`, `agents.max_parallel`; `docs/serve.md`, "The
 limits"). The node keeps them under its state base, in the folder of the project
 (`<base>/projects/<project_id>/settings.yaml` or `<base>/checkouts/<key>/settings.yaml`), never in the repository: no
 call edits a config you wrote, and a commit or an agent's edit of the project does not change them.
@@ -519,6 +539,31 @@ when a project's agents cannot start in the node's environment), since when the 
 `no cycle finished since …` when the last cycle is older than 2 minutes. A project in `error` shows what went
 wrong (the error's text, redacted) here only; the API and the page get fixed words. `--project <id>` adds what
 `kodel serve --status` printed for that project: the limits, the start rules and the queues.
+
+`kodel daemon status --json` prints the same reads as one JSON object, for a program (the desktop app's wizard, over
+SSH). It does not even probe the socket: it names it.
+
+```json
+{
+  "version": "0.1.0-beta.3",
+  "state_base": "/home/me/.kodel",
+  "running": true,
+  "socket": "/home/me/.kodel/run/node.sock",
+  "pid": 4242,
+  "started": "2026-12-12T09:00:00.000Z",
+  "build": "0.1.0-beta.3",
+  "host": "100.101.102.103",
+  "port": 4317,
+  "url": "http://100.101.102.103:4317",
+  "self_update": "alpha",
+  "projects": [{ "id": "etude", "path": "/home/me/etude", "state": "active" }]
+}
+```
+
+`version` is the kodel that answers, `build` the one the node runs. Without a live node `running` is `false` and the
+node's fields are `null`; `socket` is `null` on Windows; `self_update` is the channel of `--self-update`, `null`
+when the node does not update itself. A record or a registry that cannot be read adds `problem`, with why. It
+does not go with `--project` (refused): the project's limits and queues are text only.
 
 `kodel daemon stop` (a person's command) asks first, then sends `SIGTERM` to the process the record names,
 only after it checked that it is that process, and waits up to 30 seconds:
@@ -581,7 +626,9 @@ What a unit needs:
   with `kodel secret set`; or, for a plugin, the unit's environment, `EnvironmentFile=` with a file of mode 0600
   outside the state base and every repository. Nothing on the server needs touching by hand for a token.
 
-systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)); by hand it is
+systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)), `--self-update
+<channel>` included for a node that updates itself; `kodel daemon status --json` then says what runs, for a program
+([`kodel daemon status`](#kodel-daemon-status-and-stop)). By hand it is
 
 ```ini
 # ~/.config/systemd/user/kodel-daemon.service   (systemctl --user enable --now kodel-daemon; loginctl enable-linger $USER)
@@ -620,6 +667,17 @@ A node watches its own program file: a new kodel on disk (an `npm install -g`, a
 calls in hand are done, its agents go on, and its service manager starts the new kodel, which picks the runs it
 drives up where they were. A node started by the desktop app is updated with the app (`docs/desktop.md`).
 
+The agents that go on keep running the kodel they were started with, its tools included: a program in memory is not
+replaced by the one on disk (F35). Each session keeps the build that started it in its status record
+(`<version>+<commit>`; a node run from source is `<version>+dev.<commit>`), and a node on another build says so of
+every live agent of a run: once in its log (`agent kw-… of run … runs kodel …`), in the run's window ("The agent
+runs another kodel"), and as a `worker_outdated` entry of the inbox and of `kodel monitor` (`docs/mcp-roles.md`).
+Every reader compares with the build of the live node, not its own (a manager's server or `kodel monitor` may run
+another build); with no live node nothing is compared. Nothing restarts it for the person: a restart is a new
+conversation of the agent, so the person chooses the moment (Stop agent, then Restart agent in the run's window). An
+agent started before its build was kept is not named. A node run from source names the commit its checkout had when
+it started: edits that are not committed, and a checkout moved under a node that runs on, are not told apart.
+
 A node on a server can also update itself when the person asks from a window. It is off unless its person starts it
 with `--self-update <channel>` (`alpha`, `beta` or `stable`, npm's dist-tags `alpha`, `beta` and `latest`):
 
@@ -651,6 +709,10 @@ A channel the node was moved to may name an older release than the one it runs; 
 
 ## On a server
 
+The desktop app can do this for a Linux server with systemd, over SSH, from "Add a node…" (`docs/desktop.md`,
+"Installing a node over SSH"): Node in `~/.kodel-node`, kodel in `~/.kodel-npm`, the `systemd --user` unit, linger,
+and the pairing. What follows is the same by hand.
+
 A node on a Linux server runs tasks with your laptop closed: the serve work starts the approved tasks of each
 project (its `autostart` is on by default), the agents work, and the desktop app (`docs/desktop.md`, "A remote node") or the web page
 shows what waits for you. Nothing on the server needs a desktop session. As the user the node will run as (one
@@ -676,8 +738,9 @@ user for the node, its agents and their sign-ins):
    ```
 
    `--host` is the address the node listens on: a Tailscale address (recommended), or `127.0.0.1` behind a TLS proxy
-   with `--url https://...` (`docs/web.md`). `--port`, `--url`, `--ask` and `--mcp` go to `kodel daemon run` as they
-   are. `--system [--user <name>]` prints a unit of the machine's systemd instead (`/etc/systemd/system`, run as that
+   with `--url https://...` (`docs/web.md`). `--port`, `--url`, `--ask`, `--mcp` and `--self-update <channel>`
+   (`alpha`, `beta` or `stable`, checked as `kodel daemon run` checks it; [Updating the node](#updating-the-node)) go
+   to `kodel daemon run` as they are. `--system [--user <name>]` prints a unit of the machine's systemd instead (`/etc/systemd/system`, run as that
    user). A `KODEL_STATE_DIR` set when you run it is kept in the unit. Run `kodel daemon unit` again after you
    install an engine elsewhere: the `PATH` is the one it found.
 6. **Pair the desktop**: on the server, `kodel web pair` prints a code for five minutes (a terminal over SSH is
@@ -726,7 +789,7 @@ on the day of the upgrade, with 78 and the line that names the replacement. To m
 | `kodel web [--ask] [--mcp] [--port N]` | `kodel daemon run [--ask] [--mcp] [--port N]` |
 | `kodel web --demo` | `kodel daemon run --demo` |
 | `/mcp` of `kodel web --mcp` | `/v1/node/mcp`, one for every project |
-| restart `kodel serve` to lift a pause | `kodel project resume` (or Start on the board) |
+| restart `kodel serve` to lift a pause | `kodel project resume` (or the switch of Running on the board) |
 
 What else changed: a change of a project's config no longer stops the process (only that project is built
 again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the commands and the tools say
@@ -761,6 +824,17 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
   codex has no deny list; it is not a wall. It is the same kind of risk as the registry above, and it is chosen for
   the desktop app: the app has no pairing to wait for. Principle 6 is unchanged for everything that comes over
   the network.
+- **A node reached through SSH from the desktop app is the person to any process of their user on the Mac**
+  (TASK-NSHZ, accepted). For such a node the app keeps `ssh -N -L <local>:<the node's socket>` running from its start
+  to its end, so the node's `node.sock` on the server is a unix socket on this computer too:
+  `<temp>/kodel-desktop-<uid>/s/<8 hex>/node.sock`. A process of the person's user here that opens it acts on the
+  server with the person's rights, with no sign-in, as one on the server that opens `node.sock` there; what comes
+  over it is marked `local` in the server's audit and in the history of its runs, like the person's own actions there.
+  What stands against it: the socket's folders are the person's alone (0700); it lives only while the app runs (the
+  app keeps it open while its windows are hidden in the tray); it is named `node.sock`, which the deny lists of a
+  background agent refuse; the sandbox of the agents closes every unix socket; `AGENTS.md` forbids an agent to touch
+  it; and the way in is the person's SSH key, so taking the key off the server ends it. It is chosen over a node that
+  listens on a network: no port is open on the server, nothing to pair, nothing to protect with TLS or a VPN.
 - **Anything that can write the registry can turn the node's work on** (Q-11, accepted as A; wider since
   TASK-ZDXQ). The registry and the config are plain files. The deny rule of background workers keeps them from editing
   the state base with their edit tools, not through a shell, and an agent in your IDE has no such rule. An agent

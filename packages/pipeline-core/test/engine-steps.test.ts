@@ -141,7 +141,7 @@ describe("t42 a host without engine steps", () => {
       { type: "cancel" },
       { type: "acknowledge" },
       { type: "feedback", category: "x", message: "y" },
-      { type: "human_decided", node: "gate", decision: "approved" },
+      { type: "human_decided", node: "gate", attempt: 1, decision: "approved" },
       { type: "agent_completed", node: "plan", attempt: 1 },
       { type: "step_claimed", token: "t", ttlMs: 1000 },
       { type: "run_migrated" },
@@ -589,17 +589,18 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     // `task_link_run` on a server whose runs can be tied to tasks (contract 11, TASK-FGVA), and `workspace` of
     // `pipeline_start` where runs are tied to tasks (contract 13, TASK-WS), and `pipeline_propose_plugin` (contract 14,
     // TASK-YX58), and `pipeline_ask` with the rounds of `pipeline_complete_step` (contract 17, TASK-F8Y4), whose answers
-    // may be the person's own words (`other`, still contract 17: not released yet).
+    // may be the person's own words (`other`), and `pipeline_resolve` answering with the text, its `source` and an
+    // optional `node` instead of the parsed spec (TASK-D5SR); both still contract 17: not released yet.
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
-    expect(CONTRACT_VERSION).toBe(17);
+    expect(CONTRACT_VERSION).toBe(18);
     const hash = (taskLink: boolean) =>
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
-    expect(hash(false)).toBe("2b047ccd4f325d37ce5aa6de8f9b18e2d3184e4fae62a94d5bb4889eee8c3243");
-    expect(hash(true)).toBe("af65c7e7f5ff166b3cdd05fd0539eb3a19f2f79938bedaa0ddf7ad02063c6b2d");
+    expect(hash(false)).toBe("8ddf3fee694228ea0575e116a9d7f3b323af80d2568623cd920dd04b196ab853");
+    expect(hash(true)).toBe("15138b69c3fa178d3c731bd0d5672fc7fe939c2c5c975c5b8b477f46b37a5bff");
   });
 
   test("t42_error_codes_unchanged", async () => {
@@ -660,9 +661,30 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "PLUGIN_API_UNSUPPORTED",
       "PLUGIN_INVALID",
       "PLUGIN_FAILED",
+      "PLUGIN_UNSUPPORTED",
+      "PLUGIN_NETWORK_DENIED",
+      "PLUGIN_PERMISSION_DENIED",
+      "PLUGIN_NO_RUN",
+      "PLUGIN_SIGNED_OUT",
+      "PLUGIN_RATE_LIMITED",
+      "PLUGIN_RESPONSE_TOO_LARGE",
+      "PLUGIN_TIMEOUT",
+      "PLUGIN_CANCELLED",
+      "SIDECAR_IN_OTHER_STEP",
+      "SCREEN_HELD_BY_PERSON",
+      "SCREEN_NEEDS_WATCHER",
+      "ENV_AUTH_EXPIRED",
+      "ENV_NO_ACCESS",
+      "ENV_UNAVAILABLE",
+      "ENV_REJECTED",
+      "ENV_NOT_FOUND",
+      "ENV_RATE_LIMITED",
       "GATE_COMMENTS_UNDECIDED",
+      "GATE_OUTDATED",
+      "GATE_RERUN_RUNNING",
       "NOT_AT_GATE",
       "CONNECTOR_UNAVAILABLE",
+      "SKILL_UNAVAILABLE",
       "CONNECTOR_NOT_IN_STEP",
       // The code host surface of plugins (the bundled GitHub plugin).
       "CODE_AUTH_FAILED",
@@ -676,6 +698,17 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "AMBIGUOUS_STEP",
       "FINDINGS_UNANSWERED",
       "RECHECK_NOT_ALLOWED",
+      "SETTINGS_CHANGED",
+      "SETTINGS_INVALID",
+      "SETTINGS_WRITE_FAILED",
+      "SETTINGS_NOT_ON_NODE",
+      "NOTHING_TO_CHANGE",
+      "INTERVENTION_OPEN",
+      "OVERRIDE_STALE",
+      "ROLE_REQUIRED",
+      "WORKSPACE_SETUP_MISSING",
+      "SANDBOX_MODE_UNAVAILABLE",
+      "WORKSPACE_MODE_CHANGED",
     ]);
   });
 });

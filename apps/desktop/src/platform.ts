@@ -6,7 +6,9 @@ import {
   type NoteTarget,
   notify,
   pickFolder,
+  saveFile,
 } from "./bridge.ts";
+import { base64Of } from "./node/ipc-fetch.ts";
 import { IpcVoiceSocket } from "./node/voice-socket.ts";
 
 /** At most `max` characters (code points, as the Rust side counts them), ending in "…" when cut. */
@@ -52,6 +54,9 @@ export function tell(
   );
 }
 
+/** The frame host of the app (macOS and Linux spell a scheme's address `<scheme>://localhost`). */
+export const FRAME_URL = "kodel-frame://localhost/frame.html";
+
 export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
   return {
     // The screens do not know which node they show, so what they send opens no run; the shell's own notes do
@@ -68,6 +73,10 @@ export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
         return undefined;
       }
     },
+    // A plugin's page runs in a sandboxed frame of the app's own frame host, on a scheme outside the window's origin
+    // (`src-tauri/src/frame.rs`), which the window's grants do not name: the frame reaches none of its commands.
+    pluginFrames: true,
+    frameUrl: FRAME_URL,
     // The voice of a manager: Rust opens the node's WebSocket and carries it (`src-tauri/src/node/voice.rs`).
     voiceSocket: (path) => new IpcVoiceSocket(path),
     micHelp: {
@@ -77,6 +86,19 @@ export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
         "This app cannot use a microphone on this system yet: talk to the manager from the node's web page in a browser.",
     },
     // `openInTerminal` is not offered yet, so the screens show no control for it.
+    // Files go to a chat over the IPC as bytes (`node/ipc-fetch.ts`); the app leaves a drop to the page
+    // (`dragDropEnabled: false`), so paste, drop and `+` work as in a browser. No progress: the IPC tells none.
+    fileUpload: true,
+    // A page cannot save a download of its own in the app's view: the file goes through the system's Save dialog.
+    async saveFile(name, file) {
+      try {
+        await saveFile(name, await base64Of(file));
+      } catch (e) {
+        const error = e as { code: string; message: string };
+        warn(`saveFile: ${error.code}: ${error.message}`);
+        throw new Error(error.message);
+      }
+    },
   };
 }
 

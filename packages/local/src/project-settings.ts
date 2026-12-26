@@ -10,7 +10,7 @@
  * `<base>/checkouts/<key of the checkout's real path>`.
  */
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
@@ -47,7 +47,14 @@ export async function projectHome(
   root: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<ProjectHome> {
-  const real = await canonicalRoot(root, env);
+  return projectHomeAt(await canonicalRoot(root, env), env);
+}
+
+/** `projectHome` for a root that is canonical already (`canonicalRoot`, which asks git). */
+async function projectHomeAt(
+  real: string,
+  env: Record<string, string | undefined>,
+): Promise<ProjectHome> {
   let base: string | undefined;
   try {
     base = resolveBase(env);
@@ -128,6 +135,55 @@ export async function writeProjectSettings(
   return parseProjectSettings(parse(text));
 }
 
+const LOCK_WAIT_MS = 3_000;
+const LOCK_STALE_MS = 15_000;
+
+/** One maker of the identity at a time: two first readers at once must not make two uuids. */
+export async function withSettingsLock<T>(home: ProjectHome, work: () => Promise<T>): Promise<T> {
+  await mkdir(home.folder, { recursive: true, mode: 0o700 });
+  const lock = `${home.file}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await writeFile(lock, String(process.pid), { flag: "wx", mode: 0o600 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const held = await lstat(lock).catch(() => undefined);
+      if (!held) continue;
+      if (Date.now() - held.mtimeMs > LOCK_STALE_MS) {
+        await unlink(lock).catch(() => undefined);
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new KodelError(
+          "STATE_LOCKED",
+          `${home.file} is being changed by another process; try again in a moment`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 20));
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await unlink(lock).catch(() => undefined);
+  }
+}
+
+/**
+ * Change the settings of a project: under the lock, `change` gets them as they are now and returns the new ones (or
+ * throws to change nothing). Every writer of `settings.yaml` goes through here, so two of them never lose a change.
+ */
+export async function updateProjectSettings(
+  home: ProjectHome,
+  change: (settings: ProjectSettings) => ProjectSettings | Promise<ProjectSettings>,
+): Promise<ProjectSettings> {
+  return withSettingsLock(home, async () =>
+    writeProjectSettings(home, await change(await readProjectSettings(home))),
+  );
+}
+
 /** The folder the `local` adapter keeps its `tasks/` in: the project's `.kodel`, or its folder under the state base. */
 export const taskStoreRoot = (
   home: ProjectHome,
@@ -158,14 +214,19 @@ export async function settingsStamp(
 
 /**
  * The limits of the project's agents at the host (`agents` of its settings): the defaults with the reason when the
- * settings cannot be read, so a caller decides whether to go on with them or to stop.
+ * settings cannot be read, so a caller decides whether to go on with them or to stop. A caller that reads them often
+ * hands in the root as `canonicalRoot` gave it: finding it runs git.
  */
 export async function readAgentLimits(
   root: string,
   env: Record<string, string | undefined> = process.env,
+  canonical?: string,
 ): Promise<{ limits: ProjectAgentLimits; problem?: string }> {
   try {
-    return { limits: (await readProjectSettings(await projectHome(root, env))).agents };
+    const home = await (canonical === undefined
+      ? projectHome(root, env)
+      : projectHomeAt(canonical, env));
+    return { limits: (await readProjectSettings(home)).agents };
   } catch (error) {
     return {
       limits: { ...DEFAULT_AGENT_LIMITS },

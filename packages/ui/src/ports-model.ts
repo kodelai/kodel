@@ -4,22 +4,21 @@
  */
 import type { ForwardItemView } from "@kodel-ai/node-client";
 
-/** The badge of a forward: a word and its tone. */
-export function forwardBadge(f: ForwardItemView): { word: string; tone: "ok" | "wait" | "bad" } {
-  if (f.status === "dead") return { word: "Stopped", tone: "bad" };
-  if (f.status === "closed") return { word: "Closed", tone: "wait" };
-  if (f.visibility === "public") return { word: "Shared", tone: "wait" };
-  return { word: "Open to you", tone: "ok" };
+/** The dot of a forward: running (its program listens) or stopped, and what its tooltip says. */
+export function forwardState(f: ForwardItemView): { tone: "ok" | "off"; tip: string } {
+  if (f.status !== "open") {
+    return { tone: "off", tip: f.reason ? `Stopped: ${f.reason}` : "Stopped" };
+  }
+  return {
+    tone: "ok",
+    tip:
+      f.visibility === "public" ? "Running, open to anyone with the link" : "Running, open to you",
+  };
 }
 
 /** What it is: its label, else the port. */
 export function forwardTitle(f: ForwardItemView): string {
   return f.label === undefined || f.label === "" ? `Port ${f.port}` : f.label;
-}
-
-/** Who opened it, in the person's words. */
-export function forwardBy(f: ForwardItemView): string {
-  return f.created_via === "agent" ? "opened by the agent" : "opened by you";
 }
 
 /** The forwards of one workspace that are worth showing: the open ones, then the ones that stopped, newest first. */
@@ -32,5 +31,36 @@ export function forwardsOf(
   return [...mine.filter((f) => f.status === "open"), ...mine.filter((f) => f.status !== "open")];
 }
 
-export const PORTS_EMPTY =
-  "No port is open. When the agent runs a server you can try (a dev server, a preview), it opens its port here.";
+/**
+ * The link of a forward to copy for its owner: the node's opener, good on any paired device of the person. None where
+ * the window does not know the node's address a browser reaches (the desktop's own node).
+ */
+export function openerLink(nodeAddress: string | undefined, id: string): string | undefined {
+  if (nodeAddress === undefined) return undefined;
+  try {
+    const url = new URL(nodeAddress);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    return `${url.origin}/fwd/${id}`;
+  } catch {
+    return undefined;
+  }
+}
+
+const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|.*\.localhost)$/;
+
+/**
+ * The link to copy for the owner: from the address this window reached the node at, unless that is the node's own
+ * machine (`localhost`), which no other device of the person opens; then the node's own, where it knows a better one.
+ */
+export function ownerLink(
+  nodeAddress: string | undefined,
+  forward: ForwardItemView,
+): string | undefined {
+  const mine = openerLink(nodeAddress, forward.id);
+  if (mine === undefined || forward.opener === undefined) return mine ?? forward.opener;
+  return LOOPBACK.test(new URL(mine).hostname) ? forward.opener : mine;
+}
+
+/** Under a port opened as a sandboxed preview (the node opens ports from afar under a path, TASK-TH8Q). */
+export const PORT_PREVIEW_NOTE =
+  "Opened as a preview: no browser storage, and links that start with / do not work. For a full app: Settings → Ports → Ports.";

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NODE25, test25 } from "../../local/test/helpers/node25";
 import { trackerSource, writePlugin } from "../../local/test/helpers/plugins";
 import { autostartOf, autostartWords, pluginBanner } from "../../ui/src/plugins-model";
 import { runCli } from "../src/cli";
@@ -33,7 +34,7 @@ beforeEach(async () => {
     join(state, "plugins", "local", "acme"),
     "acme",
     trackerSource("return { tasks: [], truncated: false, problems: [] };"),
-    { env: ["ACME_TOKEN"] },
+    { options: { type: "object", properties: { token: { type: "string", secret: true } } } },
   );
 });
 afterEach(async () => {
@@ -45,6 +46,7 @@ const env = () => ({
   KODEL_STATE_DIR: state,
   PATH: process.env.PATH ?? "",
   HOME: process.env.HOME ?? "",
+  ...(NODE25 === undefined ? {} : { KODEL_NODE: NODE25 }),
 });
 
 async function setup() {
@@ -200,7 +202,7 @@ describe("ghpol from the window", () => {
     ).toBe(400);
   });
 
-  test("ghpol_doctor_from_window_matches_cli", async () => {
+  test25("ghpol_doctor_from_window_matches_cli", async () => {
     const { call } = await setup();
     await call("POST", "/v1/projects/a/plugins", { folder: plugin, prefix: "ACM" });
     const untrusted = bodyOf(await call("GET", "/v1/projects/a/plugins/doctor"));
@@ -209,9 +211,7 @@ describe("ghpol from the window", () => {
     expect(JSON.parse(terminal.out)).toEqual(untrusted.doctor);
     expect(untrusted.doctor).toMatchObject({
       ok: false,
-      plugins: [
-        { id: "acme", state: "untrusted", problems: [{ kind: "untrusted" }, { kind: "secrets" }] },
-      ],
+      plugins: [{ id: "acme", state: "untrusted", problems: [{ kind: "untrusted" }] }],
     });
     const text = await cli(["plugin", "doctor"]);
     expect(text.out).toContain("the person turns it on: kodel plugin trust acme");

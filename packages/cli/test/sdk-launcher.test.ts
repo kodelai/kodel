@@ -576,7 +576,7 @@ const serveInput = (runs: ServeRunView[]): ServeInput => ({
   now: NOW,
   rules: {
     max_workers: 1,
-    max_runs: 2,
+    max_open: 2,
     stalled_after_s: 1800,
     start: [],
   },
@@ -743,6 +743,24 @@ describe("TASK-M4CA the launcher and the sandbox", () => {
       launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" }),
     ).rejects.toThrow(/kodel agent login claude/);
     expect(adapter.specs).toHaveLength(0);
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("m4ca_nbwq_preflight_refuses_an_engine_not_signed_in_for_the_sandbox", async () => {
+    // Said before any run is made (TASK-NBWQ): a start that would fail leaves no run with no agent behind.
+    const base = mkdtempSync(join(tmpdir(), "m4ca-launch-"));
+    const launcher = createSessionWorkerLauncher(
+      deps(new ScriptedSessionAdapter(), { worker: "sdk" }, { stateBase: base, sandbox: disk }),
+    );
+    const before = await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 });
+    expect(before.ok === false && before.reason).toContain("kodel agent login claude");
+    // The command is a field of its own, for the window to copy.
+    expect(before.ok === false && before.command).toBe("kodel agent login claude");
+    mkdirSync(join(base, "engines", "claude"), { recursive: true });
+    writeFileSync(join(base, "engines", "claude", "oauth-token"), "m4ca-token-0123456789\n");
+    expect((await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 })).ok).toBe(
+      true,
+    );
     rmSync(base, { recursive: true, force: true });
   });
 

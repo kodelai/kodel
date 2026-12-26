@@ -1,0 +1,11 @@
+{
+  "v": 2,
+  "runId": "r_0mxzbmfga_bvnc",
+  "pipeline": "demo",
+  "task": "t",
+  "slug": "t",
+  "specHash": "4f6ae43970410625",
+  "createdAt": 1797981265594,
+  "workdir": "/kodel-fixture/workdir/r_0mxzbmfga_bvnc",
+  "branch": "kodel/r_0mxzbmfga_bvnc"
+}

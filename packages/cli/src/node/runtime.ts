@@ -5,6 +5,7 @@
  * changes; the old one takes no new call and finishes the ones in hand.
  */
 import { realpathSync } from "node:fs";
+import { relative } from "node:path";
 import {
   createCheckoutSyncer,
   createHostDriver,
@@ -12,28 +13,38 @@ import {
   createRunGatherer,
   createServeDaemon,
   ensureProjectIdentity,
+  fileQueuePort,
+  holdTurnedDownTask,
   type LocalPipelineHost,
   liveUsersAmong,
-  openTaskService,
+  MERGE_WATCH_MS,
+  newMergeWatchMemory,
+  type PacedServeTasks,
   type ProjectRoot,
+  pacedServeTasks,
   projectHome,
+  projectRemote,
+  pullRequestReader,
   readAgentLimits,
   readProjectSettings,
   realPath,
   resolveBase,
+  type ServeDispatchPort,
   type ServeRecordHandle,
   type ServeSlotsPort,
   type ServeTasksPort,
   type StoragePlace,
   serveTasksOf,
+  settleMergedRuns,
   sweepWorkspaces,
   syncCheckout as syncCheckoutOf,
   type WorkspaceOccupant,
 } from "@kodel-ai/local";
 import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-core";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { DEFAULT_RUN_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { servePlaces } from "@kodel-ai/pipeline-core/serve";
+import { BUILD_TEXT } from "../build-info";
 import { liveHandSessions } from "../host-limits";
 import { handSessionOccupants } from "../manager-workspaces";
 import { openMonitorSource } from "../monitor-command";
@@ -43,6 +54,7 @@ import type { NodeWebProject } from "../web/node-web";
 import { serveLauncherOf } from "../worker-factory";
 import type { WorkerLauncher } from "../worker-launcher";
 import type { ProjectRuntime } from "./daemon";
+import { sharedTaskService } from "./shared-tasks";
 
 const realOr = (path: string): string => {
   try {
@@ -66,6 +78,8 @@ export interface BuiltWeb {
   api: WebApi;
   work: WorkHandle;
   redact: (text: string) => string;
+  /** What the node kept of the project's tasks for its windows goes (GH-181). */
+  dropTasks?: (key?: string) => void;
 }
 
 export interface OpenRuntimeInput<S extends RuntimeScope> {
@@ -84,6 +98,8 @@ export interface OpenRuntimeInput<S extends RuntimeScope> {
   webs: Map<string, NodeWebProject>;
   /** The host's queue of the node's executor; absent: the project counts its places alone. */
   queue?: HostQueue;
+  /** The node's Dispatcher for this project (TASK-NBWQ); absent: Autostart takes the Backlog's order. */
+  dispatch?: ServeDispatchPort;
 }
 
 /** Every string of a value through the project's redaction: what leaves the process is redacted. */
@@ -132,13 +148,20 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const place = await scope.storagePlace().catch(() => undefined);
   const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
   let tasks: ServeTasksPort | undefined;
-  try {
-    const opened = await openTaskService({
+  /** The serve cycle's own reads of the tasks: a remote tracker is read at most every 30 s (`pacedServeTasks`). */
+  let paced: PacedServeTasks | undefined;
+  // One service for the build: the page's routes, the serve loop and the inbox share its adapters and what they keep.
+  const openTasks = () =>
+    sharedTaskService(scope, {
       storeRoot: dataDir,
       root,
       env: { ...input.environment, KODEL_STATE_DIR: input.base },
     });
+  try {
+    const opened = await openTasks();
     tasks = serveTasksOf(opened.service);
+    const remote = opened.service.sourceInfo().some((source) => source.kind !== "local");
+    paced = pacedServeTasks(tasks, { now: Date.now, remote: () => remote });
   } catch (error) {
     input.log(
       `the tracker cannot be opened (${error instanceof Error ? error.message : String(error)}); no task is started`,
@@ -160,6 +183,8 @@ export async function openProjectRuntime<S extends RuntimeScope>(
               place,
               environment: input.environment,
               launcher: input.launcher,
+              nodeBuild: BUILD_TEXT,
+              openTasks,
             }),
         }),
   });
@@ -167,6 +192,12 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     id: entry.id,
     api: built.api,
     redact: built.redact,
+    // A task written through the node (its pages, its MCP) is read by the next inbox, window and serve cycle.
+    tasksChanged: () => {
+      reads.tasksChanged?.();
+      built.dropTasks?.();
+      paced?.drop();
+    },
     inbox: async (): Promise<InboxItem[]> => {
       const data = await reads.inbox?.();
       return redactDeep(
@@ -212,6 +243,19 @@ export async function openProjectRuntime<S extends RuntimeScope>(
           sessions,
           grant: (report) => queue.report(entry.id, report),
         };
+  // The tasks of completed runs whose pull requests are open: asked about at most once a minute (F13).
+  let lastMergeWatch = 0;
+  const mergeWatch = newMergeWatchMemory();
+  // The project's folder under this node's own state base, whatever the environment names (a node given its base by
+  // `--state` or a test): the Queue is never written outside it.
+  const queuePort = fileQueuePort(input.base, async () =>
+    relative(
+      input.base,
+      (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base })).folder,
+    )
+      .split("\\")
+      .join("/"),
+  );
   // Keeping the checkout up to date with origin (`sync` of the settings), for a project of one repository.
   const syncCheckout = createCheckoutSyncer({
     read: async () => {
@@ -223,7 +267,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
       };
     },
     log: (line) => input.log(`${entry.id}: ${line}`),
-    sync: (branch) => syncCheckoutOf(root, branch),
+    // From the remote the node knows (the catalog, else the origin it pinned), never `origin` as a worktree left it (F18).
+    sync: async (branch) => {
+      const from = await projectRemote(root, input.environment).catch(() => undefined);
+      return from === undefined ? { kind: "unreachable" } : syncCheckoutOf(root, branch, from);
+    },
   });
   return {
     identity,
@@ -234,29 +282,69 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         root,
         storeRoot: dataDir,
         host,
-        launcher: serveLauncherOf(launcher),
-        ...(tasks === undefined ? {} : { tasks }),
+        // The limit line of an agent's feed and a failed launch's words go through the project's own redaction.
+        launcher: serveLauncherOf(launcher, { redact: built.redact }),
+        redact: built.redact,
+        ...(paced === undefined ? {} : { tasks: paced.tasks, dropTasks: paced.drop }),
         ...(slots === undefined ? {} : { slots }),
+        ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
+        // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).
+        queue: queuePort,
         record,
         log: input.log,
         version: input.version,
+        build: BUILD_TEXT,
         ...(memory === undefined ? {} : { memory }),
       });
     },
     async report() {
       if (queue === undefined || launcher === undefined) return;
       // What the project has at work without a serve cycle: its runs' agents that work and its live sessions.
-      reports ??= createRunGatherer({ host, launcher: serveLauncherOf(launcher), now: Date.now });
+      reports ??= createRunGatherer({
+        host,
+        launcher: serveLauncherOf(launcher, { redact: built.redact }),
+        now: Date.now,
+      });
       const gathered = await reports.gather();
       const limits = await readAgentLimits(root, input.environment);
+      // As a cycle counts: without a cap of the person's, one agent of a run and no session counted (TASK-NBWQ).
+      const own = limits.limits.max;
       queue.report(entry.id, {
-        working: servePlaces(gathered.runs, gathered.unreadable).workers + (await sessions()),
+        working:
+          servePlaces(gathered.runs, gathered.unreadable).workers +
+          (own === undefined ? 0 : await sessions()),
         wanted: 0,
-        ...(limits.limits.max === undefined ? {} : { cap: limits.limits.max }),
+        cap: own ?? DEFAULT_RUN_AGENTS,
       });
     },
     async drive() {
       await driver?.drive();
+    },
+    async watchMerges() {
+      const at = Date.now();
+      if (at - lastMergeWatch < MERGE_WATCH_MS) return [];
+      lastMergeWatch = at;
+      try {
+        return await settleMergedRuns({
+          runSummaries: () => host.runSummaries(),
+          open: async (runId) => (await host.open(runId)) ?? undefined,
+          reader: async () =>
+            pullRequestReader({
+              root,
+              base: input.base,
+              env: { ...input.environment, KODEL_STATE_DIR: input.base },
+            }),
+          now: Date.now,
+          memory: mergeWatch,
+          // Its pull request was turned down: Autostart does not do the work again on its own (F25).
+          hold: (key, runId) => holdTurnedDownTask(queuePort, key, runId),
+        });
+      } catch (error) {
+        input.log(
+          `${entry.id}: the merges of the pull requests of completed runs were not looked at (${error instanceof Error ? error.message : String(error)})`,
+        );
+        return [];
+      }
     },
     async sweepWorkspaces() {
       try {

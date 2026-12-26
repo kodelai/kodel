@@ -27,6 +27,12 @@ export type DiskPlatform = "darwin" | "linux";
 
 /** The folder of the state base that holds the private homes of the areas. */
 export const PRIVATE_HOMES = join("sandbox", "homes");
+/**
+ * The folder of a private home where kodel writes the session's skills (`docs/skills.md`, "Sessions"). Closed to the
+ * agent's writes: kodel fills it while the session runs, so a link the agent swapped in there could send kodel's
+ * writes and removals outside the sandbox, and a skill the agent wrote there would be offered to its engine.
+ */
+export const SESSION_SKILLS_DIR = "kodel-skills";
 
 /** A file in a private home naming the area it belongs to (the sweep removes the homes of areas gone). */
 export const AREA_MARKER = ".area";
@@ -155,6 +161,21 @@ export function isDevPluginArea(stateBase: string, area: string): boolean {
   return dirname(area) === parent && DEV_PLUGIN_ID.test(basename(area));
 }
 
+/**
+ * The areas of plugins' sidecars (`<state base>/sidecars/kodel-plugins/<plugin>-<hash>`): kept in the state base, which
+ * every agent's sandbox closes, so a browser's profile and what a person typed in it are never read by an agent. Only
+ * the sidecar's own sandbox opens its area.
+ */
+export const SIDECAR_AREAS = join("sidecars", "kodel-plugins");
+const SIDECAR_AREA = /^[a-z][a-z0-9-]{0,62}-[0-9a-f]{12}$/;
+
+export function isSidecarArea(stateBase: string, area: string): boolean {
+  return dirname(area) === join(stateBase, SIDECAR_AREAS) && SIDECAR_AREA.test(basename(area));
+}
+
+/** Where a sidecar's install lies (`<state base>/plugins/install/…`): opened read only to its sidecar, never written. */
+export const SIDECAR_INSTALLS = join("plugins", "install");
+
 /** `child` is strictly inside `parent`. */
 export function isInside(parent: string, child: string): boolean {
   const p = parent.endsWith(sep) ? parent : parent + sep;
@@ -216,6 +237,8 @@ export interface DiskPolicyInput {
   writePaths?: readonly string[];
   /** Folders of programs the process runs (the engine, the toolchains on `PATH`): read only. */
   programPaths?: readonly string[];
+  /** Folders of the state base one start reads: a sidecar's install, only inside `plugins/install`. */
+  installPaths?: readonly string[];
   /** Paths inside the opened folders that stay read-only (`.git/hooks` and `.git/config` of a main checkout). */
   readOnly?: readonly string[];
   engine?: EngineAccess;
@@ -302,7 +325,8 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
   }
   if (
     (isSameOrInside(area, stateBase) || isSameOrInside(stateBase, area)) &&
-    !isDevPluginArea(stateBase, area)
+    !isDevPluginArea(stateBase, area) &&
+    !isSidecarArea(stateBase, area)
   ) {
     throw new Error(`sandbox disk: the area ${area} overlaps the state base ${stateBase}`);
   }
@@ -320,6 +344,12 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
   );
   const checkout =
     input.checkout === undefined ? [] : [canonicalPath(assertSafePath(input.checkout, "checkout"))];
+  const installs = canonical(input.installPaths, "install path");
+  for (const path of installs) {
+    if (!isInside(join(stateBase, SIDECAR_INSTALLS), path)) {
+      throw new Error(`sandbox disk: ${path} is not a sidecar's install folder of the state base`);
+    }
+  }
   const programs = canonical(input.programPaths, "program path").filter(
     // A program folder never opens the home folder, the state base or anything that holds them.
     (p) =>
@@ -344,13 +374,17 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
       ...person.readPaths,
       ...programs,
       ...engineRead,
+      ...installs,
     ]),
   ].filter((p) => !allowReadWrite.includes(p));
   const opened = [...allowReadWrite, ...allowRead];
   const ancestors = [...new Set(opened.flatMap(ancestorsOf))].filter((p) => !opened.includes(p));
   const listable =
     input.platform === "darwin" ? [...new Set([dirname(area), dirname(privateHome)])] : [];
-  const readOnly = readOnlyPaths(input.platform, input.readOnly);
+  const readOnly = readOnlyPaths(input.platform, [
+    ...(input.readOnly ?? []),
+    join(privateHome, SESSION_SKILLS_DIR),
+  ]);
   return {
     platform: input.platform,
     stateBase,

@@ -30,6 +30,7 @@ import {
   type UnattendedEngines,
 } from "@kodel-ai/local";
 import {
+  BUILD_TEXT_PATTERN,
   deriveStatus,
   type JournalRecord,
   KodelError,
@@ -54,6 +55,7 @@ import {
   DEFAULT_WORKER_MECHANISM,
   WORKER_PRINT_MIGRATION_LINE,
 } from "../src/agent-profiles";
+import { BUILD_TEXT } from "../src/build-info";
 import {
   authProbe,
   type Exec,
@@ -240,6 +242,34 @@ describe("mstart who started a worker and how it was stopped", () => {
     expect(adapter.stopVias).toEqual(["manager"]);
     const [session] = [...adapter.sessions.values()];
     expect(session?.status.stoppedBy).toBe("person");
+  });
+});
+
+describe("f35 the build of an agent's session", () => {
+  test("f35_the_build_of_a_record_reaches_the_daemon_and_free_text_does_not", () => {
+    const raw = {
+      id: "a_000000000_0001",
+      name: `kw-${RUN}`,
+      status: { state: "running", build: "0.1.0-beta.2+dev.0ab12cd34ef5" },
+    };
+    const entry = parseEntry(raw);
+    expect(entry?.status.build).toBe("0.1.0-beta.2+dev.0ab12cd34ef5");
+    const status = entry === undefined ? undefined : workerStatusOf([entry]);
+    expect(status?.build).toBe("0.1.0-beta.2+dev.0ab12cd34ef5");
+    expect(status === undefined ? undefined : serveWorkerOf(status).build).toBe(
+      "0.1.0-beta.2+dev.0ab12cd34ef5",
+    );
+    // What is not a build (a line, a space) is dropped, not shown.
+    expect(
+      parseEntry({ ...raw, status: { ...raw.status, build: "kodel 1\nrestart now" } })?.status
+        .build,
+    ).toBeUndefined();
+  });
+
+  test("f35_a_build_text_names_the_version_and_the_commit", () => {
+    // A run from source names the commit of its checkout; a built artifact the one it was built from.
+    expect(BUILD_TEXT).toMatch(/^\d+\.\d+\.\d+[^+]*\+(dev(\.[0-9a-f]{7,40})?|[0-9a-f]{7,40})$/);
+    expect(BUILD_TEXT_PATTERN.test(BUILD_TEXT)).toBe(true);
   });
 });
 
@@ -501,6 +531,7 @@ describe("task_9pns the claude profile", () => {
         "seal",
         "resume",
         "migrate",
+        "run override",
         "run cancel",
         "run link",
         "pipeline changes apply",
@@ -1056,7 +1087,8 @@ describe("task_9pns the start through a real host", () => {
     const first = await opts.startTask?.(key, "one");
     const run = (await h.open(first?.runId ?? "")) as LocalRun;
     await run.cancel();
-    expect(await taskOf(key)).toMatchObject({ status: "progress" });
+    // A canceled run gives its task back to the Backlog (F10 of the GitHub e2e).
+    expect(await taskOf(key)).toMatchObject({ status: "todo" });
     const second = await opts.startTask?.(key, "one");
     expect(second?.ok).toBe(true);
     expect(second?.runId).not.toBe(first?.runId);
@@ -1077,7 +1109,7 @@ describe("task_9pns the start through a real host", () => {
     await run.completeStep("write", 1);
     await run.waitForRest(5_000);
     launcher.exited(runId, Date.now());
-    await (await host().open(runId))?.decideHuman("approve", "approved");
+    await (await host().open(runId))?.decideHuman({ node: "approve", attempt: 1 }, "approved");
     const before = {
       journal: readFileSync(join(dir, ".kodel", "runs", runId, "journal.jsonl")),
       state: readFileSync(join(dir, ".kodel", "runs", runId, "state.json")),
@@ -1126,7 +1158,7 @@ describe("task_9pns the start through a real host", () => {
     expect((await look())?.line).toBe("agent waiting for you");
     // A second host instance, as `kodel gate` and a client's dialog decide.
     const other = (await host().open(runId)) as LocalRun;
-    await other.decideHuman("approve", "approved");
+    await other.decideHuman({ node: "approve", attempt: 1 }, "approved");
     await other.waitForRest(5_000);
     const offered = await look();
     expect(offered?.line).toBe("agent exited at your decision · s resumes");
@@ -1144,7 +1176,7 @@ describe("task_9pns the start through a real host", () => {
     await run2.waitForRest(5_000);
     launcher.exited(run2.runId, Date.now());
     await ((await host().open(run2.runId)) as LocalRun).decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       undefined,
       { instruction: "approve it" },
@@ -1305,7 +1337,7 @@ describe("5m9d the launcher and the worker's own server", () => {
     const run = (await h.open(runId)) as LocalRun;
     await run.completeStep("write", 1);
     await run.waitForRest(5_000);
-    await run.decideHuman("approve", "approved");
+    await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
     const seq = decisionOf(await run.journal()).decision?.seq ?? 0;
     failing.failResume = refusal;
     const resumed = await opts.resumeWorker?.(runId, seq, UUID);
@@ -2515,7 +2547,7 @@ describe("t47 the default mechanism", () => {
         terminal: true,
       },
     };
-    expect(servePlaces([waiting])).toEqual({ workers: 0, runs: [RUN] });
+    expect(servePlaces([waiting])).toEqual({ workers: 0, waiting: [RUN] });
     expect(
       resumeVerdict(
         { runId: RUN, status: "running", waitsForPerson: true },
@@ -2741,8 +2773,8 @@ describe("t47 the id of a worker's conversation", () => {
       // Its run place: kept until the decision, free from then on. Its worker place: free.
       const place = (records: typeof journal, waits: boolean) =>
         servePlaces([{ ...run(records, waits), canNote: true, noted: [], worker: stopped }]);
-      expect(place(waiting, true), label).toEqual({ workers: 0, runs: [RUN] });
-      expect(place(journal, false), label).toEqual({ workers: 0, runs: [] });
+      expect(place(waiting, true), label).toEqual({ workers: 0, waiting: [RUN] });
+      expect(place(journal, false), label).toEqual({ workers: 0, waiting: [] });
       // A print worker the person stopped is a session that is over (one that exited is not `gone`:
       // the person's stop still keeps it from the daemon).
       const print = through({ status, stop: "person" }, "pipes");
@@ -3131,10 +3163,12 @@ describe("t47 one live worker a run", () => {
     for (const file of files) {
       expect(readFileSync(join(import.meta.dir, file), "utf8"), file).not.toMatch(/\.send\??\.?\(/);
     }
-    // The daemon's port has no call that could: start, resume, finish, statuses and preflight only.
+    // The daemon's port has no call that could: start, resume, finish, statuses and preflight, and the restart of
+    // an agent that ended on its engine's limit (TASK-NBWQ), which starts a new session and types into none.
     expect(Object.keys(port).sort()).toEqual([
       "finish",
       "preflight",
+      "restart",
       "resume",
       "start",
       "statuses",

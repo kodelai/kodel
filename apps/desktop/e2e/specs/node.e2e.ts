@@ -2,7 +2,7 @@
 // through the Rust shell (`node_fetch`, `node_stream_open`), as they do against a real node. The spec changes the
 // node's mode through its test handle on the same socket, and reloads the window where the shell's own check of the
 // node is what is shown.
-import { $, $$, browser, expect } from "@wdio/globals";
+import { $, browser, expect } from "@wdio/globals";
 import {
   FAKE_PROJECTS,
   type FakeMode,
@@ -37,7 +37,7 @@ describe("the node over its socket", () => {
     });
     await expect($("#ws-board")).toBeDisplayed();
     // The node's stream reached the screens through the shell.
-    await expect($("#ws-nodes [data-live='true']")).toBeExisting();
+    await expect($("#ws-node[data-state='live']")).toBeExisting();
     // One run waits for a person: the inbox says so.
     await expect(browser).toHaveTitle("(1) Kodel");
   });
@@ -70,7 +70,7 @@ describe("the node over its socket", () => {
     // Asked again every few seconds, without a click.
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
-    await expect($("#ws-nodes [data-live='true']")).toBeExisting();
+    await expect($("#ws-node[data-state='live']")).toBeExisting();
   });
 
   it("says the node is not running when nothing answers on its socket at start", async () => {

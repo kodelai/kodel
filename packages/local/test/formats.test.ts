@@ -5,8 +5,15 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parsePipeline, RECORD_VERSION } from "@kodel-ai/pipeline-core";
+import {
+  JOURNAL_EVENTS,
+  type ProcessSandbox,
+  parsePipeline,
+  RECORD_VERSION,
+} from "@kodel-ai/pipeline-core";
+import { parseManifest, stepFactsOf, stepStatusOf } from "@kodel-ai/pipeline-core/plugins";
 import { FileStore, LocalHost, LocalPipelineHost, META_VERSION, readStoredAgentLog } from "../src";
+import type { PluginSteps } from "../src/plugins/steps";
 
 /** A host of one pipeline over the store, as the MCP server would build it for a run. */
 const plainHost = (root: string, tmp: string) =>
@@ -98,6 +105,10 @@ const V2_ORIGIN_RUNS = [V2_ORIGIN_OPEN, V2_ORIGIN_DONE];
 const V2_LOCAL_OPEN = "r_0mx5ybxva_3npn";
 const V2_LOCAL_CANCELED = "r_0mx5ybyjy_isk4";
 const V2_LOCAL_RUNS = [V2_LOCAL_OPEN, V2_LOCAL_CANCELED];
+/** TASK-RDET part 4: a plugin's step with a status, facts, a tool's row and a check's summary. */
+const V3_PLUGIN_VIEWS_RUN = "r_0mxzbmfga_bvnc";
+/** The run of `v3-skills/`: two skills of the project pinned at its start, one invoked and one read (docs/skills.md). */
+const V3_SKILLS_RUN = "r_0my11aykh_zhh7";
 /**
  * The format-2 run with attachments (T-45, `scripts/take-v2-attachment-fixture.mjs`): two versions of a plan (the
  * first too short for the step's `attachment` check), a PNG, the gate and a later step.
@@ -187,8 +198,42 @@ async function copyRuns(format: string, only?: string, from = FORMATS): Promise<
   }
 }
 
+/** The plugin of `v3-plugin-views`, as a node that has it knows it: reading a run of its kinds needs no call of it. */
+const HUB = parseManifest(
+  JSON.stringify({
+    id: "hub",
+    version: "1.0.0",
+    api: 1,
+    entry: "plugin.mjs",
+    permissions: { links: [{ host: "github.com", any_path: true }] },
+    tools: [
+      {
+        name: "pr_open",
+        explicit: true,
+        description: "Open it.",
+        input: { type: "object", properties: {} },
+      },
+    ],
+    checks: [{ name: "ci_green", description: "CI is green." }],
+    steps: [{ name: "pr", base: "agent" }],
+  }),
+);
+const hubSteps: PluginSteps = {
+  manifests: [HUB],
+  manifest: (id) => (id === "hub" ? HUB : undefined),
+  call: async () => {
+    throw new Error("reading a run calls no plugin");
+  },
+  runSandbox: () => ({}) as ProcessSandbox,
+};
+
 const hostFor = () =>
-  new LocalPipelineHost({ root, heartbeatMs: 0, integrityDir: join(tmp, "integrity") });
+  new LocalPipelineHost({
+    root,
+    heartbeatMs: 0,
+    integrityDir: join(tmp, "integrity"),
+    pluginSteps: hubSteps,
+  });
 const storeFor = () => new FileStore({ root: join(root, ".kodel") });
 
 const statePath = (id: string) => join(runsDir(), id, "state.json");
@@ -214,7 +259,9 @@ describe("the golden runs of the stored formats", () => {
       "v3-manager",
       "v3-model",
       "v3-origin",
+      "v3-plugin-views",
       "v3-roles",
+      "v3-skills",
       "v3-worker",
     ]);
     expect(await runIds("v3-attachment")).toEqual([V2_ATTACHMENT_RUN]);
@@ -227,6 +274,8 @@ describe("the golden runs of the stored formats", () => {
     expect(await runIds("v3-cancel")).toEqual([...V2_CANCEL_RUNS].sort());
     expect(await runIds("v3-origin")).toEqual([...V2_ORIGIN_RUNS].sort());
     expect(await runIds("v3-local")).toEqual([...V2_LOCAL_RUNS].sort());
+    expect(await runIds("v3-plugin-views")).toEqual([V3_PLUGIN_VIEWS_RUN]);
+    expect(await runIds("v3-skills")).toEqual([V3_SKILLS_RUN]);
   });
 
   test("formats_a_fixture_file_that_was_edited_fails_the_hash_list", async () => {
@@ -322,6 +371,8 @@ describe("every stored format against the current engine", () => {
         V2_CANCEL_RUNS.length +
         V2_ORIGIN_RUNS.length +
         V2_LOCAL_RUNS.length +
+        1 +
+        1 +
         1,
     );
   });
@@ -343,6 +394,8 @@ describe("every stored format against the current engine", () => {
         V2_CANCEL_RUNS.length +
         V2_ORIGIN_RUNS.length +
         V2_LOCAL_RUNS.length +
+        1 +
+        1 +
         1,
     });
   });
@@ -473,6 +526,35 @@ describe("every stored format against the current engine", () => {
       decided_by: "agent",
       decided_via: "manager",
     });
+  });
+
+  test("rdet_plugin_views_fixture_opens_and_reads_statuses_facts_rows_and_summaries", async () => {
+    await copyRuns("v3-plugin-views");
+    const before = await hashTree(runsDir());
+    const run = await hostFor().open(V3_PLUGIN_VIEWS_RUN);
+    if (!run) throw new Error("the fixture does not open");
+    expect((await run.state()).status).toBe("completed");
+    expect((await run.report()).runId).toBe(V3_PLUGIN_VIEWS_RUN);
+    const journal = await storeFor().readJournal(V3_PLUGIN_VIEWS_RUN);
+    const known = new Set<string>(JOURNAL_EVENTS);
+    expect(journal.every((r) => known.has(r.event))).toBe(true);
+    // The facts by plugin and key, folded over the visit: the tool's and the check's.
+    expect(stepFactsOf(journal, "pr", "hub")).toEqual({
+      pr: { number: 7, state: "open" },
+      ci: { done: 3, total: 3 },
+    });
+    expect(stepStatusOf(journal, "pr", "hub")?.text).toBe("#7 · CI green");
+    expect(stepStatusOf(journal, "pr", "hub", "run")).toEqual({ text: "PR #7 open" });
+    const row = journal.find((r) => r.event === "plugin_call" && r.call === "tool");
+    expect(row?.display).toMatchObject({ text: "Opened #7 into main", icon: "git-pull-request" });
+    const verdicts = journal.filter((r) => r.event === "plugin_check").map((r) => r.summary);
+    expect(verdicts).toEqual([
+      { tree: { v: 1, nodes: ["1 failed: ", { k: "code", c: ["lint"] }] }, text: "1 failed: lint" },
+      { text: "3 checks passed" },
+    ]);
+    // Facts set twice with the same value were journaled once.
+    expect(journal.filter((r) => r.event === "step_facts" && r.from === "tool")).toHaveLength(1);
+    expect(await hashTree(runsDir())).toEqual(before);
   });
 
   test("lsok_format_fixture_round_trip", async () => {

@@ -1,26 +1,23 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError, TaskAdapter } from "@kodel-ai/pipeline-core";
 import { taskAdapterContract } from "../../testkit/src/task-adapter-contract";
 import { MAX_CRASHES, PluginStore, pluginTracker } from "../src/plugins";
-import { ProjectSecrets } from "../src/project-secrets";
+import { noneSandbox } from "../src/sandbox";
+import { describe25 } from "./helpers/node25";
 import { HOST_SCRIPT, writeMemoryTracker, writePlugin } from "./helpers/plugins";
 
 const PROJECT = "projects/p1";
 let base: string;
 let store: PluginStore;
-let secrets: ProjectSecrets;
 let source: string;
 
 beforeAll(async () => {
   base = mkdtempSync(join(tmpdir(), "kodel-tracker-"));
   store = new PluginStore(base);
-  secrets = new ProjectSecrets(base, PROJECT);
-  source = await writeMemoryTracker(store.localDir("mem-tracker"), "mem-tracker", {
-    env: ["MEM_TOKEN"],
-  });
+  source = await writeMemoryTracker(store.localDir("mem-tracker"), "mem-tracker");
 });
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
@@ -43,14 +40,14 @@ async function trusted(
     project: PROJECT,
     entry: e,
     store,
-    secrets,
     hostScript: HOST_SCRIPT,
+    sandbox: () => noneSandbox,
   })) as TaskAdapter & { close?: () => Promise<void> };
 }
 
 const o = () => ({ signal: new AbortController().signal });
 
-describe("the task contract through a plugin process", () => {
+describe25("the task contract through a plugin process", () => {
   for (const c of taskAdapterContract(async () => {
     const adapter = await trusted();
     return { adapter, dispose: () => adapter.close?.() };
@@ -68,15 +65,15 @@ async function failure(work: Promise<unknown>): Promise<KodelError> {
   throw new Error("did not fail");
 }
 
-describe("a plugin source", () => {
+describe25("a plugin source", () => {
   test("pc62_untrusted_source_is_a_stand_in", async () => {
     const adapter = await pluginTracker({
       id: "mem-tracker",
       project: "projects/untrusted",
       entry: entry(),
       store,
-      secrets,
       hostScript: HOST_SCRIPT,
+      sandbox: () => noneSandbox,
     });
     expect(adapter.kind).toBe("plugin:mem-tracker");
     expect(adapter.capabilities.runs).toBe("full");
@@ -120,8 +117,8 @@ describe("a plugin source", () => {
       project: PROJECT,
       entry: e,
       store,
-      secrets,
       hostScript: HOST_SCRIPT,
+      sandbox: () => noneSandbox,
     })) as TaskAdapter & { close(): Promise<void> };
     for (let i = 0; i < 6; i++) {
       expect((await failure(adapter.list({ state: ["todo"], limit: 10 }, o()))).code).toBe(
@@ -134,33 +131,6 @@ describe("a plugin source", () => {
       MAX_CRASHES,
     );
     await adapter.close();
-  });
-
-  test("pc62_secret_reaches_plugin_process_only", async () => {
-    const id = "tok-tracker";
-    const dir = await writeMemoryTracker(store.localDir(id), id, {
-      env: ["MEM_TOKEN"],
-      options: { type: "object", properties: { need_token: { type: "boolean" } } },
-    });
-    const e = { kind: `plugin:${id}`, from: dir, prefix: "TOK", options: { need_token: true } };
-    await store.trust(PROJECT, id, e, { kind: "terminal" }, new Date());
-    const open = () =>
-      pluginTracker({
-        id,
-        project: PROJECT,
-        entry: e,
-        store,
-        secrets,
-        hostScript: HOST_SCRIPT,
-        env: {},
-      });
-    const without = (await open()) as TaskAdapter & { close(): Promise<void> };
-    expect((await without.verify?.(o()))?.[0]?.message).toBe("MEM_TOKEN is not accepted");
-    await without.close();
-    await secrets.set("MEM_TOKEN", { value: "good", by: "local", at: 1 });
-    const withToken = (await open()) as TaskAdapter & { close(): Promise<void> };
-    expect(await withToken.verify?.(o())).toEqual([]);
-    await withToken.close();
   });
 });
 

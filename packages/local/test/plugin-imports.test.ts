@@ -26,4 +26,11 @@ describe("the imports a plugin's code leaves its folder by", () => {
       "plugin.mjs: left-pad is a package; bundle it into the plugin",
     ]);
   });
+
+  test("papi3_the_plugin_api_is_the_one_package_a_plugin_imports", async () => {
+    const code = 'import { PluginError } from "@kodel-ai/plugin-api";\nimport x from "left-pad";\n';
+    expect(await scan(code)).toEqual([
+      "plugin.mjs: left-pad is a package; bundle it into the plugin",
+    ]);
+  });
 });

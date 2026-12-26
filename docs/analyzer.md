@@ -25,7 +25,7 @@ outside the folder an agent's sandbox opens, so an agent of a run cannot change 
 
 | Setting | What it is |
 | --- | --- |
-| Enabled | Whether it reads by itself. Off by default; a request reads all the same. |
+| Run in background | Whether it keeps the top of the Backlog analyzed by itself. Off by default; a request reads all the same. |
 | Engine | `claude`, `codex` or `opencode`, started read-only. |
 | Model | The engine's model; none: the engine's default. For opencode, `provider/model`. |
 | Effort | The engine's reasoning effort (`low` … `max`; codex and claude do not take `minimal`). opencode takes one only with a model. |

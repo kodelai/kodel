@@ -6,7 +6,7 @@
  * optional fields of a known `v` (builds of different age read one file) and refuses a newer `v`;
  * `encode` is strict and writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const NODE_RECORD_VERSION = 1;
 
@@ -71,6 +71,11 @@ export const nodeRecordSchema = z
     mcp: z.boolean(),
     /** `--ask`: paired devices may ask a read-only copy of a run's agent session questions. */
     ask: z.boolean(),
+    /** `--self-update <channel>`: the channel of npm the node updates its own kodel from. */
+    self_update: z
+      .object({ channel: z.string().min(1) })
+      .strict()
+      .optional(),
     projects: z.array(projectSchema),
     /**
      * The newest version of the registry (`projects.yaml`) this node reads. A node of an older build does not write

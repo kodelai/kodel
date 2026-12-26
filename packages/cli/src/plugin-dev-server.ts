@@ -15,7 +15,7 @@
 import { createSandbox, sandboxSettingsOf } from "@kodel-ai/local";
 import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const PLUGIN_DEV_TOOL_NAMES = [
   "plugin_check",
@@ -109,7 +109,7 @@ export function createPluginDevServer(deps: PluginDevServerDeps): McpServer {
     {
       title: "Check the plugin as it would be accepted",
       description:
-        "Read the working folder as accepting it now would: the next version, the files changed since the last one, what the plugin reads (variables) and where it talks (hosts), its tools. No code runs. A problem (a bad manifest, an import that leaves the folder, a link, node_modules) is the answer's error.",
+        "Read the working folder as accepting it now would: the next version, the files changed since the last one, where the plugin talks (hosts), its tools. No code runs. A problem (a bad manifest, an import that leaves the folder, a link, node_modules) is the answer's error.",
       inputSchema: z.object({}).strict(),
       annotations: { readOnlyHint: true, idempotentHint: true },
     } as never,
@@ -120,7 +120,7 @@ export function createPluginDevServer(deps: PluginDevServerDeps): McpServer {
     {
       title: "Call one tool of the plugin as it is",
       description:
-        "Call one tool the manifest declares, with these arguments (checked against its input first). A copy of the folder as it is now runs in its own process, in the node's sandbox and under Node's --permission: it reads its copy and writes a scratch folder, and gets no secret (a variable it reads is unset). Nothing is recorded or approved. Answers the tool's result (isError when the tool said it failed) or why it did not answer, with what it wrote to its log.",
+        "Call one tool the manifest declares, with these arguments (checked against its input first). A copy of the folder as it is now runs in its own process, in the node's sandbox and under Node's --permission: it reads its copy and writes a scratch folder, and gets no secret (a secret option is unset unless given here). Nothing is recorded or approved. Answers the tool's result (isError when the tool said it failed) or why it did not answer, with what it wrote to its log.",
       inputSchema: z
         .object({
           tool: z.string().min(1).max(64).describe("The tool's name, as the manifest declares it."),

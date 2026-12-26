@@ -86,7 +86,10 @@ const BOTH = { gate: true, pipelineChange: true, answerQuestion: true };
 const CANCEL = "manager_cancel_run";
 /** `manager_exec` (TASK-WSPC): a manager's only, under `decisions.agent.exec`, like the cancel. */
 const EXEC = "manager_exec";
-const withoutCancel = (names: readonly string[]) => names.filter((n) => n !== CANCEL && n !== EXEC);
+/** The Queue's changes (TASK-NBWQ) are served only to a manager's server, never to one with no role. */
+const QUEUE_CHANGES = ["manager_queue_change", "manager_dispatcher_rules"];
+const withoutCancel = (names: readonly string[]) =>
+  names.filter((n) => n !== CANCEL && n !== EXEC && !QUEUE_CHANGES.includes(n));
 
 interface Setup {
   role?: ServerRole;
@@ -122,7 +125,7 @@ function surface(setup: Setup) {
     ...(setup.overrides === undefined ? {} : { overrides: setup.overrides }),
     readOnly: setup.readOnly === true,
     available: [
-      ...toolsFor({ taskLink, attachments, code: attachments }),
+      ...toolsFor({ taskLink, attachments, skills: attachments, code: attachments }),
       ...decisionTools(flags, decider, { lookWith }),
       ...HISTORY_TOOLS,
       ...managerTools,
@@ -137,6 +140,7 @@ function surface(setup: Setup) {
         ...toolsFor({
           taskLink,
           attachments,
+          skills: attachments,
           code: attachments,
           ...(setup.role === undefined ? {} : { role: setup.role }),
           served: only,
@@ -182,6 +186,7 @@ describe("5m9d the role tables", () => {
         "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
+        "pipeline_skill_read",
         "pipeline_attachment_write",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
@@ -234,6 +239,9 @@ describe("5m9d the role tables", () => {
         "manager_session_start",
         "manager_session_send",
         "manager_session_stop",
+        "manager_queue",
+        "manager_queue_change",
+        "manager_dispatcher_rules",
         "manager_workspaces",
         "manager_files",
         "manager_file_read",
@@ -372,7 +380,7 @@ describe("5m9d the role tables", () => {
 
 describe("5m9d the marks", () => {
   const everyTool = (): ToolSpec[] => [
-    ...toolsFor({ taskLink: true, attachments: true, code: true }),
+    ...toolsFor({ taskLink: true, attachments: true, skills: true, code: true }),
     ...decisionTools({ ...BOTH, cancelRun: true }, decider, { lookWith: "manager_inbox" }),
     ...HISTORY_TOOLS,
     ...MANAGER_TOOLS,
@@ -400,7 +408,7 @@ describe("5m9d the marks", () => {
     expect(sorted([...PIPELINE_TOOL_NAMES, ...HISTORY_TOOL_NAMES])).toEqual(
       sorted(
         [
-          ...toolsFor({ attachments: true, code: true }),
+          ...toolsFor({ attachments: true, skills: true, code: true }),
           ...decisionTools(BOTH, decider),
           ...HISTORY_TOOLS,
         ]
@@ -449,6 +457,8 @@ describe("5m9d the marks", () => {
         "manager_session_stop",
         "manager_run_command",
         "manager_exec",
+        "manager_queue_change",
+        "manager_dispatcher_rules",
         "task_create",
         "task_update",
         "task_link_run",
@@ -478,7 +488,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(17);
+    expect(CONTRACT_VERSION).toBe(18);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))
@@ -828,12 +838,20 @@ describe("5m9d the texts", () => {
         to: "pipeline_accept_change (accept the change of a run's pipeline that waits); pipeline_answer_question (answer the question a step asks the person, with the options they chose; never `accept` when the engine asks after a check's last round). Use one only after they have said, in their own words, to approve, reject, accept or answer;",
         file: "instructions-no-role-decisions-dialog.txt",
       },
+      {
+        // How to decide is the host's (`how_to_decide` may be a page, not a command).
+        from: "do what `tell_the_person` says, the command in `how_to_decide` still works.",
+        to: "do what `tell_the_person` says, `how_to_decide` still works.",
+        file: "instructions-no-role-decisions-dialog.txt",
+      },
     ];
     const ADDED = [
       /^9e\. To look after the runs for the person: manager_inbox lists /,
       // TASK-F8Y4: questions to the person and the rounds of a check of kind agent.
       /^9f\. When you cannot go on well without the person /,
       /^9g\. A step that failed a check judged in rounds /,
+      // TASK-S8RK: the agent names the person's Intervene, and never starts one.
+      /^9h\. When the instruction of the step you work forbids /,
     ];
     // TASK-FGVA: where runs can be tied to tasks, the rule of task_link_run is added after the task rules.
     const ADDED_WITH_TASKS = [/^9\. A run you work that was started without a task can be tied /];

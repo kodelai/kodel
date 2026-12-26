@@ -1,0 +1,26 @@
+{
+  "name": "@kodel-ai/plugin-api",
+  "version": "0.1.0",
+  "description": "Types and test helpers for writing Kodel plugins (plugin api 2)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kodelai/kodel.git",
+    "directory": "packages/plugin-api"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "pack:npm": "node ../../scripts/build-plugin-api.mjs"
+  },
+  "dependencies": {
+    "@kodel-ai/pipeline-core": "workspace:*"
+  }
+}

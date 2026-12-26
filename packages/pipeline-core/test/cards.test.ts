@@ -246,6 +246,50 @@ describe("cards: the ui.show event and its frame", () => {
     ).toBe(false);
   });
 
+  test("9w9e_settings_card_event_keeps_the_controls", () => {
+    const row = (control: Record<string, unknown>, setting: string) => ({
+      setting,
+      label: "A setting",
+      help: "What it does.",
+      effect: "next_run",
+      kind: "value",
+      control,
+      was: null,
+      to: null,
+    });
+    const controls = [
+      { kind: "choice", as: "seg", options: [{ value: "auto", label: "On", note: "own tree" }] },
+      { kind: "number", min: 1, max: 9, empty: "default" },
+      { kind: "text", multiline: true },
+      { kind: "plate", opens: "#/settings/node/mcp", label: "Open" },
+    ];
+    const settings = event({
+      tool: "show_settings_proposal",
+      uri: CARD_URIS.show_settings_proposal,
+      args: { proposal: "sp_0123456789ab" },
+      snapshot: {
+        id: "sp_0123456789ab",
+        title: "Own worktree",
+        scope: "project",
+        project: "demo",
+        state: "waits",
+        by: "manager",
+        groups: [
+          {
+            scope: "project",
+            owner: "demo",
+            section: "runs",
+            section_label: "Runs",
+            rows: controls.map((c, i) => row(c, `project.x${i}`)),
+          },
+        ],
+        proposed_at: 1_765_000_000_000,
+      },
+    });
+    const read = decodeEvent(JSON.parse(eventLine(settings)));
+    expect(read.ok && read.event).toEqual(settings);
+  });
+
   test("cards_frame_carries_a_checked_card", () => {
     expect(CLIENT_FRAMES.has(FRAME.UI_SHOW)).toBe(true);
     expect(HOLDER_FRAMES.has(FRAME.UI_SHOWN)).toBe(true);

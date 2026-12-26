@@ -189,7 +189,7 @@ describe("ph1stop: the step in flight", () => {
     expect(h.state.pauses).toEqual([]);
     const atGate = h.next();
     expect("waiting" in atGate && atGate.waiting.reason).toBe("gate");
-    h.must({ type: "human_decided", node: "gate", decision: "approved" });
+    h.must({ type: "human_decided", node: "gate", attempt: 1, decision: "approved" });
     expect(h.state.nodes.ship?.attempt).toBe(0);
     expect(h.state.pauses[0]).toMatchObject({ reason: "stop", node: "gate" });
     const after = h.next();

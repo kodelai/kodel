@@ -3,8 +3,8 @@
  * SDK version belong to the host; this only says which tools exist and what each one does.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
-import type { PipelineService, ToolResult } from "../service";
+import { z } from "zod/v3";
+import type { HostCapabilities, PipelineService, ToolResult } from "../service";
 import type { ServerRole } from "../tool-roles";
 import { invokeTool, keepOnly, type ToolDescriptor, toolsFor } from "./tools";
 
@@ -28,8 +28,12 @@ export interface RegisterOptions {
   taskLink?: boolean;
   /** The host keeps attachments (T-45): the three attachment tools are registered too. */
   attachments?: boolean;
+  /** The host's runs give skills: `pipeline_skill_read` is registered too. */
+  skills?: boolean;
   /** The host's runs reach a code host: the agent's CI tools are registered too. */
   code?: boolean;
+  /** What the host offers (`HostCapabilities`): the tools of one it does not offer are not registered. */
+  capabilities?: HostCapabilities;
   afterTool?: AfterTool;
   /** Tools the host adds to the usual ones (the decisions the config lets the agent make). */
   extraTools?: ToolDescriptor[];
@@ -54,7 +58,9 @@ export function registerPipelineTools(
       ...toolsFor({
         ...(options.taskLink === undefined ? {} : { taskLink: options.taskLink }),
         ...(options.attachments === undefined ? {} : { attachments: options.attachments }),
+        ...(options.skills === undefined ? {} : { skills: options.skills }),
         ...(options.code === undefined ? {} : { code: options.code }),
+        ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
         ...(options.role === undefined ? {} : { role: options.role }),
         ...(options.only === undefined ? {} : { served: options.only }),
       }),

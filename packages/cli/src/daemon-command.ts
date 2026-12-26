@@ -5,6 +5,7 @@
  * on); the exit codes are the ones a service manager reads (75: start me again, 78: do not).
  */
 import { stat } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
 import {
   acquireNodeRecord,
   acquireServeRecord,
@@ -17,10 +18,13 @@ import {
   projectStamp,
   readNodeRecord,
   readRegistry,
+  readWorkspaceRecord,
   type SocketConnect,
   servePlace,
   sweepSandbox,
+  sweepTrialWorkspaces,
   syncRoots,
+  writeMigration,
 } from "@kodel-ai/local";
 import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
 import {
@@ -84,6 +88,8 @@ export interface RunNodeInput {
   url?: string;
   mcp: boolean;
   ask: boolean;
+  /** The channel of `--self-update`, kept in the node's record for `kodel daemon status`. */
+  selfUpdate?: string;
   out: (text: string) => void;
   err: (text: string) => void;
   /** Builds the set of objects of one project (`cli.ts`, through the project's scope). */
@@ -168,6 +174,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       listen: { host: input.host, port: input.port },
       mcp: input.mcp,
       ask: input.ask,
+      ...(input.selfUpdate === undefined ? {} : { selfUpdate: input.selfUpdate }),
       registry: REGISTRY_READ_VERSION,
       platform: input.platform,
     });
@@ -183,6 +190,20 @@ export async function runNode(input: RunNodeInput): Promise<number> {
     return NODE_EXIT_REFUSED;
   }
   const log = (line: string) => input.out(`${iso(Date.now())} ${plain(line)}\n`);
+  // The node is the one process that moves the plugins of an older kodel into their records (TASK-Y5R7): before it
+  // opens a project, so every project reads them as moved.
+  try {
+    const moved = await writeMigration(input.base, { by: "local" });
+    if (moved.records.length > 0) {
+      log(
+        `plugins moved into their records: ${moved.records.join(", ")}${moved.settings.length > 0 ? ` (settings of ${moved.settings.length} project${moved.settings.length === 1 ? "" : "s"})` : ""}`,
+      );
+    }
+  } catch (error) {
+    input.err(
+      `kodel: the plugins could not be moved into their records (${plain(error instanceof Error ? error.message : String(error))}); they are read as before\n`,
+    );
+  }
   const removeGuard = installCrashGuard({
     err: input.err,
     audit: input.audit,
@@ -267,7 +288,19 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       },
       ...(input.queue === undefined ? {} : { queue: input.queue.queue }),
       // What the agents' sandbox left behind when a holder or the node died (TASK-M4CA).
-      ...(input.platform === "win32" ? {} : { sweepSandbox: () => sweepSandbox(input.base) }),
+      // The images of workspaces that are gone go too (TASK-8K3T).
+      ...(input.platform === "win32"
+        ? {}
+        : {
+            sweepSandbox: () => {
+              // The window's checks of setups older than an hour go too (TASK-8K3T).
+              void sweepTrialWorkspaces(input.base).catch(() => undefined);
+              return sweepSandbox(input.base, {}, (id) => {
+                const status = readWorkspaceRecord(input.base, id)?.status;
+                return status !== undefined && status !== "deleted" && status !== "failed";
+              });
+            },
+          }),
       exists: (path) =>
         stat(path).then(
           (info) => info.isDirectory(),
@@ -405,6 +438,73 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
     input.out("\n");
     await input.printProject(shown[0]);
   }
+}
+
+/**
+ * `kodel daemon status --json` (TASK-7P95): the same reads as the text, as one object for a program (the desktop's
+ * wizard over SSH). Only the node record and the registry: no connection to the socket, which is named, not probed.
+ */
+export interface NodeStatusJson {
+  /** The version of this kodel (the one that answers). */
+  version: string;
+  state_base: string;
+  /** Whether the record names a live node. */
+  running: boolean;
+  /** The absolute path of the node's socket (`run/node.sock`); `null` on Windows, which has none. */
+  socket: string | null;
+  /** Of the running node; `null` when none runs. */
+  pid: number | null;
+  started: string | null;
+  build: string | null;
+  host: string | null;
+  port: number | null;
+  url: string | null;
+  /** The channel of `--self-update`, or `null` when the node does not update itself. */
+  self_update: string | null;
+  /** Why the record or the registry could not be read; absent when both were. */
+  problem?: string;
+  projects: { id: string; path: string; state: string | null }[];
+}
+
+export interface NodeStatusJsonInput {
+  base: string;
+  platform: NodeJS.Platform;
+  version: string;
+  out: (text: string) => void;
+}
+
+export async function printNodeStatusJson(input: NodeStatusJsonInput): Promise<void> {
+  const place = nodePlace({ base: input.base });
+  const read = await readNodeRecord(place, { platform: input.platform });
+  const problems: string[] = [];
+  const registry = await readRegistry(input.base).catch((error: unknown) => {
+    problems.push(
+      `the registry is refused: ${redactText(error instanceof Error ? error.message : String(error))}`,
+    );
+    return undefined;
+  });
+  if (read?.kind === "unreadable") problems.push(`the node's record cannot be read: ${read.why}`);
+  const live = read?.kind === "record" && read.alive ? read.record : undefined;
+  const status: NodeStatusJson = {
+    version: input.version,
+    state_base: resolvePath(input.base),
+    running: live !== undefined,
+    socket: input.platform === "win32" ? null : resolvePath(nodeSocketPlace(input.base).path),
+    pid: live?.pid ?? null,
+    started: live === undefined ? null : iso(live.started),
+    build: live?.build ?? null,
+    host: live?.listen.host ?? null,
+    port: live?.listen.port ?? null,
+    url: live?.url ?? null,
+    self_update: live?.self_update?.channel ?? null,
+    ...(problems.length === 0 ? {} : { problem: problems.join("; ") }),
+    projects: (registry?.projects ?? []).map((entry) => ({
+      id: entry.id,
+      path: entry.path,
+      state: live?.projects.find((p) => p.id === entry.id)?.state ?? null,
+    })),
+  };
+  input.out(`${JSON.stringify(status, null, 2)}\n`);
 }
 
 // ── stop ─────────────────────────────────────────────────────────────────────

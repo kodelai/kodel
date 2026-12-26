@@ -10,7 +10,7 @@
  * Machine-local state with one codec: `decode` ignores unknown optional fields of a known `v` and refuses a newer `v`
  * with "upgrade kodel"; `encode` writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { effortProblem } from "../engine-efforts";
 import { EFFORTS } from "../sessions/events";
 
@@ -23,6 +23,12 @@ export const ANALYZER_AHEAD_DEFAULT = 20;
 export const ANALYZER_AHEAD_MAX = 200;
 /** The longest prompt a person may write. */
 export const ANALYZER_PROMPT_MAX = 16_000;
+/** A model's name as the engines take it (`sonnet`, `gpt-5.1`, `anthropic/claude-sonnet-4-5`): never one that starts with `-`. */
+const modelName = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9][\w.:/@[\]-]*$/, "a model's name: letters, digits and . _ - : / @ [ ]");
 
 export const analyzerSettingsSchema = z
   .object({
@@ -30,7 +36,7 @@ export const analyzerSettingsSchema = z
     enabled: z.boolean(),
     engine: z.enum(ANALYZER_ENGINES),
     /** Absent: the engine's own default model. */
-    model: z.string().min(1).max(200).optional(),
+    model: modelName.optional(),
     /** Absent: the engine's own default effort. */
     effort: z.enum(EFFORTS).optional(),
     /** How many tasks at the top of the Backlog the analyzer keeps analyzed by itself. */
@@ -99,7 +105,7 @@ export const analyzerSettingsPatchSchema = z
   .object({
     enabled: z.boolean().optional(),
     engine: z.enum(ANALYZER_ENGINES).optional(),
-    model: z.string().min(1).max(200).nullable().optional(),
+    model: modelName.nullable().optional(),
     effort: z.enum(EFFORTS).nullable().optional(),
     ahead: z.number().int().min(1).max(ANALYZER_AHEAD_MAX).optional(),
     prompt: z.string().max(ANALYZER_PROMPT_MAX).nullable().optional(),

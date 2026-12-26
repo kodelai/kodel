@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { PROJECT_SETTINGS_VERSION, parseProjectSettings } from "@kodel-ai/pipeline-core/node";
 import { openTaskService, PluginStore, projectHome, readProjectSettings } from "../src";
+import { test25 } from "./helpers/node25";
 import { writeMemoryTracker } from "./helpers/plugins";
 import { writeTaskSettings } from "./helpers/task-settings";
 
@@ -61,7 +62,7 @@ describe("a plugin source beside the local tracker", () => {
     expect(answer.code).toBe("PLUGIN_UNTRUSTED");
   });
 
-  test("pc62_plugin_source_beside_local_tracker", async () => {
+  test25("pc62_plugin_source_beside_local_tracker", async () => {
     await writeTaskSettings(root, { store: "home", sources: sources() }, env);
     const home = await projectHome(root, env);
     const settings = await readProjectSettings(home);

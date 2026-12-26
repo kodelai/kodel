@@ -5,6 +5,12 @@
  */
 import type { ManagerEngine, ManagerView } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useState } from "preact/hooks";
+import {
+  AutomationNote,
+  AutomationTag,
+  sentByAutomation,
+  useSessionStart,
+} from "./automation-session";
 import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
@@ -34,6 +40,8 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
     };
   }, [api]);
   const listed = id === undefined ? undefined : data.managers?.find((m) => m.id === id);
+  const start = useSessionStart(data, listed?.automation);
+  const sent = sentByAutomation(start);
   const models = engines.find((e) => e.name === listed?.engine)?.models;
   const ops = useMemo<ConversationOps<ManagerView>>(
     () =>
@@ -42,7 +50,13 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
         : {
             events: (handlers) => api.managerEvents(id, handlers),
             get: () => api.manager(id),
-            send: (text) => api.managerSend(id, text),
+            send: (text, attachments) => api.managerSend(id, text, [], attachments),
+            attach: {
+              upload: (file, name, opts) => api.managerAttach(id, file, name, opts),
+              list: () => api.managerAttachments(id),
+              remove: (att) => api.managerAttachmentRemove(id, att),
+              content: (att) => api.managerAttachmentContent(id, att),
+            },
             setModel: (model) => api.managerOptions(id, { model }),
             setEffort: (effort) => api.managerOptions(id, { effort }),
             interrupt: () => api.managerInterrupt(id),
@@ -57,17 +71,24 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
       ops={ops}
       {...(models === undefined ? {} : { models })}
       data={data}
+      title={start?.name}
       fallback="Manager"
       whom="the manager"
       {...(props.seed === undefined ? {} : { seed: props.seed })}
       starting={id === undefined}
+      extra={() => <AutomationTag start={start} data={data} />}
       {...(id === undefined
         ? // A talk opened at the start of a session goes on while its conversation starts.
           { aboveComposer: <VoicePanel manager={VOICE_NEW} /> }
         : {
             composerTools: <MicButton manager={id} talks={talks} />,
-            aboveComposer: <VoicePanel manager={id} />,
-            personNote: (text: string) => (fromVoice(asked, text) ? "🎙 from voice" : undefined),
+            aboveComposer: (
+              <>
+                <AutomationNote start={start} />
+                <VoicePanel manager={id} />
+              </>
+            ),
+            personNote: (text: string) => (fromVoice(asked, text) ? "🎙 from voice" : sent(text)),
           })}
     />
   );

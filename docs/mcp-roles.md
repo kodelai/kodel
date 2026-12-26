@@ -21,7 +21,8 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 **`worker`** works a run: `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step`,
 `pipeline_report_result`, `pipeline_ask` (a question to the person from a step, `docs/questions.md`), `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
 `pipeline_feedback`, `pipeline_propose_change`, `pipeline_propose_plugin` (a plugin for the person to develop,
-`docs/plugins.md`), the three attachment tools (`pipeline_attachment_write`,
+`docs/plugins.md`), `pipeline_skill_read` (a skill the run pinned and gives an open step, `docs/skills.md`; only on a
+host whose runs give skills), the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
 attachments), the two CI tools (`pipeline_ci_logs`, the logs of the failed checks of the run's commit, and
 `pipeline_ci_rerun`, which runs them again at most twice per commit, `docs/code-host.md`; only on a host whose runs
@@ -32,6 +33,12 @@ with tasks on `task_get`, `task_list`, `task_schema`, `task_create`, and `task_l
 for the person, whatever `decisions.agent` says. When a run tied to a task ends and the engine does not close the
 task (`tasks.on_run.mode: ask`), the worker is told to tell the person the task is still open; the person closes
 it (`kodel task set`, or through a manager).
+
+A host serves only what it can do (`HostCapabilities` of the host, each on unless it says `false`): without
+`workers` there is no `pipeline_take_step` and the open steps of a fork are done one by one, without `results` no
+`pipeline_report_result`, without `proposals` neither `pipeline_propose_change` nor `pipeline_propose_plugin`, and
+without `plan` no `pipeline_plan`. The rules of the instructions follow the same set, so an agent is never told of a
+tool the host would refuse. The node offers all four.
 
 **`manager`** looks after the runs for the person and works none: the history tools (`history_runs`,
 `history_run_details`, `history_agent_log`, `history_stats`), every task tool, `pipeline_list`,
@@ -45,10 +52,13 @@ the tools that act for the person, served only under their keys of `decisions.ag
 
 | Tool | What it reads |
 | --- | --- |
-| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a repository the run's agent asked the person to add (`repo_request`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
+| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a repository the run's agent asked the person to add (`repo_request`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`), and a live one started by another build of kodel than the node that serves the project (`worker_outdated`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
 | `manager_run_report` | Where the time of a run went and what was redone. |
 | `manager_gate_changes` | The files a run changed since it started, as the person is shown them at a gate, and the attachments the run keeps (the latest version of each, `new` on one written since the run stopped at the gate) with their `attachments_fingerprint`. |
 | `manager_serve_status` | What `kodel daemon` is doing for this checkout. |
+| `manager_queue` | The project's Queue (TASK-NBWQ): its members in order and who put each in, the held tasks with the reason, why Autostart does not take each task of the Backlog, and the settings and state of Autostart and of the Dispatcher. Reads only. |
+| `manager_queue_change` | Changes the Queue for the person: puts tasks in, pins, holds and releases them, changes Autostart's window and "Hold new tasks", turns the Dispatcher on or off (right `queue` of the MCP access). Marked as the manager's; it never lifts the Dispatcher's stop after failures. Served only to a server with `--role manager`, never to a worker or a server with no role, and not with `--read-only`. |
+| `manager_dispatcher_rules` | Changes the Dispatcher's engine, model, effort or rules, only with the person's words of the chat in `instruction` (right `queue_settings`, under "More"). The old and the new rules are kept, redacted, in `trust/<project>/dispatcher/history.jsonl`, and the window says the manager changed them. Same serving as `manager_queue_change`. |
 | `manager_agents` | The background agents of the project (`kodel agent ls`). |
 | `manager_agent_log` | The last lines one of them wrote (`unverified`: the agent wrote them). |
 | `manager_watch` | Waits up to `wait_s` seconds until something new waits for the person or a run starts or ends, and returns the events (the new inbox entries and the run events, each with its `id`) and a cursor that outlives the server and is shared with `kodel monitor` (The watch, below). |
@@ -96,7 +106,7 @@ tools. The key is read again at every call: a tool whose key was turned off answ
 
 | Tool | What it does |
 | --- | --- |
-| `manager_start_task` | Starts the run of a task and a background agent for it, as `s` does in the TUI (`key`, optional `pipeline`, `instruction`, `force`). It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own, and it needs no daemon or `serve.start` rule. Without `force` it answers `started: false` with `why` `full` (the project's `agents.max_runs` or `agents.max`, or the executor's `max_agents`, is reached, with `counts`; `docs/serve.md`, "The limits"), `blocked` or `conflict` (the task's links), these being warnings (`warnings` lists every one, `hint` says how to go on); with `force: true` it starts the task past them and the journal records which (`run_started.origin.forced`). `force` never goes past `has_run` (the task has an open run), `done`, `agent_failed` (the run was made and no agent started: `run_id` says which, any agent can continue it with `pipeline_next_step`) or `not_ready` (the environment, an uncommitted or missing pipeline, no start lock, Windows; `retry` when another start holds the lock). The pipeline is the committed one. |
+| `manager_start_task` | Starts the run of a task and a background agent for it, as `s` does in the TUI (`key`, optional `pipeline`, `instruction`, `force`). It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own, and it needs no daemon or `serve.start` rule. Without `force` it answers `started: false` with `why` `full` (the project's `agents.max_open` or `agents.max`, or the executor's `max_agents`, is reached, with `counts`; `docs/serve.md`, "The limits"), `blocked` or `conflict` (the task's links), these being warnings (`warnings` lists every one, `hint` says how to go on); with `force: true` it starts the task past them and the journal records which (`run_started.origin.forced`). `force` never goes past `has_run` (the task has an open run), `done`, `agent_failed` (the run was made and no agent started: `run_id` says which, any agent can continue it with `pipeline_next_step`) or `not_ready` (the environment, an uncommitted or missing pipeline, no start lock, Windows; `retry` when another start holds the lock). The pipeline is the committed one. |
 | `manager_stop_agent` | Stops the background agent of a run (`run_id`, optional `instruction`). The run is not cancelled: it stays open with its task and holds the tasks that conflict with it, and neither the daemon nor the TUI starts the agent again. The answer says how to go on (after a decision of the person, `s` in the TUI; an agent stopped at work can be continued by any agent of the project with `pipeline_next_step`). A terminal a person has attached to the agent is closed with it. `stopped: false` says why (no agent, already stopped, the run is over, another checkout's run, the agent is still starting: `retry`). |
 | `manager_session_start` | Under `start_task`. Opens a session with no run, as the window does: on a `task` (the first message is `Work on task KEY: title` and the task's text), on a `text`, or both (the text first, the task linked); optional `engine` and `branch` (`own`, the default, or `same`: the worktree of the task's open run). `started: false` says `why`: `confirm` (the engine's block in the working copy is not the committed one: the window asks the person, a manager is refused and never confirms), `not_found`, `bad_request`, `run_ambiguous`, `no_worktree`, `not_ready` or `refused`. The record says `started: {by: agent, via: manager}`. |
 | `manager_session_send` | Under `start_task`. A message to a running session started by hand (`wid`, `text`); `sent: false` with `not_found`, `not_running` or `not_ready`. |
@@ -251,6 +261,14 @@ with a tool, and only under `decisions.agent` (the acting session tools above); 
 them. A narrower role for it is not made here; the `mcp.roles.worker` block applies to it as to any
 worker, and is read when the session starts.
 
+## A session of an automation
+
+A session an automation started (`docs/automations.md`) gets four tools more, `AUTOMATION_TOOLS`: `automation_finish`,
+`artifact_write`, `artifact_list`, `artifact_read`. They are served only inside the process of that session, for its own
+start, and refuse once the start is over. A worker keeps its other tools. A manager gets a list of its own instead of the
+ones its config allows, `AUTOMATION_MANAGER_TOOLS`: the reads, the `task_*` tools without `task_publish`, and the
+`*_propose_change` and `manager_propose_plugin` tools. No key of `decisions.agent` adds to it.
+
 ## The session that develops a plugin
 
 `kodel mcp --role plugin-dev --plugin <id>` is the server of a session that develops a plugin on the node (TASK-YX58,
@@ -288,6 +306,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | `paused` | yes | a run stopped at a limit, or after its step as the person asked (`kodel run stop`); only the person resumes it |
 | `pipeline_change` | yes | a change of a run's pipeline waits to be accepted |
 | `proposal` | yes | a pipeline proposed outside a run waits to be accepted |
+| `settings_proposal` | yes | a change of settings a manager proposed waits to be accepted or discarded (`docs/settings.md`); one of the node is listed in each of its projects, with the same id |
 | `unreadable` (`modified`, `newer_format`, `cannot_read`) | yes | a run stands until the person accepts the changed state or upgrades kodel |
 | `task_approval` | yes | a task an agent made or changed, which the daemon does not start without `kodel task approve` |
 | `task_open` | yes | a run ended, its task is open and the project asks the person to close it |
@@ -295,6 +314,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | `worker_gone` | yes | an open run has no agent: the person decides whether one is started again |
 | `worker_stalled` | yes | an agent has been quiet longer than `serve.stalled_after_s` |
 | `worker_not_moving` (`since_decision`, `no_first_call`, `not_resumed`, `agent_stopped`) | yes | after the person's decision, or after its start, the agent did not go on; `agent_stopped`: a live `worker: sdk` agent ended its turn at the step open for it and nobody woke it for 20 s (the run waits for the person to write to it) |
+| `worker_outdated` | yes | a live agent was started by another build of kodel (`build`) than the live node that serves the project (`current`; with no live node nothing is compared): it keeps running the program it was started with, kodel's tools included, until the person stops it and presses Restart agent; nothing restarts it for them |
 | `run_failed` | only when the run has a task | a run failed |
 | `run_started` | no, an event only | a new run appeared |
 | `run_completed` | no, an event only | a run reached its end |
@@ -360,6 +380,7 @@ with a new cursor version.
 | `paused` | run id; step; reason; the number of the journal line `run_paused` |
 | `pipeline_change` | run id; hash of the change; the number of the journal line that proposed it (empty for a file edited by hand) |
 | `proposal` | name; time it was proposed |
+| `settings_proposal` | id of the proposal (`sp_…`) |
 | `unreadable` | run id; reason; hash of the raw state file (empty when there is none) |
 | `task_approval` | task key; time of the agent's last edit, else of its creation by an agent |
 | `task_open` | run id; task key |
@@ -367,6 +388,7 @@ with a new cursor version.
 | `worker_gone` | run id; the session's id (the name of its record's folder, never the name `kw-…`); for a daemon's note without an id, empty and the number of the note's journal line |
 | `worker_stalled` | run id; session id; the moment the quiet began, from the disk |
 | `worker_not_moving` | run id; reason; the number of the decision's journal line (for `no_first_call`, the session id; for `agent_stopped`, when the turn ended) |
+| `worker_outdated` | run id; session id; the build that started the session |
 | `run_started`, `run_completed`, `run_failed`, `run_canceled` | run id |
 
 A pause whose journal line has not been written yet is not a fact: the source waits for the line at its next looks,
@@ -530,6 +552,10 @@ format, no journal event, no config key. `tools_hash` and the instructions' hash
 `review_notes` on a gate's `waiting` answer; and the decision tool `pipeline_answer_question` under `decisions.agent.answer_question`. `manager_inbox` and
 `kodel monitor` list an open question as kind `question`.
 
+The settings (TASK-9W9E, `docs/settings.md`): the node manager's tools `settings_docs`, `settings_get` and
+`settings_propose_change`, the card `show_settings_proposal`, the inbox kind `settings_proposal`, and the codes
+`SETTINGS_CHANGED`, `SETTINGS_INVALID`, `SETTINGS_WRITE_FAILED`, `SETTINGS_NOT_ON_NODE` and `NOTHING_TO_CHANGE`.
+
 ## Limits
 
 - The descriptions of the tools follow the role and the flags. A single tool removed with `mcp.roles` is not
@@ -559,6 +585,17 @@ differences are meant:
 - `manager_propose_plugin` proposes a plugin for the person to develop (`docs/plugins.md`, "When an agent proposes a
   plugin"); it needs no right of a project, since nothing is created or started by it, and shows the proposal as a
   card (`show_plugin_proposal` shows it again);
+- `skill_propose_change` proposes a new skill, or a change of one, for a project or for the node (`docs/skills.md`,
+  "Proposals"); like a plugin's proposal it needs no right of a project: no agent is given the skill until a person
+  accepts it. It shows the proposal as a card (`show_skill_proposal` shows it again), from which the person reads the
+  text and accepts or discards it. `skill_read` reads the skills of the node or of a project as they are now (the group
+  `see`), so a change starts from the text there is;
+- `settings_docs` and `settings_get` read the docs of the settings and their values, of the node or of a project
+  (`docs/settings.md`); a credential shows only whether it is stored. `settings_propose_change` keeps a proposal of
+  settings and shows it as a card (`show_settings_proposal` shows it again), where the person changes values, leaves
+  lines out, types a credential the agent never sees, and accepts or discards it; it takes no credential's value and
+  needs no right of a project, since it applies nothing. No tool applies a setting. Over HTTP the three need a token
+  that sees every project for the node's settings, and `settings_propose_change` the group `propose`;
 - the acting tools are always listed, and every call is checked against `decisions.agent` **as committed** in that project
   (the manager project server reads the working copy once, at its start); a project whose config is not in git gives the
   manager no rights; the refusal names the project and the key;

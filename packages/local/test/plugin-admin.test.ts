@@ -15,12 +15,10 @@ import {
   readSourcePolicies,
   removePluginSource,
   secretValuesOf,
-  setPluginOptions,
   setTaskSourcePolicies,
   sourcePolicyViews,
   suppliedValuesOf,
   trustPluginSource,
-  withheldRulesOf,
   writeProjectSettings,
 } from "../src";
 import { trackerSource, writePlugin } from "./helpers/plugins";
@@ -41,7 +39,6 @@ beforeAll(async () => {
     "acme",
     trackerSource("return { tasks: [], truncated: false, problems: [] };"),
     {
-      env: ["ACME_TOKEN"],
       options: { type: "object", properties: { space: { type: "string" } }, required: ["space"] },
     },
   );
@@ -69,7 +66,6 @@ describe("plugins from the window", () => {
     expect(status.id).toBe("acme");
     expect(status.state).toBe("untrusted");
     expect(status.from).toMatch(/^git:.*\/\/plugins\/tracker#[0-9a-f]{40}$/);
-    expect(status.secrets).toEqual({ ACME_TOKEN: false });
     const settings = await readProjectSettings(place.home);
     expect(settings.tasks.sources.find((s) => s.kind === "plugin:acme")).toMatchObject({
       prefix: "ACM",
@@ -81,11 +77,6 @@ describe("plugins from the window", () => {
       autostart: "off",
       from: "node",
     });
-  });
-
-  test("psbc_a_plugin_reads_its_variables_from_the_project_secrets", async () => {
-    await place.secrets.set("ACME_TOKEN", { value: "tok", by: "local", at: 1 });
-    expect((await pluginStatuses(place))[0]?.secrets).toEqual({ ACME_TOKEN: true });
   });
 
   // T-48 as revised on 2026-12-07: a change of a policy is the person's on the node and keeps the trust.
@@ -149,29 +140,13 @@ describe("plugins from the window", () => {
     expect(file.startsWith(join(place.base, "projects"))).toBe(false);
   });
 
-  test("ghpol_options_change_resets_trust", async () => {
-    const before = (await pluginStatuses(place))[0];
-    await setPluginOptions(place, "acme", { space: "OPS" });
-    const after = (await pluginStatuses(place))[0];
-    expect(after?.state).toBe("changed");
-    expect(after?.changed).toEqual(["config"]);
-    await setPluginOptions(place, "acme", before?.options ?? {});
-    expect((await pluginStatuses(place))[0]?.state).toBe("trusted");
-  });
-
-  test("pc62_withheld_rules_name_the_plugin_variables", async () => {
-    expect(await withheldRulesOf([place])).toEqual([{ name: "ACME_TOKEN", passUnder: [] }]);
-  });
-
   test("psbc_agents_get_only_the_secrets_marked_for_them_under_their_project", async () => {
-    // Set, but not for the agents: withheld, and nothing is given.
+    // Set, but not for the agents: nothing is given.
+    await place.secrets.set("ACME_TOKEN", { value: "tok", by: "local", at: 1 });
     expect(await suppliedValuesOf([place])).toEqual([]);
     await place.secrets.set("ACME_TOKEN", { agents: true, by: "local", at: 2 });
     expect(await suppliedValuesOf([place])).toEqual([
       { name: "ACME_TOKEN", root: place.root, value: "tok" },
-    ]);
-    expect(await withheldRulesOf([place])).toEqual([
-      { name: "ACME_TOKEN", passUnder: [place.root] },
     ]);
     expect(await secretValuesOf([place])).toEqual(["tok"]);
   });

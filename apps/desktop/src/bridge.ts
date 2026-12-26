@@ -33,6 +33,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export interface KodelVersion {
   version: string;
+  /** The app's own version: the release its window was built from. */
+  app?: string;
 }
 
 /** The version of the `kodel` the app runs. */
@@ -82,23 +84,37 @@ export interface NodeFetchRequest {
   path: string;
   headers?: HeaderPair[];
   body?: string;
+  /** The bytes of a file, in base64: an upload to a chat only (`routes::UPLOADS`). */
+  bodyBase64?: string;
   timeoutMs?: number;
+  /** A number of the window's for the call, to cancel it with `nodeFetchCancel`. */
+  call?: number;
 }
 
 export interface NodeFetchAnswer {
   status: number;
   headers: HeaderPair[];
+  /** The answer as text; empty when it is a picture (`bodyBase64`). */
   body: string;
+  bodyBase64?: string;
 }
 
 /**
  * One call to a node: this machine's over its unix socket, a remote one over HTTPS with the app's credential there,
  * which Rust adds (`src-tauri/src/commands/node_fetch.rs`). The node's own refusals (401, 404) are answers; the
- * command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_BAD_ANSWER`, `NODE_PATH_REFUSED`,
+ * command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_CANCELLED`, `NODE_BAD_ANSWER`, `NODE_PATH_REFUSED`,
  * `NODE_REQUEST_INVALID`, `BAD_NODE_SOCKET`, `NODE_UNKNOWN`, `NODE_NOT_PAIRED` or a `SECRET_*` code of the keychain.
  */
 export function nodeFetch(request: NodeFetchRequest): Promise<NodeFetchAnswer> {
   return call<NodeFetchAnswer>("node_fetch", { request });
+}
+
+/**
+ * Cancels the call `number` of this window, if it still runs: Rust drops its request, and `nodeFetch` rejects with
+ * `NODE_CANCELLED`; an answer that came first is the answer.
+ */
+export function nodeFetchCancel(number: number): Promise<void> {
+  return call<void>("node_fetch_cancel", { call: number });
 }
 
 /** What the body of a stream sends on its channel (`src-tauri/src/commands/node_stream.rs`). */
@@ -142,7 +158,7 @@ export type VoiceMessage =
   | { kind: "audio"; data: string }
   | { kind: "closed"; code: number };
 
-/** Opens the voice of a manager conversation on the node the window shows; resolves with its id once it is open. */
+/** Opens the voice of a manager conversation on the node the window shows (Rust knows which); resolves with its id once it is open. */
 export function voiceOpen(path: string, channel: Channel<VoiceMessage>): Promise<number> {
   return call<number>("voice_open", { path, channel });
 }
@@ -166,20 +182,35 @@ export const LOCAL_NODE = "local";
 /** A node the window can open (`src-tauri/src/commands/nodes_list.rs`). */
 export interface NodeEntry {
   id: string;
-  /** `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with. */
-  kind: "local" | "remote";
+  /**
+   * `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with; `ssh`: a node on
+   * a server the app reaches through SSH.
+   */
+  kind: "local" | "remote" | "ssh";
   name: string;
   /** The socket of this machine's node, or the address of a remote one. */
   address: string;
   /** On a remote node, the id of the app's device there: `kodel web revoke <device>` unpairs it. */
   device?: string;
+  /** Another window of the app shows it: choosing it brings that window forward. */
+  openElsewhere: boolean;
 }
 
 export interface NodesAnswer {
-  /** The id of the open node. */
+  /** The node of this window; empty when the window asks which node to open. */
   current: string;
   /** This machine's node first. */
   nodes: NodeEntry[];
+  setup: NodeSetup;
+}
+
+/** Whether this machine's node is set up in the app, and whether the window asks where tasks run (the first run). */
+export interface NodeSetup {
+  local: "on" | "off" | "unknown";
+  /** Nothing is set up and no node answers on this machine: the window shows the first run's choice. */
+  onboarding: boolean;
+  /** Whether the app may start this machine's node. */
+  canStart: boolean;
 }
 
 /** The nodes the window can open, and the open one. */
@@ -190,6 +221,11 @@ export function nodesList(): Promise<NodesAnswer> {
 /** Opens another node, kept for the next start of the app. Rejects with `NODE_UNKNOWN`. */
 export function nodeSelect(id: string): Promise<NodesAnswer> {
   return call<NodesAnswer>("node_select", { id });
+}
+
+/** Keeps whether this machine's node is set up; turned on, it is the open node (`node_setup`). */
+export function nodeSetup(local: "on" | "off"): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_setup", { local });
 }
 
 /**
@@ -276,6 +312,14 @@ export function pickFolder(title: string): Promise<{ path: string | null }> {
 }
 
 /**
+ * The system's Save dialog for a file a chat was given (`src-tauri/src/commands/save_file.rs`): `saved` is `false` when
+ * the person cancelled. Rejects with `SAVE_INVALID` for a bad name or more than 20 MB, `SAVE_FAILED` otherwise.
+ */
+export function saveFile(name: string, bodyBase64: string): Promise<{ saved: boolean }> {
+  return call<{ saved: boolean }>("save_file", { name, bodyBase64 });
+}
+
+/**
  * Opens a web address in the person's default browser (`src-tauri/src/commands/open_external.rs`). Rejects with
  * `OPEN_INVALID` for anything but an `https:` or `http:` address with a host, `OPEN_FAILED` when the system could
  * not open it.
@@ -296,9 +340,26 @@ export function forwardTunnel(
   return call<{ port: number }>("forward_tunnel", { id, project, forward });
 }
 
-/** How many things wait for the person, shown by the tray icon. `count` is a whole number from 0. */
-export function traySetWaiting(count: number): Promise<void> {
-  return call<void>("tray_set_waiting", { count });
+/** What the app's watch of its nodes says (`src-tauri/src/node/watch.rs`). */
+export type WatchMessage =
+  | { kind: "counts"; nodes: { node: string; waiting: number; live: boolean }[] }
+  /** The list of nodes changed (paired, forgotten, set up): read `nodes_list` again. */
+  | { kind: "nodes" };
+
+/**
+ * The window's channel for the app's watch of its nodes: what waits on each node and whether it answers, at once and
+ * on every change, and a word when the list of nodes changed. The app counts the tray and tells notifications itself.
+ */
+export function nodesWatchListen(channel: Channel<WatchMessage>): Promise<void> {
+  return call<void>("nodes_watch_listen", { channel });
+}
+
+/**
+ * A window of its own for node `id`, or one that asks which node to open; a node another window shows brings that
+ * window forward instead. The label of the window that shows it.
+ */
+export function windowOpen(id?: string): Promise<{ window: string }> {
+  return call<{ window: string }>("window_open", id === undefined ? {} : { id });
 }
 
 /** How the app takes an update: it replaces itself (`.app`, AppImage), the person downloads it (deb), or none. */
@@ -343,4 +404,96 @@ export function updateCheck(): Promise<UpdateCheck> {
  */
 export function updateInstall(onProgress: Channel<UpdateProgress>): Promise<void> {
   return call<void>("update_install", { onProgress });
+}
+
+/** Why the app does not get in to a server over SSH (`src-tauri/src/node/ssh.rs`). */
+export type SshAuth =
+  | "ok"
+  | "no_key"
+  | "key_not_on_server"
+  | "key_not_in_agent"
+  | "denied"
+  | "host_unknown"
+  | "host_changed"
+  | "unknown_name"
+  | "unreachable";
+
+export interface SshFacts {
+  os: string;
+  arch: string;
+  user: string;
+  home: string;
+  systemd: boolean;
+  linger: boolean;
+  /** Root, or in a group sudo lets in by default (sudo, wheel, admin); read from the groups only. */
+  admin: boolean;
+  node: string;
+  git: string;
+  kodel: string;
+  nodeRunning: boolean;
+}
+
+export interface SshProbe {
+  server: string;
+  auth: SshAuth;
+  detail: string;
+  facts?: SshFacts;
+  /** The commands of the fixes, to copy: `keygen`, `copyId`, `add`, `linger` (sudo on the server, in Terminal). */
+  fixes: Record<"keygen" | "copyId" | "add" | "linger", string>;
+  /** The agent the app sees (`SSH_AUTH_SOCK`). */
+  agent: string;
+  /** Terminal can be opened with a fix (macOS). */
+  terminal: boolean;
+}
+
+/** The aliases of `~/.ssh/config`, for suggestions. */
+export function sshHosts(): Promise<string[]> {
+  return call<string[]>("ssh_hosts", {});
+}
+
+/** Gets in to `host` (an alias or `user@host[:port]`) with the person's keys, and says why not. */
+export function sshProbe(host: string): Promise<SshProbe> {
+  return call<SshProbe>("ssh_probe", { host });
+}
+
+/** Shows the server's host key in a dialog of the app and, on the person's yes, adds it to their `known_hosts`. */
+export function sshTrustHost(host: string): Promise<{ fingerprint: string; trusted: boolean }> {
+  return call<{ fingerprint: string; trusted: boolean }>("ssh_trust_host", { host });
+}
+
+/** Opens Terminal (macOS) with one of the fixes for `host`. */
+export type SshFix = "keygen" | "copy_id" | "add" | "linger";
+
+export function sshOpenTerminal(host: string, fix: SshFix): Promise<void> {
+  return call<void>("ssh_open_terminal", { host, fix });
+}
+
+export interface InstallPlan {
+  transport: "address" | "ssh";
+  listenHost?: string;
+  port?: number;
+  selfUpdate: boolean;
+  /** The installer may run `sudo -n` to turn linger on; without it, it never runs sudo. */
+  sudo: boolean;
+}
+
+export type InstallLine =
+  | { kind: "step"; step: string; state: "run" | "ok" | "warn" | "fail"; text: string }
+  | { kind: "log"; line: string };
+
+/**
+ * Installs a node on `host` by `plan`, after the person pressed Install in the wizard; the steps come on `channel`.
+ * The node is then opened in this window: the new list.
+ */
+export function nodeInstall(
+  host: string,
+  plan: InstallPlan,
+  channel: Channel<InstallLine>,
+): Promise<{ list: NodesAnswer }> {
+  return call<{ list: NodesAnswer }>("node_install", { host, plan, channel });
+}
+
+/** Stops this window's installation; what was done on the server stays. */
+export function nodeInstallCancel(): Promise<void> {
+  return call<void>("node_install_cancel", {});
 }

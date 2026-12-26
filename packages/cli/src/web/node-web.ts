@@ -5,9 +5,17 @@
  * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
  */
 import { mkdir } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
-import { bindNodeSocket } from "@kodel-ai/local";
+import {
+  bindNodeSocket,
+  listSettingsProposals,
+  makeLoginToken,
+  nodeNetwork,
+  readForward,
+} from "@kodel-ai/local";
 import type {
   AutostartView,
   NodeReadiness,
@@ -24,6 +32,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { auditAppender } from "../audit-log";
 import type { ManagerNodeToken } from "../manager-node-server";
 import type { ManagerService } from "../manager-service";
+import type { EngineSignIn } from "../node/engine-sign-in";
 import { plain } from "../plain";
 import type { AdminFailure, NodeAdmin } from "./admin";
 import { loadAssets } from "./assets";
@@ -37,11 +46,21 @@ import {
 } from "./command";
 import type { NodeConnectors } from "./connectors";
 import { DeviceStore } from "./devices";
+import { createForwardExposure, type ForwardCaller, sharePlacer } from "./forward-exposure";
 import { createForwardProxy } from "./forwards";
-import { type Assets, createHandler, type HandlerOptions, sameSite, type WebApi } from "./handler";
+import { ForwardRefusal } from "./forwards-api";
+import {
+  type Assets,
+  createHandler,
+  deviceOfCookies,
+  type HandlerOptions,
+  sameSite,
+  type WebApi,
+} from "./handler";
 import { McpSwitch, nodeMcpAccess } from "./mcp-access";
 import { NODE_MCP_PATH } from "./mcp-http";
 import type { NodePlugins } from "./plugins";
+import type { NodeSandbox } from "./sandbox";
 import { startWebServer } from "./server";
 import { type McpToken, TokenStore } from "./tokens";
 
@@ -56,6 +75,8 @@ export interface NodeWebProject {
   redact: (text: string) => string;
   /** What waits for a person in this project. */
   inbox(): Promise<NodeInboxEntry[]>;
+  /** A task was written through the node: the next inbox reads the tracker again. */
+  tasksChanged?(): void;
 }
 
 export interface NodeProjectView {
@@ -90,6 +111,8 @@ export interface NodeWebSource {
   talks?(): import("../voice/talks").VoiceTalks | undefined;
   /** The plugins developed on the node and their sessions (TASK-YX58); absent where the node has none. */
   pluginDev?(): import("./plugin-dev").NodePluginDev | undefined;
+  /** The node's copy of the plugin catalog (TASK-Y5R7); absent where the node keeps none (`--demo`, a fixed source). */
+  catalog?(): import("./catalog").NodeCatalogApi | undefined;
   /**
    * Has the node look at its registry now and waits, a bounded time, until the project is open or cannot be opened
    * (`open`), or is no longer served (`gone`): what an add and a remove answer after. Absent in a fixed source.
@@ -146,6 +169,8 @@ export interface NodeWebOptions {
   };
   /** Whether a person is at the terminal (a pairing code is shown only then); `io.interactive` when absent. */
   interactive?: boolean;
+  /** How long the pairing code shown at the start lives (`--pairing-ttl`); five minutes when absent. */
+  pairingTtlMs?: number;
   /** The caller calls `announce` itself once the projects are open (`kodel daemon run`). */
   announceLater?: boolean;
   /** For tests: the event stream's reading interval and keep-alive, and the page's files. */
@@ -166,9 +191,21 @@ export interface NodeWebOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58). Absent for `--demo`: those routes are then not found. */
   connectors?: NodeConnectors;
+  /** The node's sandbox and the workspace setups (TASK-8K3T). */
+  sandbox?: NodeSandbox;
+  /** The window's sign-in of an engine for the sandbox (TASK-8K3T). */
+  engineSignIn?: EngineSignIn;
+  /** The plugins installed on the node (TASK-Y5R7). Absent for `--demo`: those routes are then not found. */
+  installed?: import("./installed").NodeInstalled;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
+  /** Dictation into the message field (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
+  dictation?: import("../voice/dictation").NodeDictation;
   talks?: import("../voice/talks").VoiceTalks;
+  /** The settings of the node and its projects (TASK-9W9E). Absent for `--demo`: those routes are then not found. */
+  settings?: import("@kodel-ai/local").SettingsService;
+  /** The skills agents proposed (`docs/skills.md`). Absent for `--demo`: those routes are then not found. */
+  skillProposals?: HandlerOptions["skillProposals"];
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
   /** Pauses the queue of the node or of a project (`POST /v1/node/autostart`, `/v1/projects/{id}/autostart`). Absent for `--demo`. */
@@ -177,6 +214,9 @@ export interface NodeWebOptions {
   selfUpdate?: HandlerOptions["selfUpdate"];
   /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
   analysis?: HandlerOptions["analysis"];
+  /** The automations of the node; without it their routes answer 404. */
+  automations?: HandlerOptions["automations"];
+  queue?: HandlerOptions["queue"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -206,7 +246,10 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     planDelete: (id) => (ready() ? admin.planDelete(id) : Promise.resolve(NOT_YET)),
     deleteFiles: (plan) => (ready() ? admin.deleteFiles(plan) : Promise.resolve(NOT_YET)),
     settings: (id) => (ready() ? admin.settings(id) : Promise.resolve(NOT_YET)),
-    setSettings: (id, patch) => (ready() ? admin.setSettings(id, patch) : Promise.resolve(NOT_YET)),
+    setTaskSources: (id, body) =>
+      ready() ? admin.setTaskSources(id, body) : Promise.resolve(NOT_YET),
+    setServeStart: (id, body) =>
+      ready() ? admin.setServeStart(id, body) : Promise.resolve(NOT_YET),
     has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
   };
 }
@@ -286,6 +329,38 @@ export async function demoNodeSource(start: number): Promise<NodeWebSource> {
   );
 }
 
+const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const PROXY_HEADERS = new Set(["x-forwarded-for", "forwarded", "x-real-ip", "via"]);
+
+/** A short page of the node for a browser that followed a forward's link and is not let through. */
+function forwardPage(res: ServerResponse, status: number, text: string): void {
+  const safe = text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  res.end(
+    `<!doctype html><meta charset="utf-8"><title>Kodel</title><p>${safe}</p><p><a href="/">Open Kodel</a></p>\n`,
+  );
+}
+
+/** The opener followed again by a page of the node's own: a navigation of the same site, which carries its cookies. */
+function forwardAgain(res: ServerResponse): void {
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  res.end(
+    '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=?again"><title>Kodel</title><p><a href="?again">Open the port</a></p>\n',
+  );
+}
+
 export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<NodeWeb> {
   const dir = webDir(options.base);
   const devices = new DeviceStore(dir);
@@ -304,6 +379,76 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   const mcpSwitch = new McpSwitch(dir, options.mcp);
   /** The address clients reach the node at, once it listens. */
   let mainAddress: string | undefined;
+  const forwardProxy = createForwardProxy({
+    stateBase: options.base,
+    secureCookie: publicUrl?.protocol === "https:",
+    ...(options.forwardProbe === undefined ? {} : { probe: options.forwardProbe }),
+  });
+  // How a forwarded port opens from a browser (TASK-TH8Q): its local host here, a path or a port of the pool from afar.
+  const exposure = createForwardExposure({
+    base: options.base,
+    nodeAddress: () => publicUrl?.origin ?? mainAddress,
+    localAddress: () => (publicUrl === undefined ? mainAddress : undefined),
+    listenHost: options.host,
+    proxy: forwardProxy,
+    isOpen: (id) => readForward(options.base, id)?.status === "open",
+  });
+  /** A call from this machine's loopback that no proxy forwarded, to a node not opened from outside. */
+  const fromThisMachine = (req: IncomingMessage) =>
+    publicUrl === undefined &&
+    LOOPBACK_PEERS.has(req.socket.remoteAddress ?? "") &&
+    !Object.keys(req.headers).some((name) => PROXY_HEADERS.has(name.toLowerCase()));
+  /**
+   * `/fwd/<id>`, the link an agent gives the person: a paired browser (its device cookie, sent only by a page of the
+   * node's own site) is sent on to log in to the forward where the node opens it for that browser.
+   */
+  const openForwardFor = async (req: IncomingMessage, res: ServerResponse, id: string) => {
+    const device = await deviceOfCookies(devices, req.headers.cookie);
+    if (
+      device === undefined &&
+      req.headers["sec-fetch-site"] === "cross-site" &&
+      !(req.url ?? "").endsWith("?again")
+    ) {
+      // A click from another site (a chat, a tracker) brings no device cookie (`SameSite=Strict`): the node's own page
+      // follows the link again, and then the browser sends it.
+      forwardAgain(res);
+      return;
+    }
+    if (device === undefined) {
+      forwardPage(
+        res,
+        401,
+        "Open this port from Kodel: Workspace → Ports → Open, or follow its link in Kodel.",
+      );
+      return;
+    }
+    if (readForward(options.base, id)?.status !== "open") {
+      forwardPage(res, 404, "This port is not open.");
+      return;
+    }
+    const caller: ForwardCaller = fromThisMachine(req) ? "here" : "browser";
+    try {
+      const at = await exposure.placer(caller)(id);
+      const token = await makeLoginToken(options.base, id);
+      if (token === undefined) {
+        forwardPage(res, 404, "This port is not open.");
+        return;
+      }
+      const { url } = at({ kind: "login", value: token });
+      audit(
+        `device ${device.id} (${caller === "here" ? "this machine" : "remote"}) opened forwarded port ${id}`,
+      );
+      res.writeHead(302, {
+        location: url,
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      });
+      res.end();
+    } catch (error) {
+      if (error instanceof ForwardRefusal) forwardPage(res, 409, error.message);
+      else throw error;
+    }
+  };
   const handler = createHandler({
     source,
     devices,
@@ -314,12 +459,20 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.admin === undefined ? {} : { admin: options.admin }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
+    ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
+    ...(options.engineSignIn === undefined ? {} : { engineSignIn: options.engineSignIn }),
+    ...(options.installed === undefined ? {} : { installed: options.installed }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
+    ...(options.dictation === undefined ? {} : { dictation: options.dictation }),
+    ...(options.settings === undefined ? {} : { settings: options.settings }),
+    ...(options.skillProposals === undefined ? {} : { skillProposals: options.skillProposals }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
     ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
+    ...(options.automations === undefined ? {} : { automations: options.automations }),
+    ...(options.queue === undefined ? {} : { queue: options.queue }),
     ...(options.managerMcp === undefined
       ? {}
       : {
@@ -333,6 +486,10 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
           }),
         }),
     remoteUrl: options.url !== undefined,
+    forwardPlacer: (caller, purpose) =>
+      purpose === "share" && caller !== "browser"
+        ? sharePlacer(exposure.placer("browser"), exposure.placer(caller))
+        : exposure.placer(caller),
   });
   const loopbackHost = (host: string | undefined) =>
     host !== undefined && /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host);
@@ -345,11 +502,23 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   const web = startWebServer({
     handler,
     source,
-    forwards: createForwardProxy({
-      stateBase: options.base,
-      secureCookie: publicUrl?.protocol === "https:",
-      ...(options.forwardProbe === undefined ? {} : { probe: options.forwardProbe }),
-    }),
+    ...(options.settings === undefined
+      ? {}
+      : {
+          settings: {
+            // Only the records, read at each tick: a full view would ask Docker and read every store.
+            waiting: async () =>
+              (await listSettingsProposals(options.base))
+                .filter((p) => p.decision === undefined)
+                .map((p) => p.id),
+          },
+        }),
+    ...(options.automations === undefined ? {} : { automations: options.automations }),
+    forwards: forwardProxy,
+    forwardPaths: {
+      open: openForwardFor,
+      pathOn: async () => (await exposure.mode()) === "path",
+    },
     ...(hostAllowed === undefined ? {} : { hostAllowed }),
     ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
     ...(options.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
@@ -389,12 +558,18 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     });
   } catch (error) {
     await web.close(0).catch(() => undefined);
+    await exposure.close();
     throw listenError(error, options.host, options.port);
   }
   const port = (() => {
     const a = web.server.address();
     return typeof a === "object" && a !== null ? a.port : options.port;
   })();
+  // The node's own port is closed to every plugin's fetch, on its loopback and on its own addresses.
+  nodeNetwork.ports.add(port);
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) nodeNetwork.addresses.add(a.address);
+  }
   const addresses = publicUrl ? [publicUrl.origin] : addressesOf(options.host, port);
   const main = addresses[0] ?? `http://127.0.0.1:${port}`;
   mainAddress = main;
@@ -437,7 +612,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     if (options.interactive ?? io.interactive) {
       // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
       if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
-      await printPairing(io, devices, main);
+      await printPairing(io, devices, main, options.pairingTtlMs);
     } else if (paired.length === 0) {
       io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
     }
@@ -456,6 +631,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     retireProject: (id, drainMs) => web.retireProject(id, drainMs),
     projectChanged: (id) => web.projectChanged(id),
     close: async (drainMs) => {
+      await exposure.close();
       await web.close(drainMs);
       if (local?.ok) local.close();
     },

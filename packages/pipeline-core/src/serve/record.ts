@@ -5,7 +5,7 @@
  * can tell. One codec: `decode` ignores unknown optional fields of a known `v` (builds of different
  * age read one file) and refuses a newer `v`; `encode` is strict and writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const SERVE_RECORD_VERSION = 1;
 
@@ -47,8 +47,10 @@ export const serveRecordSchema = z
         workers: count,
         alive: count.optional(),
         max_workers: count,
-        runs: count,
-        max_runs: count,
+        /** Open runs whose agent waits for the person (TASK-NBWQ). */
+        waiting: count,
+        /** The project's `agents.max_open`: runs at work and waiting together. */
+        max_open: count,
       })
       .strict()
       .optional(),
@@ -94,6 +96,13 @@ export function decodeServeRecord(raw: unknown): ServeRecordDecode {
   // Unknown keys are dropped at every level and the read repeated; an identity whose method this
   // build does not know is dropped too (no identity: the process is not trusted to be the daemon).
   const candidate: unknown = structuredClone(raw);
+  // A record written before `max_open` (TASK-NBWQ) names the limit `max_waiting`: read under its new name, so a node
+  // that died before the update does not hold its projects as if it still ran.
+  const counts = at(candidate, ["counts"]);
+  if (counts !== null && typeof counts === "object") {
+    const c = counts as Record<string, unknown>;
+    if (c.max_open === undefined && c.max_waiting !== undefined) c.max_open = c.max_waiting;
+  }
   for (let round = 0; round < 8; round++) {
     const parsed = serveRecordSchema.safeParse(candidate);
     if (parsed.success) return { ok: true, record: parsed.data };

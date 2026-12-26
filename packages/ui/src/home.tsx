@@ -6,15 +6,18 @@
 
 import type {
   AnalysisMark,
+  AnalysisView,
   ManagerEngine,
   ManagerRef,
   TaskRow,
   WorkerEngine,
   WorkerView,
 } from "@kodel-ai/node-client";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AnalysisBadge, AnalyzerHead, useAnalysis } from "./analyzer";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { AnalysisBadge, BacklogLane, Lane, useAnalysis } from "./analyzer";
 import { TASKS_CHANGED_EVENT } from "./approve";
+import { AttachButton, type AttachOps, ChipRow, useAttachments } from "./attachments";
+import { readyIds } from "./attachments-model";
 import {
   BOARD_COLUMN,
   type BoardProject,
@@ -28,13 +31,17 @@ import {
   cardNoteHint,
   cardTitle,
   cardTone,
-  pauseLine,
   type QueueHead,
   queueHead,
+  type StopProblem,
   taskOfCard,
+  tasksAfterRead,
+  tasksReader,
+  tasksReadKey,
 } from "./board-model";
 import { BoardStart } from "./board-start";
-import { useClient } from "./context";
+import { needsLink } from "./connector-needs";
+import { useClient, usePlatform } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
 import {
@@ -53,11 +60,27 @@ import { Picker } from "./picker";
 import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
-import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
-import { clock } from "./ui";
+import { type DropZone, dropRefused, dropZones, keyAct, ZONE_ACT, zoneWords } from "./queue-model";
+import {
+  BacklogHold,
+  CardActions,
+  cardAct,
+  cardActId,
+  DispatcherLine,
+  LaneSwitch,
+  QueueLaneControls,
+  RunningLimit,
+  useProjectLimits,
+  useQueueView,
+  WaitingLimit,
+} from "./queue-ui";
+import { Refreshing, useAgainWhile } from "./refreshing";
+import { useSkills } from "./skills";
+import { RestartButton, useOpenSession } from "./start";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
 import {
+  hashOf,
   type ProjectFilter,
   runWindowHash,
   settingsHash,
@@ -73,36 +96,63 @@ const TASKS_SETTLE_MS = 1_500;
 export function useTasks(
   data: NodeData,
   projects: string[],
-): [ReadonlyMap<string, TaskRow[] | undefined>, () => void] {
+): [ReadonlyMap<string, TaskRow[] | undefined>, () => void, boolean] {
   const api = useClient();
   const [tasks, setTasks] = useState<ReadonlyMap<string, TaskRow[] | undefined>>(new Map());
   const [asked, setAsked] = useState(0);
   const read = useRef(false);
+  // One read of a project at a time, and its answer is kept even when the runs changed while it was on its way.
+  const shown = useRef(projects);
+  shown.current = projects;
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+  // The projects whose last answer came from what the node kept while it reads the tracker again (GH-181).
+  const waiting = useRef(new Set<string>());
+  const [refreshing, setRefreshing] = useState(false);
+  const readProject = useMemo(
+    () =>
+      tasksReader(
+        (id) =>
+          api.tasks(id).then(
+            (load) => {
+              if (load.status === "ready" && load.refreshing === true) waiting.current.add(id);
+              else waiting.current.delete(id);
+              if (mounted.current) setRefreshing(waiting.current.size > 0);
+              return load.status === "ready" ? load.rows : undefined;
+            },
+            (error: unknown) => {
+              // A failed ask ends the wait for this project: the next change of the runs asks again.
+              waiting.current.delete(id);
+              if (mounted.current) setRefreshing(waiting.current.size > 0);
+              throw error;
+            },
+          ),
+        (id, rows) => setTasks((old) => tasksAfterRead(old, id, rows)),
+        (id) => mounted.current && shown.current.includes(id),
+      ),
+    [api],
+  );
   const key = projects.join("\n");
+  const said = tasksReadKey(data.projects, projects);
   useEffect(() => {
-    let live = true;
+    // A project the board no longer shows is not waited for.
+    for (const id of [...waiting.current]) if (!projects.includes(id)) waiting.current.delete(id);
+    setRefreshing(waiting.current.size > 0);
     const t = setTimeout(
       () => {
-        for (const id of projects) {
-          api
-            .tasks(id)
-            .then((load) => {
-              if (!live) return;
-              const rows = load.status === "ready" ? load.rows : undefined;
-              setTasks((old) => new Map(old).set(id, rows));
-            })
-            .catch(() => undefined);
-        }
+        for (const id of projects) readProject(id);
       },
       // The first read at once; after that a burst of run events is read once, when it settles.
       read.current ? TASKS_SETTLE_MS : 0,
     );
     read.current = true;
-    return () => {
-      live = false;
-      clearTimeout(t);
-    };
-  }, [key, data.runs, asked]);
+    return () => clearTimeout(t);
+  }, [key, data.runs, said, asked]);
   // A task changed here (an approval): read at once.
   useEffect(() => {
     const again = () => {
@@ -112,13 +162,12 @@ export function useTasks(
     window.addEventListener(TASKS_CHANGED_EVENT, again);
     return () => window.removeEventListener(TASKS_CHANGED_EVENT, again);
   }, []);
-  return [
-    tasks,
-    () => {
-      read.current = false;
-      setAsked((n) => n + 1);
-    },
-  ];
+  const again = useCallback(() => {
+    read.current = false;
+    setAsked((n) => n + 1);
+  }, []);
+  useAgainWhile(refreshing, again, tasks);
+  return [tasks, again, refreshing];
 }
 
 /**
@@ -159,6 +208,101 @@ function useEmptyBoard(
 const hasRef = (refs: readonly ManagerRef[], project: string, task: string) =>
   refs.some((r) => r.project === project && r.task === task);
 
+/**
+ * A key over a task's card does its action (Q, N, E, B, H, S, "." for its menu): the card that holds the focus, else
+ * the one under the pointer at the moment of the key (the board moves under a pointer that stands still, so the card
+ * is looked up then, never remembered). A key typed in a field, with a modifier, held down, or while a dialog or a
+ * menu is open is not the card's.
+ */
+function useCardKeys() {
+  useEffect(() => {
+    let at: { x: number; y: number } | undefined;
+    const move = (e: PointerEvent) => {
+      at = { x: e.clientX, y: e.clientY };
+    };
+    const key = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("input, textarea, select, [contenteditable], [role=menu], .modal"))
+        return;
+      if (document.querySelector("[role=dialog], [role=alertdialog], [role=menu], .modal")) return;
+      const act = keyAct(e);
+      if (act === undefined) return;
+      const focused = document.activeElement?.closest?.<HTMLElement>("[data-card]");
+      const under =
+        at === undefined
+          ? document.querySelector<HTMLElement>("[data-card]:hover")
+          : document.elementFromPoint(at.x, at.y)?.closest<HTMLElement>("[data-card]");
+      const el = focused ?? under;
+      const project = el?.dataset.project;
+      const card = el?.dataset.card;
+      if (project === undefined || card === undefined) return;
+      if (cardAct(cardActId(project, card), act, "key")) e.preventDefault();
+    };
+    document.addEventListener("pointermove", move, { passive: true });
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("keydown", key);
+    };
+  }, []);
+}
+
+/** A task's card being dragged: from which column, and whether it is pinned there. */
+interface Drag {
+  project: string;
+  key: string;
+  from: Column;
+  pinned: boolean;
+}
+
+/** A task of the Backlog or the Queue that the person moves: one that waits for an approval stays. */
+const movable = (card: Card): card is Extract<Card, { kind: "task" }> =>
+  card.kind === "task" &&
+  (card.column === "backlog" || card.column === "queue") &&
+  card.task.waitsForApproval !== true;
+
+/** The drop zones over a column while a card is dragged: the Queue in two halves, the others whole. */
+function DropZones(props: { column: Column; drag: Drag; onDrop: (zone: DropZone) => void }) {
+  const [over, setOver] = useState<DropZone | undefined>(undefined);
+  const from = { column: props.drag.from, pinned: props.drag.pinned };
+  const allowed = dropZones(from);
+  const zones: DropZone[] =
+    props.column === "queue"
+      ? ["next", "end"]
+      : props.column === "backlog"
+        ? ["backlog"]
+        : props.column === "running"
+          ? ["running"]
+          : [];
+  const mine = zones.filter((z) => allowed.includes(z));
+  if (mine.length === 0) return null;
+  return (
+    <div class="ws-drop" data-drop-column={props.column}>
+      {mine.map((zone) => (
+        // biome-ignore lint/a11y/noStaticElementInteractions: a drop target of a drag; the card's menu is the way without a mouse
+        <div
+          key={zone}
+          class={`ws-dropz${over === zone ? " over" : ""}`}
+          data-drop={zone}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            setOver(zone);
+          }}
+          onDragLeave={() => setOver((z) => (z === zone ? undefined : z))}
+          onDrop={(e) => {
+            e.preventDefault();
+            setOver(undefined);
+            props.onDrop(zone);
+          }}
+        >
+          {zoneWords(zone, from)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function CardView(props: {
   card: Card;
   notify: (text: string, ok: boolean) => void;
@@ -172,6 +316,12 @@ function CardView(props: {
   restartable?: boolean;
   /** What the analyzer keeps of the card's task (a card of the Backlog on a board of one project). */
   mark?: AnalysisMark;
+  /** What the analyzer of the card's project keeps now: given, a card of the Backlog shows its icon. */
+  analysis?: AnalysisView;
+  /** Whether the card names its project: on a board of every project; false on a board of one. */
+  showProject?: boolean;
+  /** The card is dragged (a task of the Backlog or the Queue), or no longer. */
+  onDrag?: (drag: Drag | undefined) => void;
 }) {
   const { card, pick } = props;
   const err = cardError(card) ? " err" : "";
@@ -184,34 +334,50 @@ function CardView(props: {
       : `#/run/${encodeURIComponent(card.kind === "run" ? card.run.id : "")}`;
   const id = card.kind === "task" ? card.task.key : card.run.id;
   const picked = pick !== undefined && task !== undefined && hasRef(pick.refs, card.project, task);
-  const start =
+  const actions =
     card.kind === "task" && card.column !== "done" ? (
+      <CardActions
+        card={card}
+        notify={props.notify}
+        onOpened={(w) => props.onOpened(card.project, w)}
+      />
+    ) : null;
+  // The approval is made on the task's own card, beside the board, where the task is read in full.
+  const start =
+    card.kind === "task" && card.task.waitsForApproval && card.column !== "done" ? (
       <span class="ws-cacts">
-        {card.task.waitsForApproval ? (
-          // The approval is made on the task's own card, beside the board, where the task is read in full.
-          <a
-            class="ws-btn"
-            href={href}
-            data-approve-open={card.task.key}
-            title="Read the task beside the board and approve it there"
-          >
-            Approve…
-          </a>
-        ) : null}
-        <SessionButton
-          taskKey={card.task.key}
-          project={card.project}
-          text={sessionText(card.task.key, card.task.title)}
-          notify={props.notify}
-          onOpened={(w) => props.onOpened(card.project, w)}
-          label="Session"
-        />
-        <StartButton
-          taskKey={card.task.key}
-          project={card.project}
-          notify={props.notify}
-          label={card.column === "queue" ? "Start now" : "Start"}
-        />
+        <a
+          class="ws-btn"
+          href={href}
+          data-approve-open={card.task.key}
+          title="Read the task beside the board and approve it there"
+        >
+          Approve…
+        </a>
+      </span>
+    ) : card.kind === "task" &&
+      (card.canceled === true || card.prClosed === true) &&
+      (card.column === "backlog" || card.column === "queue") ? (
+      // Its last run was canceled, or its pull request turned down: a person starts it again, so Start is in sight (F10
+      // and F25 of the GitHub e2e).
+      <span class="ws-cacts start">
+        <button
+          type="button"
+          class="ws-btn"
+          data-start={card.task.key}
+          title={
+            card.prClosed === true
+              ? "The pull request of its last run was closed unmerged, so Autostart leaves it: start it again by hand, or let go of the hold (⏸)"
+              : "Its last run was canceled: start the task again now"
+          }
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cardAct(cardActId(card.project, card.task.key), "start");
+          }}
+        >
+          Start
+        </button>
       </span>
     ) : card.kind === "run" &&
       props.restartable === true &&
@@ -242,39 +408,64 @@ function CardView(props: {
           <span class="ws-ct">
             <TitleText text={title} />
           </span>
-          <span class="ws-faint">{card.project}</span>
+          {props.showProject === false ? null : <span class="ws-faint">{card.project}</span>}
         </a>
         <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
           {cardNote(card)}
         </span>
-        <AnalysisBadge mark={props.mark} />
+        {props.analysis === undefined || task === undefined ? null : (
+          <AnalysisBadge taskKey={task} mark={props.mark} view={props.analysis} />
+        )}
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
+        {actions}
       </div>
     );
   }
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the card is dragged by a mouse; its menu and keys are the way without one
     <div
-      class={`ws-card c-${card.column}${err}${picked ? " picked" : ""}`}
+      class={`ws-card c-${card.column}${err}${picked ? " picked" : ""}${actions ? " acts" : ""}`}
       data-card={id}
       data-project={card.project}
+      draggable={props.onDrag !== undefined && movable(card)}
+      onDragStart={(e) => {
+        if (props.onDrag === undefined || card.kind !== "task" || !movable(card)) return;
+        e.dataTransfer?.setData("text/plain", `${card.project} ${card.task.key}`);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        props.onDrag({
+          project: card.project,
+          key: card.task.key,
+          from: card.column,
+          pinned: card.pinned === true,
+        });
+      }}
+      onDragEnd={() => props.onDrag?.(undefined)}
     >
       <a class="ws-cmain" href={href}>
         <span class="ws-k">
           {task ? <span class="ws-mono">{task}</span> : null}
-          <span class="ws-faint">{card.project}</span>
+          {props.showProject === false ? null : <span class="ws-faint">{card.project}</span>}
         </span>
         <span class="ws-ct">
           <TitleText text={title} />
         </span>
-        {card.kind === "task" ? (
+        {card.kind === "task" && (card.pinned === true || cardNote(card) !== "") ? (
           <span class="ws-foot">
             <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+              {card.pinned === true ? (
+                <span class="ws-cpin" title="Pinned: it goes first">
+                  <Icon name="pin" size={13} />
+                </span>
+              ) : null}
               {cardNote(card)}
             </span>
-            <AnalysisBadge mark={props.mark} />
+            {props.analysis === undefined || task === undefined ? null : (
+              <AnalysisBadge taskKey={task} mark={props.mark} view={props.analysis} />
+            )}
           </span>
         ) : null}
       </a>
+      {actions}
       {card.kind === "run" ? (
         <div class="ws-cfoot">
           <a
@@ -315,6 +506,8 @@ function Board(props: {
 }) {
   const { data, filter, tasks } = props;
   const [doneOpen, setDoneOpen] = useState(false);
+  const [drag, setDrag] = useState<Drag | undefined>(undefined);
+  useCardKeys();
   const restartable = data.me?.canRestartAgent === true;
   const opened = (project: string, worker: WorkerView) => {
     data.refreshWorkers(project);
@@ -334,17 +527,49 @@ function Board(props: {
       });
     return { cards: boardOf(projects), head: queueHead(projects, filter.all) };
   }, [data.projects, data.runs, filter, tasks]);
+  // A drag that ends anywhere ends here too: a card dropped outside the board, a drag the browser cancelled, or a
+  // card the board took away while it was dragged (it started, someone else queued it) leave no zones behind.
+  const dragging = drag !== undefined;
+  useEffect(() => {
+    if (!dragging) return;
+    const end = () => setDrag(undefined);
+    document.addEventListener("dragend", end);
+    document.addEventListener("drop", end);
+    return () => {
+      document.removeEventListener("dragend", end);
+      document.removeEventListener("drop", end);
+    };
+  }, [dragging]);
+  useEffect(() => {
+    if (drag === undefined) return;
+    const there = board.cards[drag.from].some(
+      (c) => c.kind === "task" && c.project === drag.project && c.task.key === drag.key,
+    );
+    if (!there) setDrag(undefined);
+  }, [board, drag]);
   const head = <QueueHeadView head={board.head} notify={data.notify} />;
   // The analyzer speaks for one project: on a board of every project its line and words are left out.
   const one = filter.all ? undefined : filter.project;
   const [analysis, setAnalysis] = useAnalysis(one, data.runs);
-  const marks = useMemo(() => new Map((analysis?.marks ?? []).map((m) => [m.key, m])), [analysis]);
-  const markOf = (card: Card) =>
-    card.kind === "task" && card.column === "backlog" ? marks.get(card.task.key) : undefined;
-  const aHead =
-    one === undefined || analysis === undefined ? null : (
-      <AnalyzerHead project={one} view={analysis} onView={setAnalysis} notify={data.notify} />
-    );
+  // The Queue of the one project on the board (TASK-NBWQ): its switches, its Dispatcher, its holds.
+  const [queueView, setQueueView] = useQueueView(one, data.projects);
+  const autostartOf =
+    one === undefined ? undefined : data.projects.find((p) => p.id === one)?.autostart;
+  const limits = useProjectLimits(one, data.projects);
+  const backlogLane = (
+    <BacklogLane
+      project={one}
+      view={one === undefined ? undefined : analysis}
+      count={board.cards.backlog.length}
+      onView={setAnalysis}
+      notify={data.notify}
+      hold={
+        one !== undefined && queueView !== undefined ? (
+          <BacklogHold project={one} view={queueView} onView={setQueueView} notify={data.notify} />
+        ) : null
+      }
+    />
+  );
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -365,8 +590,13 @@ function Board(props: {
               >
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
-              {id === "queue" ? head : null}
-              {id === "backlog" ? aHead : null}
+              {id === "running" ? (
+                <>
+                  <QueueSwitch head={board.head} notify={data.notify} />
+                  {head}
+                </>
+              ) : null}
+              {id === "backlog" && one !== undefined ? backlogLane : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -377,7 +607,7 @@ function Board(props: {
                       onOpened={opened}
                       restartable={restartable}
                       row
-                      {...withMark(markOf(card))}
+                      showProject={filter.all}
                     />
                   ))}
             </section>
@@ -386,47 +616,122 @@ function Board(props: {
       </div>
     );
   }
-  // The Queue keeps its width while its head says why it stops or offers Start/Stop, the Backlog while the analyzer's does.
-  const narrow = (id: Column) =>
-    board.cards[id].length === 0 &&
-    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined)) &&
-    !(id === "backlog" && aHead !== null);
-  return (
-    <div
-      class="ws-board"
-      id="ws-board"
-      data-view="kanban"
-      // An empty column shrinks to a strip: the columns with cards get the room.
-      style={{
-        gridTemplateColumns: COLUMNS.map((c) => (narrow(c.id) ? "36px" : BOARD_COLUMN)).join(" "),
-      }}
-    >
-      {COLUMNS.map((c) => (
-        <section
-          key={c.id}
-          class={`ws-col${narrow(c.id) ? " empty" : ""}`}
-          data-column={c.id}
-          title={narrow(c.id) ? `${c.title}: nothing here` : undefined}
-        >
-          <h4>
-            <span>{c.title}</span>
-            <span class="ws-faint">{board.cards[c.id].length}</span>
-          </h4>
-          {c.id === "queue" ? head : null}
-          {c.id === "backlog" ? aHead : null}
-          {board.cards[c.id].map((card) => (
-            <CardView
-              key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
-              card={card}
+  // The head of the board: one lane per column, who works it, its count and its switches (docs/ui.md, the factory's
+  // stages). The columns keep their width under it: a lane says what an empty column is for.
+  const lanes = COLUMNS.map((c) =>
+    c.id === "backlog" ? (
+      <div key={c.id}>{backlogLane}</div>
+    ) : (
+      <Lane
+        key={c.id}
+        kind={c.id}
+        tip={LANE_TIP[c.id]}
+        title={c.title}
+        count={board.cards[c.id].length}
+        limit={
+          c.id === "running" ? (
+            <RunningLimit
+              project={one}
+              autostart={autostartOf}
+              limits={limits}
               notify={data.notify}
-              onOpened={opened}
-              restartable={restartable}
-              {...(props.pick ? { pick: props.pick } : {})}
-              {...withMark(markOf(card))}
             />
-          ))}
-        </section>
-      ))}
+          ) : c.id === "waiting" ? (
+            <WaitingLimit
+              project={one}
+              autostart={autostartOf}
+              limits={limits}
+              notify={data.notify}
+            />
+          ) : null
+        }
+        controls={
+          c.id === "queue" && one !== undefined && queueView !== undefined ? (
+            <QueueLaneControls
+              project={one}
+              view={queueView}
+              onView={setQueueView}
+              notify={data.notify}
+            />
+          ) : c.id === "running" ? (
+            <QueueSwitch head={board.head} notify={data.notify} />
+          ) : null
+        }
+      >
+        {c.id === "queue" && one !== undefined && queueView !== undefined ? (
+          <DispatcherLine
+            project={one}
+            view={queueView}
+            onView={setQueueView}
+            notify={data.notify}
+          />
+        ) : null}
+        {c.id === "running" ? head : null}
+      </Lane>
+    ),
+  );
+  const template = COLUMNS.map(() => BOARD_COLUMN).join(" ");
+  return (
+    <div class="ws-boardwrap">
+      {board.head.problem === undefined ? null : board.head.target?.scope === "project" ? (
+        <StopBanner
+          problem={board.head.problem}
+          project={board.head.target.project}
+          notify={data.notify}
+        />
+      ) : board.head.problem_project !== undefined ? (
+        <StopBanner
+          problem={board.head.problem}
+          project={board.head.problem_project}
+          named
+          notify={data.notify}
+        />
+      ) : null}
+      <div class="ws-lanes" id="ws-lanes" style={{ gridTemplateColumns: template }}>
+        {lanes}
+      </div>
+      <div
+        class="ws-board"
+        id="ws-board"
+        data-view="kanban"
+        style={{ gridTemplateColumns: template }}
+      >
+        {COLUMNS.map((c) => (
+          <section
+            key={c.id}
+            class={`ws-col${drag === undefined ? "" : " dragging"}`}
+            data-column={c.id}
+            aria-label={c.title}
+          >
+            {board.cards[c.id].map((card) => (
+              <CardView
+                key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
+                card={card}
+                notify={data.notify}
+                onOpened={opened}
+                restartable={restartable}
+                onDrag={setDrag}
+                {...(props.pick ? { pick: props.pick } : {})}
+                showProject={filter.all}
+              />
+            ))}
+            {drag === undefined ? null : (
+              <DropZones
+                column={c.id}
+                drag={drag}
+                onDrop={(zone) => {
+                  const d = drag;
+                  setDrag(undefined);
+                  // A drop that changes nothing says so: the card moved or changed while it was dragged.
+                  if (!cardAct(cardActId(d.project, d.key), ZONE_ACT[zone])) {
+                    data.notify(dropRefused(d.key, zone), false);
+                  }
+                }}
+              />
+            )}
+          </section>
+        ))}
+      </div>
     </div>
   );
 }
@@ -436,39 +741,16 @@ function Board(props: {
  * (every project on the board) or of the project. Stop pauses only new starts: runs go on and resume after a decision.
  */
 function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: boolean) => void }) {
-  const api = useClient();
   const { head } = props;
-  // What was asked, until the node's next look says it: the node reads the registry every 5 s.
-  const [asked, setAsked] = useState<boolean | undefined>(undefined);
   const [open, setOpen] = useState(false);
-  const paused = asked ?? head.paused;
-  useEffect(() => setAsked(undefined), [head.paused, head.pause?.at]);
-  const target = head.target;
-  const toggle = () => {
-    if (target === undefined) return;
-    const next = !paused;
-    setAsked(next);
-    api
-      .pauseQueue(next, target.scope === "project" ? target.project : undefined)
-      .catch((e: unknown) => {
-        setAsked(undefined);
-        props.notify(`The queue could not be ${next ? "paused" : "resumed"}: ${String(e)}`, false);
-      });
-  };
-  const line =
-    head.pause !== undefined ? pauseLine(target?.scope === "node", head.pause, clock) : head.line;
-  const node = target?.scope === "node";
-  const what = node ? "every project's queue" : "this project's queue";
-  // Every project's board: the node's button acts on all of them, so it says so; a project held by its own pause
-  // gets its own Start in the list of reasons.
-  const word = paused ? (node ? "Start all" : "Start") : node ? "Stop all" : "Stop";
+  // A pause is shown by the switch of the lane; only a queue stopped for another reason says why here.
+  const line = head.pause !== undefined ? undefined : head.line;
   const reasons = head.projects ?? [];
+  if (line === undefined && reasons.length <= 1) return null;
   return (
     <>
-      <div class={`ws-qhead${paused ? " stopped" : ""}`} data-queue={paused ? "paused" : "on"}>
-        {line === undefined ? (
-          <span class="ws-faint">Starts on its own</span>
-        ) : reasons.length > 1 ? (
+      <div class="ws-qhead" data-queue={head.paused ? "paused" : "on"}>
+        {line === undefined ? null : reasons.length > 1 ? (
           <button
             type="button"
             class="ws-qwhy ws-qmore"
@@ -486,21 +768,6 @@ function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: bool
         {reasons.length === 1 && reasons[0]?.paused ? (
           <ProjectStart project={reasons[0].id} notify={props.notify} />
         ) : null}
-        {target === undefined ? null : (
-          <button
-            type="button"
-            class="ws-chip ws-qbtn"
-            title={
-              paused
-                ? `Resume ${what}: ready tasks start on their own`
-                : `Pause ${what}: nothing new starts; runs go on`
-            }
-            onClick={toggle}
-          >
-            <Icon name={paused ? "play" : "pause"} size={13} />
-            {word}
-          </button>
-        )}
       </div>
       {open && reasons.length > 1 ? (
         <ul class="ws-qlist" id="ws-qlist">
@@ -515,6 +782,163 @@ function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: bool
         </ul>
       ) : null}
     </>
+  );
+}
+
+/**
+ * The switch of Running: whether the queue starts tasks, of the project on its board or of the node on the board of
+ * every project. Off pauses only new starts: runs go on and resume after a decision.
+ */
+function QueueSwitch(props: { head: QueueHead; notify: (text: string, ok: boolean) => void }) {
+  const api = useClient();
+  const { head } = props;
+  // What was asked, until the node's next look says it: the node reads the registry every 5 s.
+  const [asked, setAsked] = useState<boolean | undefined>(undefined);
+  useEffect(() => setAsked(undefined), [head.paused, head.pause?.at]);
+  const target = head.target;
+  if (target === undefined) return null;
+  const paused = asked ?? head.paused;
+  const node = target.scope === "node";
+  const what = node ? "every project's queue" : "this project's queue";
+  return (
+    <LaneSwitch
+      word={node ? "All on" : "On"}
+      id="ws-queue-on"
+      label={node ? "Every project's queue" : "This project's queue"}
+      title={
+        paused
+          ? `Resume ${what}: ready tasks start on their own`
+          : `Pause ${what}: nothing new starts; runs go on`
+      }
+      checked={!paused}
+      onChange={(on) => {
+        setAsked(!on);
+        api
+          .pauseQueue(!on, target.scope === "project" ? target.project : undefined)
+          .catch((e: unknown) => {
+            setAsked(undefined);
+            props.notify(
+              `The queue could not be ${on ? "resumed" : "paused"}: ${String(e)}`,
+              false,
+            );
+          });
+      }}
+    />
+  );
+}
+
+/**
+ * Over the board of one project: why its starts stop, in full, and what fixes it (docs/ui.md, "State and errors"): the
+ * queue turned on again, or the command to run on the node's machine.
+ */
+function StopBanner(props: {
+  problem: StopProblem;
+  project: string;
+  /** On the board of every project: the banner names the project it is about. */
+  named?: boolean;
+  notify: (text: string, ok: boolean) => void;
+}) {
+  const api = useClient();
+  const [busy, setBusy] = useState(false);
+  const action = props.problem.action;
+  return (
+    <div class="ws-stopban" id="ws-stop-banner" role="status">
+      <span class="ws-stopban-t">
+        <b>
+          {props.named ? `${props.project}: ` : ""}
+          {props.problem.short}.
+        </b>{" "}
+        {props.problem.long}
+        {/[.!?]$/.test(props.problem.long) ? "" : "."}
+        {props.problem.readiness ? (
+          <>
+            {" "}
+            <a class="ws-stopban-a" id="ws-stop-readiness" href={hashOf({ kind: "readiness" })}>
+              Open Readiness
+            </a>
+          </>
+        ) : null}
+        {props.problem.connectors === undefined ? null : (
+          <>
+            {" "}
+            <a
+              class="ws-stopban-a"
+              id="ws-stop-connectors"
+              href={needsLink(props.problem.connectors, props.project).href}
+            >
+              {needsLink(props.problem.connectors, props.project).label}
+            </a>
+          </>
+        )}
+        {props.problem.rules ? (
+          <>
+            {" "}
+            <a
+              class="ws-stopban-a"
+              id="ws-stop-rules"
+              href={hashOf({ kind: "settings", project: props.project, section: "pipelines" })}
+            >
+              Set which pipeline takes a task
+            </a>
+          </>
+        ) : null}
+      </span>
+      {action?.kind === "resume" ? (
+        <button
+          type="button"
+          class="ws-btn"
+          id="ws-stop-resume"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            api
+              .pauseQueue(false, props.project)
+              .catch((e: unknown) =>
+                props.notify(`The queue could not be turned on: ${String(e)}`, false),
+              )
+              .finally(() => setBusy(false));
+          }}
+        >
+          Turn the queue on
+        </button>
+      ) : action?.kind === "pass_limit" ? (
+        <button
+          type="button"
+          class="ws-btn"
+          id="ws-stop-pass-limit"
+          disabled={busy}
+          title="Start the tasks now and start that agent again, without waiting for the limit; an agent that meets the limit again stops the starts again"
+          onClick={() => {
+            setBusy(true);
+            api
+              .changeQueue({ pass_limit: true }, props.project)
+              .then(() => props.notify("The node starts again at its next look", true))
+              .catch((e: unknown) =>
+                props.notify(`The limit could not be passed: ${String(e)}`, false),
+              )
+              .finally(() => setBusy(false));
+          }}
+        >
+          Start anyway
+        </button>
+      ) : action?.kind === "command" ? (
+        <span class="ws-stopban-cmd">
+          <code>{action.command}</code>
+          <button
+            type="button"
+            class="ws-btn"
+            id="ws-stop-copy"
+            title="Copy the command; run it in a terminal of the node's machine"
+            onClick={() => {
+              void navigator.clipboard?.writeText(action.command);
+              props.notify("Copied: run it in a terminal of the node's machine", true);
+            }}
+          >
+            Copy
+          </button>
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -543,7 +967,14 @@ function ProjectStart(props: { project: string; notify: (text: string, ok: boole
   );
 }
 
-const withMark = (mark: AnalysisMark | undefined) => (mark === undefined ? {} : { mark });
+/** What the ⓘ of each column but the Backlog says: who works it and what it holds. */
+const LANE_TIP: Record<Exclude<Column, "backlog">, string> = {
+  queue:
+    "What the node starts next, in order. Auto on: when fewer than min tasks are queued, Autostart takes ready tasks of the Backlog up to size, chosen by the Dispatcher (an agent) or in the Backlog's order, as its settings say. Drag a card here: to the top half to go next, to the bottom half to go last.",
+  running: "The runs whose agents work now. Drag a card here to start it now.",
+  waiting: "Runs that wait for you: a gate, a question, a pause or an agent that ended.",
+  done: "What finished last: runs, and tasks closed without a run.",
+};
 
 type Mode = "manager" | "worker";
 
@@ -564,7 +995,12 @@ function Composer(props: {
   choice: ManagerChoice;
   setChoice: (choice: ManagerChoice) => void;
   /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the choice. */
-  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
+  onStartManager: (
+    text: string,
+    refs: readonly ManagerRef[],
+    choice: ManagerStart,
+    files?: StartFiles,
+  ) => void;
   /** A worker's session was opened with these words. */
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
@@ -576,6 +1012,23 @@ function Composer(props: {
   const [text, setText] = useDraft(COMPOSER_DRAFT, "", (t) => t.trim() === "");
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  const platform = usePlatform();
+  // The first message's files wait in a draft of their own until the session exists (`docs/attachments.md`).
+  // Kept for the tab: a start that fails, or a reload, brings the same draft's files back as chips.
+  const [draft, setDraftState] = useState(composerDraftId);
+  const setDraft = (id: string) => {
+    keepDraftId(id);
+    setDraftState(id);
+  };
+  const draftOps = useMemo<AttachOps>(
+    () => ({
+      upload: (file, name, opts) => api.draftAttach(draft, file, name, opts),
+      list: () => api.draftAttachments(draft),
+      remove: (att) => api.draftAttachmentRemove(draft, att),
+    }),
+    [draft],
+  );
+  const [dropping, setDropping] = useState(false);
   // A project picked on the left is the one a new session is about, until the person picks another here.
   useEffect(() => {
     if (!filter.all) setProject(filter.project);
@@ -583,6 +1036,17 @@ function Composer(props: {
 
   const worker = mode === "worker";
   const [workerEngines, workerEngine, setWorkerEngine] = useWorkerEngines(worker ? project : "");
+  // The `/` menu: the skills the agent of the session will have (a worker's project, or the node's manager).
+  const skills = useSkills(worker ? { kind: "worker", project } : { kind: "manager" });
+  const filesOn =
+    platform.fileUpload !== false &&
+    // the first message's files go to a draft the node's manager service keeps, for a worker too
+    data.managers !== null &&
+    (worker ? project !== "" : engines !== undefined && engines.length > 0);
+  const attach = useAttachments(draftOps, filesOn, draft);
+  const fileIds = readyIds(attach.chips);
+  const startFiles: StartFiles | undefined =
+    fileIds.length === 0 ? undefined : { draft, attachments: fileIds };
   // A worker is a session of its own, in a worktree of its own: no task and no pipeline unless the person asks it.
   const session = useOpenSession(
     undefined,
@@ -592,10 +1056,13 @@ function Composer(props: {
     (opened) => {
       const words = text.trim();
       setText("");
+      attach.clear();
+      setDraft(newDraftId());
       data.refreshWorkers(project);
       props.onWorkerOpened(project, opened.wid, words);
     },
     workerEngine,
+    startFiles,
   );
   // An older node has no manager sessions (`null`): its input says so and sends nothing.
   const noEngine = engines !== undefined && engines.length === 0;
@@ -604,6 +1071,7 @@ function Composer(props: {
   const canSend =
     !busy &&
     !session.busy &&
+    attach.blocked === undefined &&
     text.trim() !== "" &&
     (worker ? project !== "" : managers && !modelMissing);
   const hint = worker
@@ -624,11 +1092,27 @@ function Composer(props: {
     if (!canSend) return;
     // The words stay in the field's draft until the session exists: a start that fails gives them back.
     if (worker) session.open();
-    else props.onStartManager(text.trim(), refs, startOptions(choice));
+    else props.onStartManager(text.trim(), refs, startOptions(choice), startFiles);
   };
 
   return (
-    <div class="ws-composer">
+    // biome-ignore lint/a11y/noStaticElementInteractions: a drop target for files; the + button is the keyboard way
+    <div
+      class={`ws-composer${dropping ? " ws-filedrop" : ""}`}
+      onDragOver={(e) => {
+        if (!filesOn || e.dataTransfer?.types.includes("Files") !== true) return;
+        e.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        // Leaving a child of the composer is not leaving it.
+        if (e.currentTarget === e.target) setDropping(false);
+      }}
+      onDrop={(e) => {
+        setDropping(false);
+        if (filesOn) attach.onDrop(e);
+      }}
+    >
       {session.sheet}
       <div class="ws-comp">
         <div class="ws-newrow">
@@ -682,8 +1166,16 @@ function Composer(props: {
           onSend={send}
           canSend={canSend}
           placeholder={worker ? "What should the worker do?" : "Ask the manager…"}
+          skills={skills}
           label={worker ? "Task for a worker" : "Message to the manager"}
           sendLabel={worker ? "Create the task" : "Start a manager session"}
+          {...(filesOn
+            ? {
+                lead: <AttachButton attach={attach} pre="ws-new" disabled={busy || session.busy} />,
+                onPaste: attach.onPaste,
+              }
+            : {})}
+          {...(attach.blocked === undefined ? {} : { sendTitle: attach.blocked })}
           hintId="ws-new-hint"
           {...(hint === undefined ? {} : { hint })}
           {...(worker || !managers ? {} : { tools: <MicButton manager={VOICE_NEW} /> })}
@@ -719,33 +1211,71 @@ function Composer(props: {
                 ),
               })}
           above={
-            !worker && refs.length > 0 ? (
-              <div class="ws-ctxrow" id="ws-new-refs">
-                {refs.map((r) => (
-                  <span
-                    key={`${r.project}:${r.task}`}
-                    class="ws-ctxchip"
-                    data-ref={`${r.project}/${r.task}`}
-                  >
-                    <span class="ws-mono">{r.task}</span>
-                    <span class="ws-faint">{r.project}</span>
-                    <button
-                      type="button"
-                      class="ws-x"
-                      aria-label={`Take ${r.task} out of the context`}
-                      onClick={() => props.onUnpick(r)}
+            <>
+              <ChipRow attach={attach} pre="ws-new" />
+              {!worker && refs.length > 0 ? (
+                <div class="ws-ctxrow" id="ws-new-refs">
+                  {refs.map((r) => (
+                    <span
+                      key={`${r.project}:${r.task}`}
+                      class="ws-ctxchip"
+                      data-ref={`${r.project}/${r.task}`}
                     >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null
+                      <span class="ws-mono">{r.task}</span>
+                      <span class="ws-faint">{r.project}</span>
+                      <button
+                        type="button"
+                        class="ws-x"
+                        aria-label={`Take ${r.task} out of the context`}
+                        onClick={() => props.onUnpick(r)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </>
           }
         />
       </div>
     </div>
   );
+}
+
+/** A draft's id, made here: 32 hex digits the node keeps the first message's files under. */
+function newDraftId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const DRAFT_ID_KEY = "kodel.composer.draft";
+
+function keepDraftId(id: string): void {
+  try {
+    sessionStorage.setItem(DRAFT_ID_KEY, id);
+  } catch {
+    // no storage: the draft lasts as long as the field
+  }
+}
+
+/** The draft of this tab's field that starts a session; a sent message's files stop waiting in it, so it is reused. */
+function composerDraftId(): string {
+  try {
+    const kept = sessionStorage.getItem(DRAFT_ID_KEY);
+    if (kept !== null && /^[0-9a-f]{32}$/.test(kept)) return kept;
+  } catch {
+    // no storage: a new one
+  }
+  const made = newDraftId();
+  keepDraftId(made);
+  return made;
+}
+
+/** The files of a new session's first message: its draft and their ids. */
+export interface StartFiles {
+  draft: string;
+  attachments: string[];
 }
 
 /** The engine picked last for a worker session, kept on this device. */
@@ -882,14 +1412,19 @@ export const COMPOSER_DRAFT = "composer";
 export function Home(props: {
   data: NodeData;
   filter: ProjectFilter;
-  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
+  onStartManager: (
+    text: string,
+    refs: readonly ManagerRef[],
+    choice: ManagerStart,
+    files?: StartFiles,
+  ) => void;
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const { data, filter } = props;
   const projects = data.projects
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
-  const [tasks] = useTasks(data, projects);
+  const [tasks, , refreshing] = useTasks(data, projects);
   const startsEmpty = useEmptyBoard(data, filter, tasks);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
@@ -926,6 +1461,7 @@ export function Home(props: {
       <header class="ws-head" data-tauri-drag-region>
         <h1>New session</h1>
         <span class="ws-faint">{filter.all ? "all projects" : filter.project}</span>
+        <Refreshing on={refreshing} />
         <span class="ws-sp" />
         {canCreate ? (
           <button

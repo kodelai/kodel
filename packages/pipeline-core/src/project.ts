@@ -6,8 +6,10 @@
  * another host as an archive and the old host's writes are refused (`STALE_EPOCH`). Pure: the uuid and the record
  * ids are made by the adapter.
  */
-import { z } from "zod";
+
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
+import { withoutTrailing } from "./trailing";
 
 /** An RFC 9562 uuid as the adapters write it: lowercase, any version. */
 export const UUID_PATTERN =
@@ -127,9 +129,7 @@ export const primaryRepository = (identity: ProjectIdentity): Repository => {
  * the folder of the checkout: lowercase, every other character a `-`. `repo` when nothing is left.
  */
 export function repositoryName(cloneUrl: string | undefined, folderName: string): string {
-  const fromUrl = cloneUrl
-    ?.replace(/[?#].*$/, "")
-    .replace(/\/+$/, "")
+  const fromUrl = withoutTrailing(cloneUrl?.split(/[?#]/, 1)[0] ?? "", "/")
     .split(/[/:]/)
     .at(-1)
     ?.replace(/\.git$/, "");
@@ -207,6 +207,10 @@ export function parseProjectIdentity(raw: unknown, at = "project"): ProjectIdent
  * globally unique record ids (a uuid each; the core has no randomness of its own).
  */
 export interface RecordStamp {
+  /**
+   * The project, as the host names it: an opaque id the core only writes down and compares (the node writes its
+   * project id; a server may write the uuid of its project). Never a path or a name the core reads.
+   */
   project: string;
   epoch: number;
   newId: () => string;

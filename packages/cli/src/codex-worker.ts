@@ -28,6 +28,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   type EngineAdapter,
+  type EngineAttachment,
   type EngineEvent,
   type EngineListener,
   type EngineReady,
@@ -56,6 +57,16 @@ import {
   workerPrompt,
   workerWaitCommand,
 } from "./claude-worker";
+import { dataUrlOf, type EngineFileContent, engineFileLine, readEngineFile } from "./engine-files";
+import {
+  liveSessionSkills,
+  sessionSkillCall,
+  sessionSkillsRoot,
+  skillCallAsText,
+  skillFileUnchanged,
+  skillsChangeNote,
+  withSkillsNote,
+} from "./skills/session";
 
 export const CODEX_ENGINE = "codex";
 
@@ -939,6 +950,36 @@ const PORT = /ws:\/\/127\.0\.0\.1:(\d+)/;
 
 const textInput = (said: string): Json[] => [{ type: "text", text: said, text_elements: [] }];
 
+/** A fence longer than any run of backticks in the text, so the text cannot close it. */
+const fenced = (text: string): string => {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+};
+
+/**
+ * A turn's input with a person's files: an image as an image (a data URL of the node's original), a text file's words
+ * in the message, any other file (a PDF too: codex takes none) as a line naming the agent's copy.
+ */
+export async function codexInput(
+  said: string,
+  files?: readonly EngineAttachment[],
+): Promise<Json[]> {
+  if (files === undefined || files.length === 0) return textInput(said);
+  const images: Json[] = [];
+  const lines: string[] = [];
+  for (const file of files) {
+    const read = await readEngineFile(file);
+    const content: EngineFileContent = read.kind === "pdf" ? { kind: "path" } : read;
+    if (content.kind === "image")
+      images.push({ type: "image", url: dataUrlOf(content.mime, content.bytes) });
+    const line = engineFileLine(file, content);
+    lines.push(content.kind === "text" ? `${line}\n\n${fenced(content.text)}` : line);
+  }
+  const words = [said, ...lines].filter((part) => part !== "").join("\n\n");
+  return [...(words === "" ? [] : textInput(words)), ...images];
+}
+
 /** How codex is told the permissions of the session (the contract's table). */
 export function codexApproval(permissions: EngineStart["permissions"]): Json {
   return permissions === "auto"
@@ -970,6 +1011,7 @@ export function codexForeignServersOff(config: unknown): Json {
 export class CodexSdkAdapter implements EngineAdapter {
   readonly engine = CODEX_ENGINE;
   readonly capabilities = CODEX_CAPABILITIES;
+  readonly attachments = true;
 
   constructor(private readonly options: { listenMs?: number; requestMs?: number } = {}) {}
 
@@ -982,6 +1024,10 @@ export class CodexSdkAdapter implements EngineAdapter {
   }
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
+    // The session's skills as kodel wrote them (`docs/skills.md`): read again before a turn only where kodel's record
+    // says it wrote them anew, so a write of the agent there is never taken.
+    const live = await liveSessionSkills(request.skills);
+    const sessionSkills = live?.skills;
     // The token lives here only: the server gets its hash, no file and no environment holds it.
     const token = randomBytes(32).toString("base64url");
     const hash = createHash("sha256").update(token).digest("hex");
@@ -1099,6 +1145,15 @@ export class CodexSdkAdapter implements EngineAdapter {
           capabilities: { experimentalApi: true, requestAttestation: false },
         });
         client.notify("initialized");
+        // The session's skills (`docs/skills.md`): the folder kodel filled is one more root of skills.
+        if (request.skills !== undefined) {
+          // A codex that does not know the method starts without them: a call of one is then its text (`send`).
+          await client
+            .request("skills/extraRoots/set", {
+              extraRoots: [sessionSkillsRoot(request.skills.dir)],
+            })
+            .catch(() => undefined);
+        }
         // A read-only session (a manager) has no sandbox of kodel's around it: the person's servers are turned off
         // only by this list, so a config codex did not give means no thread.
         const config = await client
@@ -1164,37 +1219,74 @@ export class CodexSdkAdapter implements EngineAdapter {
     return {
       pid: child.pid as number,
       ready,
-      send: (said) => {
+      send: (said, files) => {
         const client = rpc;
         const thread = reader.thread;
         if (client === undefined || thread === undefined)
           throw new Error("codex has no thread yet");
-        void client
-          .call("turn/start", {
-            threadId: thread,
-            input: textInput(said),
-            cwd: request.cwd,
-            ...approval,
-            sandboxPolicy: sandbox(),
-            ...(model === undefined ? {} : { model }),
-            ...(effort === undefined ? {} : { effort }),
-          })
-          .then((answer) => {
-            const result = isObject(answer.result) ? answer.result : undefined;
-            const turn =
-              result !== undefined && isObject(result.turn) ? text(result.turn.id) : undefined;
-            if (turn !== undefined && reader.turn === undefined) reader.turn = turn;
-            if (interruptWhenKnown) interruptNow();
-            if (isObject(answer.error) && !gone) {
-              listener.event({
-                type: "error",
-                message: `codex did not start the turn: ${text(answer.error.message) ?? "no reason"}`,
-              });
-              listener.event({ type: "turn.completed", status: "error" });
-            }
+        const start = (items: Json[]): void => {
+          void client
+            .call("turn/start", {
+              threadId: thread,
+              input: items,
+              cwd: request.cwd,
+              ...approval,
+              sandboxPolicy: sandbox(),
+              ...(model === undefined ? {} : { model }),
+              ...(effort === undefined ? {} : { effort }),
+            })
+            .then((answer) => {
+              const result = isObject(answer.result) ? answer.result : undefined;
+              const turn =
+                result !== undefined && isObject(result.turn) ? text(result.turn.id) : undefined;
+              if (turn !== undefined && reader.turn === undefined) reader.turn = turn;
+              if (interruptWhenKnown) interruptNow();
+              if (isObject(answer.error) && !gone) {
+                listener.event({
+                  type: "error",
+                  message: `codex did not start the turn: ${text(answer.error.message) ?? "no reason"}`,
+                });
+                listener.event({ type: "turn.completed", status: "error" });
+              }
+            });
+        };
+        const begin = (note: string | undefined): void => {
+          // `/<name>` of one of the session's skills calls it: codex takes the skill as an input of the turn.
+          const call = sessionSkillCall(said, sessionSkills);
+          if (call !== undefined && (files === undefined || files.length === 0)) {
+            const rest = withSkillsNote(note, call.rest).trim();
+            // codex reads the skill's file itself: changed since kodel wrote it, the text kodel wrote goes instead.
+            start(
+              skillFileUnchanged(call)
+                ? [
+                    { type: "skill", name: call.name, path: call.path },
+                    ...(rest === "" ? [] : textInput(rest)),
+                  ]
+                : textInput(withSkillsNote(note, skillCallAsText(call))),
+            );
+            return;
+          }
+          if (files === undefined || files.length === 0) {
+            start(textInput(withSkillsNote(note, said)));
+            return;
+          }
+          // The holder begins one turn at a time: the files are read, then the turn starts.
+          void codexInput(withSkillsNote(note, said), files).then(start, failed);
+        };
+        const failed = (error: unknown): void => {
+          if (gone) return;
+          listener.event({
+            type: "error",
+            message: `codex did not start the turn: ${(error as Error).message}`,
           });
+          listener.event({ type: "turn.completed", status: "error" });
+        };
+        // A skill a person accepted since the last turn is told to the agent before this one.
+        void (live === undefined ? Promise.resolve(undefined) : live.refresh())
+          .catch(() => undefined)
+          .then((change) => begin(change === undefined ? undefined : skillsChangeNote(change)));
       },
-      steer: async (said) => {
+      steer: async (said, files) => {
         const client = rpc;
         const thread = reader.thread;
         const turn = reader.turn;
@@ -1202,7 +1294,7 @@ export class CodexSdkAdapter implements EngineAdapter {
         const answer = await client.call("turn/steer", {
           threadId: thread,
           expectedTurnId: turn,
-          input: textInput(said),
+          input: await codexInput(said, files),
         });
         return answer.error === undefined;
       },

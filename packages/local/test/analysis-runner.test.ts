@@ -14,6 +14,8 @@ import {
   analyzerEnv,
   analyzeTask,
   claudeAnswer,
+  closedFolders,
+  OPENCODE_ANALYZER_CONFIG,
   opencodeAnswer,
 } from "../src/analysis";
 
@@ -75,7 +77,7 @@ describe("jvar the analyzer's call", () => {
     const files = { prompt: ".kodel-review/prompt.md", out: ".kodel-review/answer.md" };
     expect(analyzerCommand("claude", files, "sonnet", "low")).toBe(
       `claude -p --output-format json --strict-mcp-config --mcp-config '{"mcpServers":{}}' --setting-sources user` +
-        ` --tools Read,Grep,Glob --model 'sonnet' --effort 'low' < '.kodel-review/prompt.md'`,
+        ` --tools Read,Grep,Glob --max-turns 60 --model 'sonnet' --effort 'low' < '.kodel-review/prompt.md'`,
     );
     expect(analyzerCommand("codex", files, "gpt-5", "high")).toBe(
       `codex exec --sandbox read-only --skip-git-repo-check --ephemeral --ignore-rules -c 'mcp_servers={}'` +
@@ -234,5 +236,61 @@ describe("jvar the analyzer's call", () => {
     const dir = repo();
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
     expect(await analysisCommit(dir)).toBe(head);
+  });
+
+  test("jvar_claude_is_denied_the_home_and_state_base", () => {
+    const files = { prompt: "p", out: "o" };
+    const line = analyzerCommand("claude", files, undefined, undefined, [
+      "/Users/me",
+      "/Users/me/.kodel",
+    ]);
+    expect(line).toContain(
+      `--settings '{"permissions":{"deny":["Read(//Users/me/**)","Read(//Users/me/.kodel/**)"]}}'`,
+    );
+    expect(closedFolders("/tmp/copy", "/Users/me/.kodel", "/Users/me")).toContain("/Users/me");
+    // A copy inside the home keeps the home open: the copy must stay readable.
+    expect(closedFolders("/Users/me/tmp/copy", "/Users/me/.kodel", "/Users/me")).not.toContain(
+      "/Users/me",
+    );
+  });
+
+  test("jvar_opencode_gets_kodels_config_only", () => {
+    const env = analyzerEnv(
+      "opencode",
+      { HOME: "/h", XDG_CONFIG_HOME: "/h/.config" },
+      "/s",
+      "/copy/.kodel-review/config",
+    );
+    expect(env.XDG_CONFIG_HOME).toBe("/copy/.kodel-review/config");
+    expect(env.OPENCODE_CONFIG).toBe("/copy/.kodel-review/config/opencode/opencode.json");
+    expect(OPENCODE_ANALYZER_CONFIG.permission).toEqual({
+      edit: "deny",
+      bash: "deny",
+      webfetch: "deny",
+    });
+  });
+
+  test("jvar_codex_answer_through_a_link_is_refused", async () => {
+    const secret = join(mkdtempSync(join(tmpdir(), "jvar-secret-")), "node.json");
+    writeFileSync(secret, "TOKEN");
+    const bin = engine(
+      "codex",
+      `cat >/dev/null; out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done; ln -s '${secret}' "$out"`,
+    );
+    const stateBase = mkdtempSync(join(tmpdir(), "jvar-state-"));
+    const result = await analyzeTask({
+      stateBase,
+      repo: repo(),
+      settings: {
+        ...DEFAULT_ANALYZER_SETTINGS,
+        engine: "codex",
+        model: undefined,
+        effort: undefined,
+      },
+      task: TASK,
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: tmpdir() },
+    });
+    expect(result.outcome).toBe("failed");
+    if (result.outcome === "done") expect(result.text).not.toContain("TOKEN");
   });
 });

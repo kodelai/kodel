@@ -6,11 +6,12 @@
  * Session errors have their own code set, outside the MCP `ERROR_CODES` (which stay pinned).
  */
 
+import { type AutomationRef, automationRefSchema } from "./automations/ids";
 import { isStarted, type Started } from "./origin";
 import { ENGINE_PROFILE_NAME } from "./registry";
 import type { SandboxSettings } from "./sandbox";
-import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
-import { isTerminalSize } from "./session-frames";
+import type { AttachStream, ByeMessage, SdkWelcome, SessionAttachment } from "./session-frames";
+import { isTerminalSize, parseAttachments } from "./session-frames";
 import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
 export const SESSION_FORMAT_VERSION = 2;
@@ -85,6 +86,11 @@ export interface SessionAgent {
    * session of the run (a resume, a question at a gate, a restart) takes it from here, not from the config.
    */
   effort?: Effort;
+  /**
+   * The start of an automation the session works (`docs/automations.md`): its server serves the tools of that start and
+   * no other, and every session that continues the conversation keeps it.
+   */
+  automation?: AutomationRef;
 }
 
 /** An engine's profile name, as the `engines` block spells it. */
@@ -97,7 +103,10 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (typeof agent !== "object" || agent === null || Array.isArray(agent)) {
     return "agent is not an object";
   }
-  const { engine, session, resumes, driver, effort, ...rest } = agent as Record<string, unknown>;
+  const { engine, session, resumes, driver, effort, automation, ...rest } = agent as Record<
+    string,
+    unknown
+  >;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `agent.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -115,6 +124,9 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (driver !== undefined && driver !== "host") return "agent.driver is not host";
   if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
     return "agent.effort is not valid";
+  }
+  if (automation !== undefined && !automationRefSchema.safeParse(automation).success) {
+    return "agent.automation is not valid";
   }
   return undefined;
 };
@@ -197,6 +209,11 @@ export interface SessionSdk {
    * shows them as kodel's (`message.kodel`), before the person's. Never stored beside the spec.
    */
   kodelText?: string;
+  /**
+   * The person's files of the first turn (a conversation continued in a new session): given to the engine with the
+   * prompt as they are with any message, images as images. An input of the holder, never stored.
+   */
+  files?: SessionAttachment[];
   /** A new conversation with this id (the starter chose it), or one to continue; neither for an engine that names its own. */
   session?: string;
   resume?: string;
@@ -230,6 +247,18 @@ export interface SessionSdk {
    * session (TASK-M4CA): the engine never starts kodel's server itself. Absent: the engine's argv says what it starts.
    */
   mcp?: { argv: string[]; env: Record<string, string> };
+  /**
+   * The session's skills (`docs/skills.md`): a folder kodel filled for it (`<dir>/.claude/skills/<name>/`), given to
+   * the engine its own way, and whether the person's own skills stay (`skills.personal` of the project's settings).
+   * `record` is kodel's record of that folder under the state base (what it wrote there, by hash): an adapter that
+   * reads the folder itself during the session takes only what the record names.
+   */
+  skills?: { dir: string; personal: boolean; record?: string };
+  /**
+   * Where the files the agent's tools show the person are kept (`files.shared`): the node's store of chat files
+   * (`<state base>/chat-files`) and the session's id there. Absent: a session with no chat (a run's) shows none.
+   */
+  agent_files?: { root: string; wid: string };
 }
 
 /** The sandbox a session's engine runs in (TASK-M4CA). An input of the holder, never stored. */
@@ -238,7 +267,7 @@ export interface SessionSandbox {
   settings: SandboxSettings;
   /** The node's state base: closed to the engine, but for its private home and its engine's sign-in folder. */
   stateBase: string;
-  /** The working copy the engine may write. */
+  /** The working copy the engine (or a person's shell) may write. */
   area: string;
   /** The person's home folder, closed to the engine; the holder's own `HOME` when absent. */
   homeDir?: string;
@@ -258,12 +287,15 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     prompt,
     personText,
     kodelText,
+    files,
     session,
     resume,
     wake,
     person_first,
     idle_stop_ms,
     mcp,
+    skills,
+    agent_files,
     ...rest
   } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
@@ -285,6 +317,9 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (kodelText !== undefined && typeof kodelText !== "string") {
     return "sdk.kodelText is not a string";
+  }
+  if (files !== undefined && parseAttachments(files) === undefined) {
+    return "sdk.files is not a list of a message's files";
   }
   if (person_first !== undefined && typeof person_first !== "boolean") {
     return "sdk.person_first is not a boolean";
@@ -308,6 +343,33 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (session !== undefined && resume !== undefined)
     return "give at most one of sdk.session or sdk.resume";
+  if (skills !== undefined) {
+    const { dir, personal, record, ...more } = (
+      typeof skills === "object" && skills !== null ? skills : { dir: undefined }
+    ) as Record<string, unknown>;
+    if (typeof dir !== "string" || dir === "" || typeof personal !== "boolean") {
+      return "sdk.skills is not a folder of skills and whether the person's own stay";
+    }
+    if (record !== undefined && (typeof record !== "string" || record === "")) {
+      return "sdk.skills.record is not a file";
+    }
+    if (Object.keys(more).length > 0) return `sdk.skills.${Object.keys(more)[0]} is not known`;
+  }
+  if (agent_files !== undefined) {
+    const { root, wid, ...more } = (
+      typeof agent_files === "object" && agent_files !== null ? agent_files : {}
+    ) as Record<string, unknown>;
+    if (
+      typeof root !== "string" ||
+      !root.startsWith("/") ||
+      typeof wid !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(wid) ||
+      wid.includes("..") ||
+      Object.keys(more).length > 0
+    ) {
+      return "sdk.agent_files is not valid";
+    }
+  }
   if (mcp !== undefined) {
     const { argv, env } = (typeof mcp === "object" && mcp !== null ? mcp : {}) as {
       argv?: unknown;
@@ -376,7 +438,10 @@ export interface SessionSpec {
   worker?: SessionWorker;
   /** Only with `mode: sdk`, and needed by it. Never stored. */
   sdk?: SessionSdk;
-  /** The sandbox of the child (TASK-M4CA); only with `mode: sdk`. Never stored. */
+  /**
+   * The sandbox of the child (TASK-M4CA): an engine (`mode: sdk`), or a person's shell in a workspace (`mode: pty`,
+   * TASK-7GGE). Never stored.
+   */
   sandbox?: SessionSandbox;
 }
 
@@ -436,7 +501,9 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
       return "sdk.engine is not agent.engine";
     }
   } else if (spec.sdk !== undefined) return "sdk needs mode sdk";
-  if (spec.sandbox !== undefined && spec.mode !== "sdk") return "a sandbox needs mode sdk";
+  if (spec.sandbox !== undefined && spec.mode !== "sdk" && spec.mode !== "pty") {
+    return "a sandbox needs mode sdk or pty";
+  }
   if (spec.size !== undefined) {
     if (spec.mode !== "pty") return "size needs mode pty";
     if (!isTerminalSize(spec.size)) return "size is not valid";
@@ -482,6 +549,9 @@ export const STOP_VIAS: readonly StopVia[] = ["manager", "web", "local"];
 export const STOP_BY: Readonly<Record<StopAsker, string>> = { person: "stop", finish: "finish" };
 export const stopAskerOf = (by: string): StopAsker => (by === STOP_BY.finish ? "finish" : "person");
 
+/** What a build of kodel looks like in a session's record: `<version>+<commit>`, never free text. */
+export const BUILD_TEXT_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,79}$/;
+
 export interface SessionStatus {
   state: SessionState;
   exitCode?: number;
@@ -499,6 +569,11 @@ export interface SessionStatus {
   childAlive?: boolean;
   lastOutputAt?: number;
   since?: number;
+  /**
+   * The build of kodel that started the session (`<version>+<commit>`), as its status record keeps it; absent for a
+   * record that names none or one this build does not take for a build (`BUILD_TEXT_PATTERN`).
+   */
+  build?: string;
   /**
    * Only for a session whose holder went away without recording its child's end, with the recorded child gone:
    * what is left of the child's process group could not be looked at (`unread`: the process table, the boot
@@ -730,7 +805,10 @@ export interface SessionListEntry {
   status: SessionStatus;
   /** `pipes`, `pty` or `sdk`, as the record says; absent for an entry that could not be read. */
   mode?: SessionMode;
-  /** The folder an sdk session runs in: the handover of `kodel agent attach` names it. Absent for other modes. */
+  /**
+   * The folder an sdk or a terminal session runs in: the handover of `kodel agent attach` names it, and the node finds
+   * the shells of a workspace by it (TASK-7GGE). Absent for `pipes`.
+   */
   cwd?: string;
   /** The session's `agent` record, when it has one (an older session has none). Never a prompt or an argv. */
   agent?: SessionAgent & { source?: "chosen" | "observed" };
@@ -771,13 +849,24 @@ export interface SessionAdapter {
      * `host`: the host's turn to an sdk session it drives (decision V13): taken only when no turn runs and none
      * waits, else `bytes: 0` and nothing is queued. It is begun as a turn of kodel's, not a person's.
      */
-    opts?: { submit?: boolean; host?: boolean; shown?: string },
+    opts?: {
+      submit?: boolean;
+      host?: boolean;
+      shown?: string;
+      /** Files the person attached (an sdk session whose holder takes them; else the send is refused). */
+      attachments?: SessionAttachment[];
+    },
   ): Promise<{ bytes: number }>;
   /**
    * Only with `capabilities().attach`. A byte stream that speaks the attach frames (`session-frames.ts`) with the
    * session's holder; `NOT_ATTACHABLE` when the session does not run, has no terminal or cannot be reached.
    */
   attach?(id: string): Promise<AttachStream>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session that runs: the byte stream of its holder's socket, for a client
+   * that speaks the sdk frames itself (the screen of a plugin's sidecar, `screen.ts`). It says its own hello.
+   */
+  sdkStream?(id: string): Promise<AttachStream>;
   /** Whether `attach` would connect now, with the reason when not. Never throws for a session that exists. */
   attachable?(id: string): Promise<Attachable>;
   /** Only with `capabilities().sdk`, for an sdk session: ends the turn that runs (nothing when none does). */

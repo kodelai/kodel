@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pull request</title>
+<style>
+/* The live blocks of a github.pr step's card: its pull request, then CI. Drawn on the kit's variables (kit 1), so the
+   page follows the window's light and dark themes. */
+/* The frame's scheme is the window's: a frame whose scheme differs from its page's gets an opaque canvas. */
+:root[data-theme="light"] { color-scheme: light; }
+:root { --pr-merged: #8957e5; --pr-sunk: color-mix(in srgb, var(--k-band) 70%, transparent);
+  --pr-line: color-mix(in srgb, var(--k-line) 75%, var(--k-muted)); }
+:root[data-theme="dark"] { color-scheme: dark; --pr-merged: #a371f7; }
+* { box-sizing: border-box; }
+body { padding: 0; }
+.live { display: grid; gap: 10px; min-width: 0; }
+.muted { color: var(--k-muted); }
+.note { font-size: 12.5px; color: var(--k-muted); }
+.ok { color: var(--k-ok); } .bad { color: var(--k-bad); } .run { color: var(--k-run); } .wait { color: var(--k-wait); }
+.link { color: var(--k-run); cursor: pointer; text-decoration: none; background: none; border: 0; padding: 0; font: inherit; }
+.link:hover { text-decoration: underline; }
+.spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--k-run) 30%, transparent);
+  border-top-color: var(--k-run); animation: spin .9s linear infinite; display: inline-block; vertical-align: -1px; margin-right: 6px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* The pull request */
+.pr { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--pr-line); border-radius: 10px; min-width: 0; }
+.pr-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 14px; min-width: 0; }
+.pr-h .num { font-weight: 600; }
+.pr-h .title { min-width: 0; overflow-wrap: anywhere; }
+.tag { font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--k-line); color: var(--k-muted); white-space: nowrap; }
+.tag.draft { border-style: dashed; }
+.tag.open { color: var(--k-ok); border-color: color-mix(in srgb, var(--k-ok) 50%, transparent); }
+.tag.merged { color: var(--pr-merged); border-color: color-mix(in srgb, var(--pr-merged) 50%, transparent); }
+.tag.closed { color: var(--k-bad); border-color: color-mix(in srgb, var(--k-bad) 50%, transparent); }
+.row { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--k-muted); align-items: center; min-width: 0; }
+.row code { color: var(--k-text); }
+.route { font: 12px var(--k-mono); display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.route b { color: var(--k-text); font-weight: 500; }
+.route .arr { color: var(--k-muted); }
+.end { margin-left: auto; display: inline-flex; gap: 12px; align-items: baseline; white-space: nowrap; }
+.diff { font: 12px var(--k-mono); }
+.diff .a { color: var(--k-ok); } .diff .d { color: var(--k-bad); }
+
+/* CI */
+.ci { display: grid; gap: 6px; min-width: 0; }
+.ci-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.rh { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--k-muted); }
+.rh code { text-transform: none; letter-spacing: 0; background: none; padding: 0; }
+.sum { font-size: 12.5px; color: var(--k-muted); }
+.sum b { font-weight: 500; }
+.ck { border: 1px solid color-mix(in srgb, var(--k-line) 88%, var(--k-muted)); border-radius: 8px; overflow: hidden; min-width: 0; }
+.ck.failed { border-color: color-mix(in srgb, var(--k-bad) 40%, var(--k-line)); }
+.ck.running { border-color: color-mix(in srgb, var(--k-run) 40%, var(--k-line)); }
+.ck-h { display: grid; grid-template-columns: 12px 16px minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center; width: 100%;
+  padding: 7px 10px; background: none; border: 0; font: inherit; text-align: left; color: inherit; }
+.ck-h.can { cursor: pointer; }
+.ck-h.can:hover { background: var(--pr-sunk); }
+.chev { color: var(--k-muted); font-size: 9px; transition: transform .15s; display: inline-block; }
+.ck.open > .ck-h .chev { transform: rotate(90deg); }
+.ic { width: 16px; height: 16px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 700; line-height: 1; }
+.ic.passed { background: var(--k-ok); color: var(--k-band); }
+.ic.failed { background: var(--k-bad); color: var(--k-band); }
+.ic.queued { border: 1.5px dashed var(--k-muted); }
+.ic.running { border: 2px solid color-mix(in srgb, var(--k-run) 30%, transparent); border-top-color: var(--k-run); animation: spin .9s linear infinite; }
+.nm { min-width: 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.nm small { display: block; color: var(--k-muted); font-size: 12px; overflow-wrap: anywhere; }
+.req { font-size: 10.5px; padding: 0 5px; border-radius: 5px; color: var(--k-muted); border: 1px solid var(--k-line); margin-left: 6px; vertical-align: 1px; }
+.tm { font-size: 12px; color: var(--k-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bd { font-size: 12px; padding: 1px 8px; border-radius: 10px; white-space: nowrap; color: var(--k-muted);
+  background: color-mix(in srgb, var(--k-muted) 12%, transparent); }
+.bd.passed { color: var(--k-ok); background: color-mix(in srgb, var(--k-ok) 14%, transparent); }
+.bd.failed { color: var(--k-bad); background: color-mix(in srgb, var(--k-bad) 14%, transparent); }
+.bd.running { color: var(--k-run); background: color-mix(in srgb, var(--k-run) 14%, transparent); }
+.bd.queued { color: var(--k-wait); background: color-mix(in srgb, var(--k-wait) 14%, transparent); }
+.gh { font-size: 12px; color: var(--k-muted); padding: 0 2px; background: none; border: 0; cursor: pointer; font-family: inherit; }
+.gh:hover { color: var(--k-run); }
+.gh[hidden] { display: inline-block; visibility: hidden; }
+.ck-b { border-top: 1px solid var(--k-line); padding: 8px 12px 10px 46px; font-size: 13px; display: grid; gap: 6px; min-width: 0; }
+.out { margin: 0; padding: 8px 10px; background: var(--k-band); border: 1px solid var(--k-line); border-radius: 6px;
+  font: 11.5px/1.45 var(--k-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.group > .ck-b { padding: 6px 8px 8px 30px; }
+</style>
+</head>
+<body>
+<div class="live" id="root"></div>
+<script>
+(async () => {
+  const app = await kodel.connect({ kit: 1 });
+  const root = document.getElementById("root");
+
+  // ── small helpers: every text goes in as text, never as markup ──
+  const h = (tag, attrs, ...kids) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "on") for (const [ev, f] of Object.entries(v)) el.addEventListener(ev, f);
+      else if (k === "class") el.className = v;
+      else el.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const kid of kids.flat()) {
+      if (kid === undefined || kid === null || kid === false || kid === "") continue;
+      el.append(typeof kid === "string" || typeof kid === "number" ? document.createTextNode(String(kid)) : kid);
+    }
+    return el;
+  };
+  const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+  const short = (sha) => (typeof sha === "string" ? sha.slice(0, 7) : "");
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const linkTo = (url, ...kids) =>
+    url ? h("button", { type: "button", class: "link", on: { click: (e) => { e.stopPropagation(); app.openLink(url); } } }, ...kids)
+        : h("span", {}, ...kids);
+  const spinner = () => h("span", { class: "spin" });
+  /** Enter and Space act like a click on a row that opens. */
+  const onKey = (f) => (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    f();
+  };
+  /** A tool's answer: its data, or a failure said in a muted line (never thrown). */
+  async function call(tool, args) {
+    try {
+      const a = await app.callTool(tool, args || {});
+      if (isObj(a) && "data" in a) return { data: a.data };
+      return { error: isObj(a) && typeof a.message === "string" ? a.message : "no answer" };
+    } catch (e) {
+      return { error: String((e?.message) || e) };
+    }
+  }
+
+  // ── what the page knows ──
+  let data;            // ViewData
+  let pr;              // pr_get's pull_request, else the fact
+  let prError;
+  let ci;              // ci_status's data
+  let ciError;
+  let lastKey = "";
+  let lastRead = 0;
+  let reading;
+  let ciAge = 0;       // the max_age_s of the last read of CI: a log opened from it is as old
+  let ciTimer;
+  const opened = new Map();   // check name -> { log, error, loading, timer }
+  const offered = new Set();  // failed checks opened by default once: after that, open and closed are the person's
+  const groups = new Set();   // groups the person opened
+
+  const GREEN = new Set(["success", "neutral", "skipped"]);
+  const stateOf = (c) =>
+    c.status === "completed" ? (GREEN.has(c.conclusion || "") ? "passed" : "failed")
+      : c.status === "in_progress" ? "running" : "queued";
+  const WORD = { passed: "Passed", failed: "Failed", running: "Running", queued: "Queued" };
+  const ICON = { passed: "✓", failed: "✕", running: "", queued: "" };
+
+  function factsOf(d) {
+    const f = { ...(isObj(d?.facts) ? d.facts : {}) };
+    if (isObj(d?.live) && isObj(d.live.facts)) Object.assign(f, d.live.facts);
+    return f;
+  }
+
+  // ── reading GitHub: on a change of the step's data, and again while CI runs ──
+  /**
+   * How old an answer the plugin may give from what it read before: GitHub is read with the node's sign-in, which the
+   * runs use too, and a page is drawn again each time a step opens. A finished run's page takes an old one (a rerun on
+   * the same commit shows within the hour); a page that saw its step change, or follows CI that runs, takes none.
+   */
+  function ages(fresh) {
+    if (fresh) return { pr: 0, ci: 0 };
+    const ended = ["completed", "failed", "canceled"].includes(data?.run?.status);
+    return ended ? { pr: 300, ci: 3600 } : { pr: 60, ci: 60 };
+  }
+
+  async function read(force, fresh) {
+    if (reading) return reading;
+    const now = Date.now();
+    if (!force && now - lastRead < 5000) return;
+    lastRead = now;
+    const age = ages(fresh);
+    ciAge = age.ci;
+    reading = (async () => {
+      const [p, c] = await Promise.all([
+        call("pr_get", { max_age_s: age.pr }),
+        call("ci_status", { max_age_s: age.ci }),
+      ]);
+      if (p.error) prError = p.error;
+      else {
+        prError = undefined;
+        const got = isObj(p.data) ? p.data.pull_request : undefined;
+        if (isObj(got)) pr = got;
+      }
+      if (c.error) ciError = c.error;
+      else {
+        ciError = undefined;
+        const next = isObj(c.data) && Array.isArray(c.data.checks) ? c.data : undefined;
+        if (ci && next && ci.head !== next.head) {
+          // A new commit: the logs open on the old one are of another run of CI.
+          opened.clear();
+        }
+        ci = next;
+      }
+      render();
+      reloadEnded();
+      schedule();
+    })().finally(() => { reading = undefined; });
+    return reading;
+  }
+
+  /** While a check runs and the pull request is open, read CI again every 20 s. */
+  function schedule() {
+    clearTimeout(ciTimer);
+    const going = ci?.checks.some((c) => c.status !== "completed");
+    // At most one read in 30 s, none while the window does not show the page: the node's GitHub sign-in is shared
+    // with the run's own work, which a page must never starve.
+    if (going && (!pr || pr.state === "open"))
+      ciTimer = setTimeout(() => (document.hidden ? schedule() : read(true, true)), 30000);
+  }
+
+  app.onData((d) => {
+    data = d;
+    const f = factsOf(d);
+    if (!isObj(f.pr)) {
+      // No pull request yet: nothing to show.
+      pr = undefined;
+      app.hide();
+      return;
+    }
+    app.show();
+    if (!pr || pr.number !== f.pr.number) pr = { ...f.pr };
+    else pr = { ...pr, ...f.pr };
+    const key = JSON.stringify([f.pr, f.ci, d.step?.status, d.step?.attempt]);
+    render();
+    if (key !== lastKey) {
+      // The first data is the page opening: what the plugin read before will do. A change after it is news.
+      const opening = lastKey === "";
+      lastKey = key;
+      read(true, !opening);
+    }
+  });
+  app.onTheme(() => render());
+
+  // ── the pull request ──
+  function prBlock() {
+    const tag = pr.state === "merged" ? h("span", { class: "tag merged" }, "Merged")
+      : pr.state === "closed" ? h("span", { class: "tag closed" }, "Closed")
+      : pr.draft ? h("span", { class: "tag draft" }, "Draft") : h("span", { class: "tag open" }, "Open");
+    const branch = pr.branch || (data?.run?.repos?.[0]?.branch);
+    const sized = typeof pr.changed_files === "number" && typeof pr.commits === "number";
+    const row = h("div", { class: "row" },
+      branch ? h("span", { class: "route" }, h("b", {}, branch), h("span", { class: "arr" }, "→"), h("b", {}, pr.base || "")) : "",
+      pr.head_sha ? h("span", {}, "at ", h("code", {}, short(pr.head_sha))) : "",
+      sized ? h("span", {}, `${plural(pr.changed_files, "file", "files")} · ${plural(pr.commits, "commit", "commits")}`) : "",
+      h("span", { class: "end" },
+        typeof pr.additions === "number" && typeof pr.deletions === "number"
+          ? h("span", { class: "diff" }, h("span", { class: "a" }, `+${pr.additions}`), " ", h("span", { class: "d" }, `−${pr.deletions}`))
+          : "",
+        linkTo(pr.url, "GitHub ↗")));
+    let merge;
+    if (pr.state === "open") {
+      merge = pr.mergeable === true ? h("span", { class: "ok" }, `✓ No conflicts with ${pr.base}`)
+        : pr.mergeable === false ? h("span", { class: "bad" }, `✕ Conflicts with ${pr.base}`)
+        : h("span", { class: "muted" }, spinner(), "GitHub is checking for conflicts…");
+    }
+    return h("div", { class: "pr" },
+      h("div", { class: "pr-h" }, linkTo(pr.url, h("span", { class: "num" }, `#${pr.number}`)),
+        pr.title ? h("span", { class: "title" }, pr.title) : "", tag),
+      row,
+      merge ? h("div", { class: "row" }, merge) : "",
+      prError ? h("div", { class: "note" }, `Could not read it from GitHub now: ${prError}`) : "");
+  }
+
+  // ── CI ──
+  const ms = (a, b) => {
+    const t = Date.parse(b) - Date.parse(a);
+    return Number.isFinite(t) && t >= 0 ? t : undefined;
+  };
+  function took(t) {
+    if (t === undefined) return "";
+    const s = Math.round(t / 1000);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+    return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+  }
+  function timeOf(c, st) {
+    if (st === "queued") return "";
+    if (st === "running") return c.started_at ? took(ms(c.started_at, new Date().toISOString())) : "";
+    return c.started_at && c.completed_at ? took(ms(c.started_at, c.completed_at)) : "";
+  }
+  /** The log as the tool frames it, without the frame. */
+  const unframe = (log) => String(log || "").replace(/^<ci-output[^>]*>\n?/, "").replace(/\n?<\/ci-output>$/, "");
+
+  async function loadLog(c) {
+    const o = opened.get(c.name) || {};
+    opened.set(c.name, o);
+    o.loading = o.log === undefined;
+    render();
+    const r = await call("ci_logs", { check: c.name, tail: 80, max_age_s: ciAge });
+    // Closed, or closed and opened again, while it was read: this answer is no longer the open one's.
+    if (opened.get(c.name) !== o) return;
+    if (r.error) o.error = r.error;
+    else {
+      o.error = undefined;
+      const one = isObj(r.data) && Array.isArray(r.data.logs) ? r.data.logs[0] : undefined;
+      o.log = one ? unframe(one.log) : "";
+      o.status = one?.status;
+    }
+    o.loading = false;
+    render();
+  }
+  /** GitHub gives a job's log once the job ends: an open check read while it ran is read again when CI says it ended. */
+  function reloadEnded() {
+    for (const [name, o] of opened) {
+      if (o.loading || o.status === undefined || o.status === "completed") continue;
+      const c = ci?.checks.find((x) => x.name === name);
+      if (c?.status === "completed") loadLog(c);
+    }
+  }
+  function toggle(c) {
+    if (opened.has(c.name)) {
+      opened.delete(c.name);
+      render();
+    } else {
+      loadLog(c);
+    }
+  }
+
+  function checkRow(c) {
+    const st = stateOf(c);
+    const can = st !== "queued";
+    const isOpen = opened.has(c.name);
+    const o = opened.get(c.name);
+    const body = isOpen
+      ? h("div", { class: "ck-b" },
+          o.loading ? h("div", { class: "note" }, spinner(), "Reading the log…")
+            : o.error ? h("div", { class: "note" }, `Could not read the log: ${o.error}`)
+            : o.log ? h("pre", { class: "out" }, o.log)
+            : h("div", { class: "note" }, st === "running" ? "No log yet: it comes while the check runs." : "This check left no log."),
+          c.url ? h("div", {}, linkTo(c.url, "The full log ↗")) : "")
+      : "";
+    const el = h("div", { class: `ck ${st}${isOpen ? " open" : ""}` },
+      h("div", { class: `ck-h${can ? " can" : ""}`, role: can ? "button" : undefined, tabindex: can ? "0" : undefined,
+          on: can ? { click: () => toggle(c), keydown: onKey(() => toggle(c)) } : {} },
+        h("span", { class: "chev" }, can ? "▶" : ""),
+        h("span", { class: `ic ${st}` }, ICON[st]),
+        h("span", { class: "nm" }, c.name, c.required ? h("span", { class: "req" }, "required") : "",
+          c.detail ? h("small", {}, c.detail) : ""),
+        h("span", { class: "tm" }, timeOf(c, st)),
+        h("span", { class: `bd ${st}` }, WORD[st]),
+        h("button", { type: "button", class: "gh", title: "Open on GitHub", hidden: !c.url,
+          on: { click: (e) => { e.stopPropagation(); if (c.url) app.openLink(c.url); } } }, "↗")),
+      body);
+    return el;
+  }
+
+  function ciBlock() {
+    if (!ci) {
+      if (ciError) return h("div", { class: "note" }, `Could not read CI from GitHub now: ${ciError}`);
+      return h("div", { class: "note" }, spinner(), "Reading CI…");
+    }
+    const head = h("span", { class: "rh" }, "CI on ", h("code", {}, short(ci.head)));
+    if (ci.checks.length === 0) {
+      return h("div", { class: "ci" }, h("div", { class: "ci-h" }, head,
+        h("span", { class: "sum" },
+          pr && pr.state === "open"
+            ? pr.mergeable === false ? `no CI runs while it conflicts with ${pr.base}` : "no checks yet"
+            : "no checks")));
+    }
+    const n = { passed: 0, failed: 0, running: 0, queued: 0 };
+    for (const c of ci.checks) n[stateOf(c)] += 1;
+    const sum = [];
+    if (n.passed) sum.push(h("b", { class: "ok" }, `${n.passed} passed`));
+    if (n.failed) sum.push(h("b", { class: "bad" }, `${n.failed} failed`));
+    if (n.running) sum.push(h("b", { class: "run" }, `${n.running} running`));
+    if (n.queued) sum.push(h("b", {}, `${n.queued} queued`));
+    const joined = [];
+    sum.forEach((s, i) => { if (i) joined.push(" · "); joined.push(s); });
+
+    const order = { failed: 0, running: 1, queued: 2, passed: 3 };
+    const sorted = [...ci.checks].sort((a, b) =>
+      order[stateOf(a)] - order[stateOf(b)] || Number(b.required) - Number(a.required));
+    // Many green checks nobody requires fold into one row.
+    const quiet = sorted.filter((c) => stateOf(c) === "passed" && !c.required);
+    const fold = quiet.length > 3 && sorted.length > 5;
+    const shown = fold ? sorted.filter((c) => !quiet.includes(c)) : sorted;
+
+    // A failed check opens once by default: the first of them, unless the person closed it.
+    const firstFailed = sorted.find((c) => stateOf(c) === "failed");
+    const key = `${ci.head}:${firstFailed ? firstFailed.name : ""}`;
+    if (firstFailed && pr && pr.state === "open" && !offered.has(key)) {
+      offered.add(key);
+      if (!opened.has(firstFailed.name)) setTimeout(() => loadLog(firstFailed), 0);
+    }
+
+    const rows = shown.map(checkRow);
+    if (fold) {
+      const isOpen = groups.has("quiet");
+      const flip = () => { isOpen ? groups.delete("quiet") : groups.add("quiet"); render(); };
+      rows.push(h("div", { class: `ck group${isOpen ? " open" : ""}` },
+        h("div", { class: "ck-h can", role: "button", tabindex: "0",
+            on: { click: flip, keydown: onKey(flip) } },
+          h("span", { class: "chev" }, "▶"),
+          h("span", { class: "ic passed" }, "✓"),
+          h("span", { class: "nm" }, quiet.map((c) => c.name).join(" · "),
+            h("small", {}, `${quiet.length} more, all passed`)),
+          h("span", { class: "tm" }, ""),
+          h("span", { class: "bd passed" }, "Passed"),
+          h("span", { class: "gh", hidden: true }, "↗")),
+        isOpen ? h("div", { class: "ck-b" }, quiet.map(checkRow)) : ""));
+    }
+    return h("div", { class: "ci" },
+      h("div", { class: "ci-h" }, head, h("span", { class: "sum" }, joined)),
+      rows,
+      ciError ? h("div", { class: "note" }, `Could not read CI from GitHub now: ${ciError}`) : "");
+  }
+
+  function render() {
+    if (!pr) {
+      root.replaceChildren();
+      return;
+    }
+    root.replaceChildren(prBlock(), ciBlock());
+  }
+})();
+</script>
+</body>
+</html>

@@ -3,19 +3,32 @@
   "version": "0.1.0",
   "api": 1,
   "entry": "plugin.ts",
-  "description": "GitHub, bundled with kodel: the issues of the project's repository as tasks, and its pull requests, checks and merges as the code host.",
-  "credentials": ["github"],
-  "network": ["api.github.com"],
+  "title": "GitHub",
+  "description": "Connects Kodel to GitHub: issues become tasks, runs end in pull requests, and agents work with pull requests and CI.",
+  "categories": ["tasks", "tools", "steps", "checks", "ui"],
+  "auth": [{ "name": "github", "provider": "github", "title": "GitHub" }],
+  "permissions": {
+    "network": [
+      "api.github.com",
+      { "option": "api_url" },
+      "*.actions.githubusercontent.com",
+      "*.blob.core.windows.net"
+    ],
+    "push": true,
+    "links": [{ "host": "github.com", "any_path": true }, { "option": "web_host" }]
+  },
   "options": {
     "type": "object",
     "properties": {
       "api_url": {
         "type": "string",
         "format": "url",
+        "title": "GitHub Enterprise API",
         "description": "The API of a GitHub Enterprise server (https://github.example.com/api/v3); api.github.com when not set."
       },
       "web_host": {
         "type": "string",
+        "title": "GitHub Enterprise host",
         "description": "The host of the repositories' remotes on that server (github.example.com); github.com when not set."
       }
     }
@@ -32,5 +45,223 @@
       "query": true
     }
   },
-  "code": { "hosts": ["github.com"] }
+  "code": { "hosts": ["github.com"] },
+  "tools": [
+    {
+      "name": "pr_get",
+      "explicit": true,
+      "read_only": true,
+      "description": "The pull request of your run's branch: number, link, title, state, base, draft, whether it merges, its size (additions, deletions, changed_files, commits) and whether its head is your HEAD. No pull request yet: { pull_request: null }.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
+        }
+      }
+    },
+    {
+      "name": "pr_open",
+      "explicit": true,
+      "per_attempt": 3,
+      "timeout_s": 300,
+      "description": "Push your HEAD to the run's branch and open its pull request. Refused when the branch already has one: use pr_update and pr_push then.",
+      "input": {
+        "type": "object",
+        "required": ["title", "body"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "body": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "base": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "The branch the pull request goes into; the step's base when it names one (another one is refused), else the repository's default branch."
+          },
+          "draft": { "type": "boolean", "description": "Open it as a draft; true when not given." }
+        }
+      }
+    },
+    {
+      "name": "pr_update",
+      "explicit": true,
+      "per_attempt": 10,
+      "description": "Change the title or the description of your run's pull request. A pull request into another branch than the step's base is put back on it; nothing else of it (state, labels) changes.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "body": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      }
+    },
+    {
+      "name": "pr_push",
+      "explicit": true,
+      "per_attempt": 20,
+      "timeout_s": 300,
+      "description": "Push your HEAD to the run's branch (its pull request follows). Refused while the working copy has uncommitted changes.",
+      "input": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "pr_sync_base",
+      "explicit": true,
+      "per_attempt": 5,
+      "timeout_s": 300,
+      "description": "Fetch the base branch of your run as GitHub has it now into your working copy (the node signs in, you need not), for a pull request that conflicts with its base. Changes no file: it answers the commit to merge (git merge --signoff --no-edit <tip>) and the files that will conflict.",
+      "input": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "ci_status",
+      "explicit": true,
+      "read_only": true,
+      "description": "The checks of the code host on your HEAD: name, status, conclusion, whether the branch requires it, when it started and ended, its one line. Answers at once, without waiting.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
+        }
+      }
+    },
+    {
+      "name": "ci_logs",
+      "explicit": true,
+      "read_only": true,
+      "timeout_s": 120,
+      "description": "The tails of the logs of the failed checks on your HEAD (at most 64 KB each); with check, the log of that one check, whatever its state; with tail, only the last lines of each.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "check": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "tail": { "type": "integer", "minimum": 1, "maximum": 500 },
+          "max_age_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub."
+          }
+        }
+      }
+    },
+    {
+      "name": "ci_rerun",
+      "explicit": true,
+      "description": "Run the failed checks of your HEAD again, for a failure your code does not cause; at most twice for one commit.",
+      "input": { "type": "object", "properties": {} }
+    }
+  ],
+  "checks": [
+    {
+      "name": "ci",
+      "description": "CI on the run's HEAD, which its pull request must point at: waits while the checks that count run, passes when they are green.",
+      "timeout_s": 120,
+      "params": {
+        "type": "object",
+        "properties": {
+          "require": {
+            "type": "string",
+            "title": "Green means",
+            "description": "required: the checks the branch requires, when it requires some; all: every check.",
+            "enum": ["required", "all"],
+            "default": "required"
+          },
+          "no_ci": {
+            "type": "string",
+            "title": "A commit with no checks",
+            "enum": ["pass", "fail"],
+            "default": "fail"
+          }
+        }
+      }
+    }
+  ],
+  "steps": [
+    {
+      "name": "pr",
+      "base": "agent",
+      "title": "Pull request",
+      "description": "The agent opens or updates the pull request of the run; the engine checks it points at the run's HEAD, and the check github.ci waits for its CI.",
+      "settings": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "type": "string",
+            "title": "Base branch",
+            "description": "The branch the pull request goes into; the repository's default branch when not set."
+          },
+          "draft": {
+            "type": "boolean",
+            "title": "Open as a draft",
+            "default": true
+          },
+          "wait_ci": {
+            "type": "boolean",
+            "title": "Wait for CI",
+            "description": "Close the step only when CI is green on the run's commit.",
+            "default": true
+          },
+          "max_fix_rounds": {
+            "type": "integer",
+            "title": "Rounds to fix CI",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 3
+          },
+          "ci_require": {
+            "type": "string",
+            "title": "Green means",
+            "enum": ["required", "all"],
+            "default": "required"
+          },
+          "no_ci": {
+            "type": "string",
+            "title": "A commit with no checks",
+            "enum": ["pass", "fail"],
+            "default": "fail"
+          },
+          "language": {
+            "type": "string",
+            "title": "Language of the pull request",
+            "default": "en"
+          }
+        }
+      },
+      "tools": [
+        "self.pr_get",
+        "self.pr_open",
+        "self.pr_update",
+        "self.pr_push",
+        "self.pr_sync_base",
+        "self.ci_status",
+        "self.ci_logs",
+        "self.ci_rerun"
+      ]
+    }
+  ],
+  "step_cards": [
+    {
+      "name": "pr",
+      "title": "Pull request",
+      "html": "ui/pr.html",
+      "kit": 1,
+      "when": { "step_kinds": ["github.pr"] }
+    }
+  ],
+  "run_sections": [
+    {
+      "name": "pr",
+      "title": "Pull requests",
+      "when": { "step_kinds": ["github.pr"] },
+      "builtin": "pull_request"
+    }
+  ]
 }

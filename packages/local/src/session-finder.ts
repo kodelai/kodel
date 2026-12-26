@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { cleanExecutorText, SAFE_SESSION_ID } from "@kodel-ai/pipeline-core";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { SESSION_ENV } from "./executor";
 import { claudeConfigDir, findSessionLog } from "./history/claude-code/locate";
 import { AGENT_ID } from "./history/claude-code/normalize";
