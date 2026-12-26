@@ -4,6 +4,7 @@ export * from "./agent-log-ticker";
 export * from "./analysis";
 export * from "./attach-server";
 export * from "./attachments";
+export * from "./automations";
 export * from "./chat-files";
 export * from "./checkout-sync";
 export * from "./code-runner";

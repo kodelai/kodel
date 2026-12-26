@@ -4,6 +4,7 @@
  * worker, and the interface the loop sees. `claude-worker.ts` is the claude profile behind it, and
  * `worker-launcher-session.ts` the one that starts real sessions; tests give the TUI a fake.
  */
+
 import type { WorkerGone } from "@kodel-ai/node-client";
 import type {
   Effort,
@@ -16,6 +17,7 @@ import type {
   Started,
   StopVia,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
 import type { RunDecision } from "@kodel-ai/pipeline-core/serve";
 
 export type { WorkerGone } from "@kodel-ai/node-client";
@@ -212,6 +214,11 @@ export interface StartSessionInput {
   startedBy?: Started;
   /** The person's files of the first message: the holder gives them to the engine with the first turn. */
   files?: SessionAttachment[];
+  /** The model and the effort an automation names; the config's when absent. */
+  model?: string;
+  effort?: Effort;
+  /** The start of an automation it works. */
+  automation?: AutomationRef;
 }
 
 /** A session started by hand that went to sleep (or was stopped), continued by a person's message. */
@@ -233,6 +240,8 @@ export interface ContinueSessionInput {
   model?: string;
   /** The effort it ran with, as its record says; the config's when absent. */
   effort?: Effort;
+  /** The start of an automation the conversation works, as its record says. */
+  automation?: AutomationRef;
 }
 
 export interface ResumeInput {

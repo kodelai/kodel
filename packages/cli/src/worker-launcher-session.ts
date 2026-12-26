@@ -40,6 +40,7 @@ import type {
   StopVia,
 } from "@kodel-ai/pipeline-core";
 import {
+  AUTOMATION_TOOLS,
   agentProblem,
   BUILD_TEXT_PATTERN,
   effortProblem,
@@ -49,6 +50,7 @@ import {
   SessionError,
   stoppedByPerson,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
 import { agentToolName } from "@kodel-ai/pipeline-core/plugins";
 import { ENDED_BY_SIGNAL, HOST_DRIVES_NOTE } from "@kodel-ai/pipeline-core/serve";
 import { stateLabel } from "./agent-commands";
@@ -240,6 +242,7 @@ function parseAgent(raw: unknown): SessionListEntry["agent"] {
     ...(typeof agent.resumes === "string" ? { resumes: agent.resumes } : {}),
     ...(agent.driver === "host" ? { driver: "host" as const } : {}),
     ...(typeof agent.effort === "string" ? { effort: agent.effort as Effort } : {}),
+    ...(agent.automation === undefined ? {} : { automation: agent.automation as AutomationRef }),
   };
 }
 
@@ -688,15 +691,16 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     driver?: "host";
     /** How hard it reasons: given in every mechanism and kept in its record (PSCR-C1). */
     effort?: Effort;
+    /** The start of an automation it works: in its server's command and in its record. */
+    automation?: AutomationRef;
   }) => {
     const { profile: p, mechanism, settings, conversation, effort } = input;
     // The connectors' tools the project's server may serve (TASK-YX58): the server lists only those of the run's
     // steps and checks every call; an engine with an allow list must still name them.
     const connectorNames = (await deps.connectorTools?.().catch(() => [])) ?? [];
+    const more = [...connectorNames, ...(input.automation === undefined ? [] : AUTOMATION_TOOLS)];
     const allowed =
-      connectorNames.length === 0
-        ? input.allowed
-        : [...new Set([...input.allowed, ...p.allowlist(connectorNames)])];
+      more.length === 0 ? input.allowed : [...new Set([...input.allowed, ...p.allowlist(more)])];
     const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
     const effortRefused = startEffortProblem(p, mechanism, settings, effort);
@@ -723,7 +727,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       : manual !== undefined
         ? {
             ...partsOf(p, mechanism),
-            mcpConfig: p.mcpConfig({ ...server, manual, ...(sdk ? { decideInWindow: true } : {}) }),
+            mcpConfig: p.mcpConfig({
+              ...server,
+              manual,
+              ...(sdk ? { decideInWindow: true } : {}),
+              ...(input.automation === undefined ? {} : { automation: input.automation }),
+            }),
           }
         : partsOf(p, mechanism, runServer);
     const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
@@ -863,6 +872,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
           ...(hostDrives ? { driver: "host" as const } : {}),
           ...(effort === undefined ? {} : { effort }),
+          ...(input.automation === undefined ? {} : { automation: input.automation }),
         },
       },
       input.takeName === undefined ? undefined : { takeName: input.takeName },
@@ -1092,7 +1102,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       prompt: input.text,
       ...(input.files === undefined ? {} : { files: input.files }),
       mechanism,
-      settings: input.settings,
+      settings:
+        input.model === undefined ? input.settings : { ...input.settings, model: input.model },
       allowed,
       conversation:
         p.namesConversation === true
@@ -1102,7 +1113,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       personFirst: true,
       worker: input.worker,
-      ...effortFrom(undefined, input.settings),
+      ...effortFrom(input.effort, input.settings),
+      ...(input.automation === undefined ? {} : { automation: input.automation }),
     });
   };
 
@@ -1147,6 +1159,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       worker: input.worker,
       takeName: input.previous.id,
       ...effortFrom(input.effort, found.settings),
+      ...(input.automation === undefined ? {} : { automation: input.automation }),
     });
   };
 

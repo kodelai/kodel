@@ -4,7 +4,7 @@
  * settings section and a card of a proposal show a value the same way, with the shared controls of `docs/ui.md`.
  */
 import type { SettingControl as Control, SettingValue } from "@kodel-ai/node-client";
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip } from "./settings-frame";
@@ -92,12 +92,17 @@ export function SettingControl(props: SettingControlProps) {
   }
 }
 
-/** A number typed: kept as typed while it is not one yet, given back as a number, or `null` when emptied. */
+/**
+ * A number typed: kept as typed while it is not one yet, given back as a number, or `null` when emptied. What was
+ * typed is shown as long as the value is the one it gave: an effect that copied the value into the text would run
+ * after the next key on a slow machine and put the old number back under it.
+ */
 function NumberField(
   props: SettingControlProps & { control: Extract<Control, { kind: "number" }> },
 ) {
-  const [text, setText] = useState(asText(props.value));
-  useEffect(() => setText(asText(props.value)), [props.value]);
+  const [typed, setTyped] = useState<{ text: string; value: SettingValue } | undefined>(undefined);
+  const text =
+    typed !== undefined && typed.value === props.value ? typed.text : asText(props.value);
   return (
     <input
       id={props.id}
@@ -109,10 +114,10 @@ function NumberField(
       disabled={props.disabled}
       {...PLAIN_TEXT}
       onInput={(e) => {
-        const typed = (e.target as HTMLInputElement).value.trim();
-        setText(typed);
-        if (typed === "") props.onChange(null);
-        else if (/^-?\d+$/.test(typed)) props.onChange(Number(typed));
+        const next = (e.target as HTMLInputElement).value.trim();
+        const value = next === "" ? null : /^-?\d+$/.test(next) ? Number(next) : props.value;
+        setTyped({ text: next, value });
+        if (value !== props.value) props.onChange(value);
       }}
     />
   );
