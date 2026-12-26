@@ -58,7 +58,8 @@ start, says up to when its times are accounted for.
 **Cannot start** is a skipped start whose cause is known before any work: no sign-in of the engine, the skill or the
 project is gone, no model of that name, settings of the engines not committed. The page says the cause and what to do.
 
-**Run now** starts at once, beside one that works, and takes other arguments for a skill. It does not count for the
+**Run now** starts at once with the arguments of the automation and opens the start; the window asks first only when one
+already works, since this makes a second one. It does not count for the
 pause and works while the node, the project or the automation is off. It is refused when the day's budget is reached or
 it cannot start.
 

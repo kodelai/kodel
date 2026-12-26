@@ -936,6 +936,9 @@ export interface WorkerEngine extends Partial<EngineFactsView> {
   models?: ModelChoice[];
   /** When it said them (ms). */
   models_at?: number;
+  /** The model and the effort the project's config names for it: what a session starts with when nothing names another. */
+  model?: string;
+  effort?: Effort;
 }
 
 export interface StartWorkerBody {

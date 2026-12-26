@@ -484,10 +484,9 @@ export interface WinRef {
     | "skill-proposal"
     /** The live screen of a plugin's sidecar (the browser beside an agent), by `screenWinId`. */
     | "screen"
-    /** An automation; `new` or an automation's id for its form; its Run now; a start, `<automation>/<start>`. */
+    /** An automation; `new` or an automation's id for its form; a start, `<automation>/<start>`. */
     | "automation"
     | "automation-form"
-    | "automation-run"
     | "automation-start";
   id: string;
   project?: string;

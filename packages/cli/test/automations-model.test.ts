@@ -20,6 +20,8 @@ import {
   monthWords,
   nextWords,
   pastWords,
+  runsOnOf,
+  runsOnWords,
   sameDraft,
   specOfDraft,
   workWords,
@@ -272,4 +274,39 @@ test("auto1_window_a_form_gives_its_panel_to_what_it_saved", () => {
   const back = replaceRef(openInside(one, panel?.id ?? 0, edit, {}, 900), edit, made);
   expect(panelsOf(back)[0]?.tabs[0]?.trail).toEqual([made]);
   expect(holdsRef(closePanel(back, panel?.id ?? 0), made)).toBe(false);
+});
+
+test("auto1_window_names_the_engine_the_model_and_the_effort_a_start_runs_on", () => {
+  const engines = [
+    {
+      name: "claude",
+      default: true as const,
+      models: [
+        {
+          id: "opus",
+          label: "Opus",
+          default: true as const,
+          efforts: ["low" as const, "high" as const],
+        },
+        { id: "haiku", label: "Haiku" },
+      ],
+    },
+    { name: "codex", ready: false, why: "codex is not signed in" },
+  ];
+  const nothing = { engine: "", model: "", effort: "" };
+  expect(runsOnOf(engines, nothing)).toEqual({ engine: "claude", model: "opus", effort: "high" });
+  expect(runsOnOf(engines, { model: "haiku" })).toEqual({
+    engine: "claude",
+    model: "haiku",
+    effort: "",
+  });
+  // The project's own settings win over what the engine starts with.
+  const [claude] = engines;
+  if (claude === undefined) throw new Error("no engine");
+  expect(runsOnOf([{ ...claude, model: "opus", effort: "low" }], nothing).effort).toBe("low");
+  expect(runsOnOf([{ ...claude, model: "haiku" }], nothing).model).toBe("haiku");
+  // A model that is offered no more stays named, and nothing is made up before the node said.
+  expect(runsOnOf(engines, { engine: "claude", model: "old" }).model).toBe("old");
+  expect(runsOnOf([], nothing)).toEqual(nothing);
+  expect(runsOnWords(runsOnOf(engines, nothing))).toBe("claude · opus · effort high");
 });

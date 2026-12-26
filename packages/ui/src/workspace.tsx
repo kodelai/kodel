@@ -878,7 +878,6 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   screen: "Browser",
   automation: "Automation",
   "automation-form": "Automation",
-  "automation-run": "Automation",
   "automation-start": "Start",
 };
 
@@ -889,7 +888,6 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
   switch (ref.kind) {
     case "automation":
     case "automation-form":
-    case "automation-run":
     case "automation-start": {
       const title = automationTitle(data, ref);
       return { kind, title, tip: title };

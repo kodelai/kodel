@@ -553,8 +553,11 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           : known.signed_in === "no"
             ? `${name} is not signed in: run \`${known.login ?? `kodel agent login ${name}`}\``
             : undefined;
+        const settings = settingsFor(found.engines, name);
         return {
           name,
+          ...(settings?.model === undefined ? {} : { model: settings.model }),
+          ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
           ...(asking.has(name) ? { needs_confirm: true as const } : {}),
           ...(known.login === undefined ? {} : { login: known.login }),
           installed: known.installed,

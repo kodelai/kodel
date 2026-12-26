@@ -3,12 +3,7 @@
  * The form of an automation, the same for a new one and a change. What is typed is kept while the page lives: a panel
  * that is drawn again finds it, and a form with changes is not closed under them.
  */
-import {
-  ApiError,
-  type AutomationView,
-  type ManagerEngine,
-  type WorkerEngine,
-} from "@kodel-ai/node-client";
+import { ApiError, type AutomationView } from "@kodel-ai/node-client";
 import type { ModelChoice } from "@kodel-ai/pipeline-core";
 import { AUTOMATION_ENGINES, WEEKDAYS } from "@kodel-ai/pipeline-core/automations";
 import type { ComponentChildren } from "preact";
@@ -17,6 +12,7 @@ import { messageOf } from "./automation-parts";
 import {
   AUTOMATION_PANEL_EVENT,
   type AutomationDraft,
+  type AutomationEngine,
   type AutomationPanelDetail,
   blankDraft,
   browserZone,
@@ -25,13 +21,13 @@ import {
   draftProblem,
   momentWords,
   otherWords,
+  runsOnOf,
   sameDraft,
   specOfDraft,
   zoneNote,
   zonesOf,
 } from "./automations-model";
 import { useClient } from "./context";
-import { effortsOf } from "./manager-choice";
 import { effortLabel } from "./manager-options";
 import type { NodeData } from "./node-data";
 import { holdsRef, type Layout } from "./panels-model";
@@ -120,17 +116,13 @@ function Seg<T extends string>(props: {
   );
 }
 
-type Engine = Pick<WorkerEngine & ManagerEngine, "name" | "default" | "models"> & {
-  ready?: boolean;
-  why?: string;
-};
-
-function useEngines(as: AutomationDraft["as"], project: string): Engine[] {
+/** The engines a worker of the project, or a manager, can run on; empty until the node said. */
+export function useEngines(as: AutomationDraft["as"], project: string): AutomationEngine[] {
   const api = useClient();
-  const [list, setList] = useState<Engine[]>([]);
+  const [list, setList] = useState<AutomationEngine[]>([]);
   useEffect(() => {
     let gone = false;
-    const read: Promise<Engine[]> =
+    const read: Promise<AutomationEngine[]> =
       as === "manager"
         ? api.managerEngines()
         : project === ""
@@ -243,7 +235,13 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
     forms.delete(id);
     goPanel(ref);
   };
-  const problem = draftProblem(d, data.now, fresh ? undefined : kept.base);
+  // What is shown is what is saved: a start runs on it whatever the project's settings say later.
+  const on = runsOnOf(engines, d);
+  const problem =
+    draftProblem(d, data.now, fresh ? undefined : kept.base) ??
+    (on.model === "" && engines.some((e) => e.name === on.engine && (e.models?.length ?? 0) > 0)
+      ? "Choose a model"
+      : undefined);
   const why = saving
     ? "Saving…"
     : !data.live
@@ -254,7 +252,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
     setSaving(true);
     setError(undefined);
     try {
-      const spec = specOfDraft(d);
+      const spec = specOfDraft({ ...d, ...on });
       const saved =
         rev === undefined
           ? await api.createAutomation(spec, d.enabled)
@@ -295,13 +293,9 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
     }
   };
 
-  const usual = engines.find((e) => e.default === true);
-  const engine = d.engine === "" ? usual : engines.find((e) => e.name === d.engine);
+  const engine = engines.find((e) => e.name === on.engine);
   const models: readonly ModelChoice[] = engine?.models ?? [];
-  const efforts = effortsOf(
-    engine === undefined ? undefined : { ...engine, ready: engine.ready ?? true },
-    d.model === "" ? undefined : d.model,
-  );
+  const efforts = models.find((m) => m.id === on.model)?.efforts ?? [];
   const skill = skills.find((s) => s.agent_name === d.skill);
   const coming = comingOf(d, data.now);
   const projects = data.projects.map((p) => ({ value: p.id, label: p.id }));
@@ -522,7 +516,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
             />
           </Field>
           <Field
-            label={d.as === "manager" ? "Looks after" : "Project"}
+            label="Project"
             {...(d.as === "manager"
               ? {
                   tip: "It reads, keeps tasks and makes proposals. It starts, stops and decides nothing.",
@@ -531,7 +525,7 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
           >
             <Picker
               id={`${pre}-project`}
-              label={d.as === "manager" ? "Looks after" : "Project"}
+              label="Project"
               value={d.project}
               options={[
                 ...(d.as === "manager" ? [{ value: "", label: "All projects" }] : []),
@@ -545,74 +539,52 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
             />
           </Field>
           <div class="au-three">
-            <Field
-              label="Engine"
-              tip={`Default: what the ${d.as === "manager" ? "node's manager" : "project"} uses${
-                usual === undefined ? "" : `, now ${usual.name}`
-              }.`}
-            >
+            <Field label="Engine">
               <Picker
                 id={`${pre}-engine`}
                 label="Engine"
-                value={d.engine}
+                value={on.engine}
+                placeholder="Loading…"
                 options={withKept(
-                  [
-                    { value: "", label: "Default" },
-                    ...engines
-                      .filter((e) => (AUTOMATION_ENGINES as readonly string[]).includes(e.name))
-                      .map((e) => ({
-                        value: e.name,
-                        label: e.name,
-                        ...(e.ready === false && e.why !== undefined ? { note: e.why } : {}),
-                      })),
-                  ],
-                  d.engine,
+                  engines
+                    .filter((e) => (AUTOMATION_ENGINES as readonly string[]).includes(e.name))
+                    .map((e) => ({
+                      value: e.name,
+                      label: e.name,
+                      ...(e.ready === false && e.why !== undefined ? { note: e.why } : {}),
+                    })),
+                  on.engine,
                 )}
                 onChange={(name) => set({ engine: name, model: "", effort: "" })}
               />
             </Field>
-            <Field label="Model">
-              <Picker
-                id={`${pre}-model`}
-                label="Model"
-                value={d.model}
-                options={withKept(
-                  [
-                    { value: "", label: "Default" },
-                    ...models.map((m) => ({ value: m.id, label: m.label ?? m.id })),
-                  ],
-                  d.model,
-                )}
-                {...(models.length > 12 ? { search: "Search" } : {})}
-                onChange={(model) =>
-                  // A model belongs to an engine: picking one under Default names it.
-                  set({
-                    model,
-                    effort: "",
-                    engine: d.engine === "" && model !== "" ? (usual?.name ?? "") : d.engine,
-                  })
-                }
-              />
-            </Field>
-            {efforts.length > 0 || d.effort !== "" ? (
+            {models.length > 0 || on.model !== "" ? (
+              <Field label="Model">
+                <Picker
+                  id={`${pre}-model`}
+                  label="Model"
+                  value={on.model}
+                  placeholder="Choose a model"
+                  options={withKept(
+                    models.map((m) => ({ value: m.id, label: m.label ?? m.id })),
+                    on.model,
+                  )}
+                  {...(models.length > 12 ? { search: "Search" } : {})}
+                  onChange={(model) => set({ engine: on.engine, model, effort: "" })}
+                />
+              </Field>
+            ) : null}
+            {efforts.length > 0 || on.effort !== "" ? (
               <Field label="Effort">
                 <Picker
                   id={`${pre}-effort`}
                   label="Effort"
-                  value={d.effort}
+                  value={on.effort}
                   options={withKept(
-                    [
-                      { value: "", label: "Default" },
-                      ...efforts.map((e) => ({ value: e as string, label: effortLabel(e) })),
-                    ],
-                    d.effort,
+                    efforts.map((e) => ({ value: e as string, label: effortLabel(e) })),
+                    on.effort,
                   )}
-                  onChange={(effort) =>
-                    set({
-                      effort,
-                      engine: d.engine === "" && effort !== "" ? (usual?.name ?? "") : d.engine,
-                    })
-                  }
+                  onChange={(effort) => set({ ...on, effort })}
                 />
               </Field>
             ) : null}
@@ -680,7 +652,9 @@ export function AutomationForm(props: { id: string; data: NodeData }) {
             </Field>
           </details>
         </section>
-        {data.automations?.view.no_sandbox === true && (fresh ? d.enabled : known?.enabled) ? (
+        {d.as === "worker" &&
+        data.automations?.view.no_sandbox === true &&
+        (fresh ? d.enabled : known?.enabled) ? (
           <p class="au-warn" id={`${pre}-nosandbox`}>
             Agents of this node run in no sandbox: this one can change anything you can.
           </p>

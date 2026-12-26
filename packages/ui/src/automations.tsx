@@ -1,7 +1,7 @@
 /** @jsxImportSource preact */
 /**
  * The automations of the node (`docs/automations.md`): their list in the centre, and in a panel one of them with its
- * history, one start with what it left, its Run now and its form.
+ * history, one start with what it left, its form.
  */
 import type {
   AutomationCreatedView,
@@ -11,7 +11,7 @@ import type {
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { savingWords, useSaveArtifact } from "./artifact-screen";
 import { sizeText } from "./attachments";
-import { AutomationForm, Field, goPanel } from "./automation-form";
+import { AutomationForm, useEngines } from "./automation-form";
 import {
   messageOf,
   OutcomeBadge,
@@ -23,7 +23,6 @@ import {
   artifactHash,
   automationFormHash,
   automationHash,
-  automationRunHash,
   badgeOf,
   costWords,
   groupsOf,
@@ -33,12 +32,14 @@ import {
   lineOf,
   MARK_WORDS,
   markOf,
+  modelLabel,
   momentWords,
   moneyWords,
   monthWords,
   nextWords,
   pastWords,
   pausedWords,
+  runsOnOf,
   runsOnWords,
   sessionHash,
   startsWords,
@@ -72,7 +73,6 @@ export const freshAutomations = (data: NodeData, filter: ProjectFilter): number 
 export function automationTitle(data: NodeData, ref: WinRef): string {
   const [id = "", start] = ref.id.split("/");
   if (ref.kind === "automation-form") return id === "new" ? "New automation" : "Edit automation";
-  if (ref.kind === "automation-run") return "Run now";
   const view = data.automations?.view;
   const automation = view?.automations.find((a) => a.id === id);
   if (ref.kind === "automation" || start === undefined) return automation?.name ?? "Automation";
@@ -109,7 +109,7 @@ function OnOff(props: { automation: AutomationView; data: NodeData }) {
         disabled={busy || !data.live}
         {...(data.live ? {} : { title: "No connection" })}
         onChange={(on) => {
-          if (on && a.no_sandbox === true) setAsking(true);
+          if (on && a.run.as === "worker" && a.no_sandbox === true) setAsking(true);
           else void turn(on);
         }}
       />
@@ -304,8 +304,6 @@ export function AutomationPanel(props: { at: WinRef; data: NodeData }) {
   switch (at.kind) {
     case "automation-form":
       return <AutomationForm id={id} data={data} />;
-    case "automation-run":
-      return <RunNow id={id} data={data} />;
     case "automation-start":
       return <StartPanel id={id} start={start} data={data} />;
     default:
@@ -358,6 +356,7 @@ function OnePanel(props: { id: string; data: NodeData }) {
   const [older, setOlder] = useState<{ starts: AutomationStartView[]; more: boolean }>();
   const [busy, setBusy] = useState(false);
   const a = data.automations?.view.automations.find((x) => x.id === id) ?? read.value?.automation;
+  const engines = useEngines(a?.run.as ?? "worker", a?.run.project?.id ?? "");
   if (a === undefined) {
     return (
       <div class="ws-wbody">
@@ -375,6 +374,7 @@ function OnePanel(props: { id: string; data: NodeData }) {
   const last = a.recent.find((s) => s.session !== undefined);
   const next = nextWords(a, data.now);
   const blocked = a.problem !== undefined;
+  const on = runsOnOf(engines, a.run);
   const day = a.limits.budget_day;
   const showOlder = async () => {
     const oldest = starts.at(-1);
@@ -436,10 +436,10 @@ function OnePanel(props: { id: string; data: NodeData }) {
             {startsWords(a.run)}
             {a.run.arguments === undefined ? "" : ` ${a.run.arguments}`}
           </dd>
-          <dt>{a.run.as === "manager" ? "Looks after" : "Project"}</dt>
+          <dt>Project</dt>
           <dd>{a.run.project?.id ?? "All projects"}</dd>
           <dt>Runs on</dt>
-          <dd>{runsOnWords(a.run)}</dd>
+          <dd>{runsOnWords({ ...on, model: modelLabel(engines, on), effort: a.run.effort })}</dd>
           <dt>Next</dt>
           <dd>
             {next.text}
@@ -473,93 +473,83 @@ function OnePanel(props: { id: string; data: NodeData }) {
         <a class="ws-btn" id="ws-automation-edit" href={automationFormHash(id)}>
           Edit
         </a>
-        {blocked || !data.live ? (
-          <button type="button" class="ws-btn primary" id="ws-automation-run" disabled>
-            Run now
-          </button>
-        ) : (
-          <a class="ws-btn primary" id="ws-automation-run" href={automationRunHash(id)}>
-            Run now
-          </a>
-        )}
+        <RunButton
+          id={id}
+          going={a.going !== undefined}
+          data={data}
+          button="ws-automation-run"
+          words="Run now"
+          primary
+          disabled={blocked}
+        />
       </div>
     </>
   );
 }
 
-function RunNow(props: { id: string; data: NodeData }) {
-  const { id, data } = props;
+/** Starts it at once and opens the start; it asks first only when that makes two of them. */
+function RunButton(props: {
+  id: string;
+  /** Another start of it works or waits now. */
+  going: boolean;
+  data: NodeData;
+  button: string;
+  words: string;
+  primary?: boolean;
+  disabled?: boolean;
+}) {
+  const { id, data, button, words } = props;
   const api = useClient();
-  const a = data.automations?.view.automations.find((x) => x.id === id);
-  const [args, setArgs] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | undefined>();
-  if (a === undefined) {
-    return (
-      <div class="ws-wbody">
-        <p class="ws-faint">
-          {data.automations === undefined ? "Loading…" : "This automation is gone."}
-        </p>
-      </div>
-    );
-  }
-  const text = args ?? a.run.arguments ?? "";
-  const going = a.going !== undefined;
+  const [asking, setAsking] = useState(false);
+  const close = useCallback(() => setAsking(false), []);
   const run = async () => {
+    setAsking(false);
     setBusy(true);
-    setError(undefined);
     try {
-      await api.runAutomation(id, a.run.skill === undefined ? undefined : text.trim());
+      const start = await api.runAutomation(id);
       await data.refreshAutomations();
-      goPanel({ kind: "automation-run", id }, { kind: "automation", id });
+      window.location.hash = automationHash(id, start.id);
     } catch (e) {
-      setError(messageOf(e));
+      data.notify(messageOf(e), false);
+    } finally {
       setBusy(false);
     }
   };
-  const budget = a.limits.budget_start;
   return (
     <>
-      <div class="ws-wbody" id="ws-automation-runnow">
-        <div class="au-title">
-          <h2>{a.name}</h2>
-        </div>
-        {going ? (
-          <div class="au-notice">
-            <b>One is running now</b>
-            <p>This starts a second one.</p>
-          </div>
-        ) : null}
-        {a.run.skill === undefined ? null : (
-          <Field label="Arguments" id="ws-runnow-args">
-            <input
-              id="ws-runnow-args"
-              autoComplete="off"
-              value={text}
-              onInput={(e) => setArgs(e.currentTarget.value)}
-            />
-          </Field>
-        )}
-        <p class="ws-faint">
-          Stops after {a.limits.time_minutes} minutes.
-          {budget === undefined ? "" : ` A new turn does not start past ${moneyWords(budget)}.`} The
-          schedule does not change.
-        </p>
-      </div>
-      <div class="au-foot">
-        <span class={`au-why${error === undefined ? "" : " ws-bad"}`} role="status">
-          {error ?? (data.live ? "" : "No connection")}
-        </span>
-        <button
-          type="button"
-          class="ws-btn primary"
-          id="ws-runnow-go"
-          disabled={busy || !data.live}
-          onClick={() => void run()}
+      <button
+        type="button"
+        class={`ws-btn${props.primary === true ? " primary" : ""}`}
+        id={button}
+        disabled={busy || props.disabled === true || !data.live}
+        onClick={() => (props.going ? setAsking(true) : void run())}
+      >
+        {busy ? "Starting…" : words}
+      </button>
+      {asking ? (
+        <Modal
+          title="Start a second one?"
+          onClose={close}
+          actions={
+            <>
+              <button type="button" class="btn" onClick={close}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="btn primary"
+                id={`${button}-go`}
+                onClick={() => void run()}
+              >
+                Start
+              </button>
+            </>
+          }
         >
-          {busy ? "Starting…" : "Run"}
-        </button>
-      </div>
+          <p>One is running now.</p>
+        </Modal>
+      ) : null}
     </>
   );
 }
@@ -835,9 +825,14 @@ function StartPanel(props: { id: string; start: string; data: NodeData }) {
             Stop
           </button>
         ) : automation === undefined ? null : (
-          <a class="ws-btn" id="ws-start-again" href={automationRunHash(id)}>
-            Run again
-          </a>
+          <RunButton
+            id={id}
+            going={automation.going !== undefined}
+            data={data}
+            button="ws-start-again"
+            words="Run again"
+            disabled={automation.problem !== undefined}
+          />
         )}
         {s.session === undefined ? null : (
           <a class="ws-btn primary" id="ws-start-session" href={sessionHash(s.session)}>

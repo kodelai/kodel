@@ -9,6 +9,8 @@ import type {
   AutomationSpec,
   AutomationStartView,
   AutomationView,
+  ManagerEngine,
+  WorkerEngine,
 } from "@kodel-ai/node-client";
 import {
   type AutomationTrigger,
@@ -22,6 +24,7 @@ import {
   WEEKDAYS,
   type Weekday,
 } from "@kodel-ai/pipeline-core/automations";
+import { usualEffort } from "./manager-choice";
 import type { ProjectFilter, WinRef } from "./workspace-model";
 
 // ── addresses and windows ───────────────────────────────────────────────────
@@ -30,8 +33,6 @@ export const automationHash = (id: string, start?: string): string =>
   `#/automation/${encodeURIComponent(id)}${start === undefined ? "" : `/${encodeURIComponent(start)}`}`;
 export const automationFormHash = (id = "new"): string =>
   `#/automation-form/${encodeURIComponent(id)}`;
-export const automationRunHash = (id: string): string =>
-  `#/automation-run/${encodeURIComponent(id)}`;
 export const artifactHash = (id: string, start: string, artifact: string): string =>
   `#/artifact/${[id, start, artifact].map(encodeURIComponent).join("/")}`;
 export const sessionHash = (session: AutomationSessionRef): string =>
@@ -41,13 +42,10 @@ export const sessionHash = (session: AutomationSessionRef): string =>
 
 /** The window an address of an automation opens; nothing for any other address. */
 export function automationWindowOf(hash: string): WinRef | undefined {
-  const at =
-    /^#\/(automation|automation-form|automation-run)\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?$/.exec(hash);
+  const at = /^#\/(automation|automation-form)\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?$/.exec(hash);
   if (at?.[2] === undefined) return undefined;
   if (at[1] !== "automation") {
-    return at[3] === undefined
-      ? { kind: at[1] as "automation-form" | "automation-run", id: at[2] }
-      : undefined;
+    return at[3] === undefined ? { kind: "automation-form", id: at[2] } : undefined;
   }
   return at[3] === undefined
     ? { kind: "automation", id: at[2] }
@@ -207,12 +205,42 @@ export function runsOnWords(run: {
   model?: string | undefined;
   effort?: string | undefined;
 }): string {
-  const said = [
-    run.engine,
-    run.model,
-    run.effort === undefined ? undefined : `effort ${run.effort}`,
-  ].filter((w) => w !== undefined);
-  return said.length === 0 ? "Default" : said.join(" · ");
+  const said = [run.engine, run.model, run.effort ? `effort ${run.effort}` : undefined].filter(
+    (w) => w !== undefined && w !== "",
+  );
+  return said.length === 0 ? "—" : said.join(" · ");
+}
+
+/** An engine as the node lists it, for a worker of a project or for a manager. */
+export type AutomationEngine = Pick<
+  WorkerEngine & ManagerEngine,
+  "name" | "default" | "models" | "model" | "effort"
+> & { ready?: boolean; why?: string };
+
+/** The model as its engine calls it; its id when the engine does not list it. */
+export const modelLabel = (
+  engines: readonly AutomationEngine[],
+  on: { engine: string; model: string },
+): string =>
+  engines.find((e) => e.name === on.engine)?.models?.find((m) => m.id === on.model)?.label ??
+  on.model;
+
+/**
+ * What an automation runs on, by name: what it says itself, else what a session would start with now. Empty where the
+ * node does not know it (yet).
+ */
+export function runsOnOf(
+  engines: readonly AutomationEngine[],
+  run: { engine?: string | undefined; model?: string | undefined; effort?: string | undefined },
+): { engine: string; model: string; effort: string } {
+  const name = run.engine || engines.find((e) => e.default === true)?.name || "";
+  const engine = engines.find((e) => e.name === name);
+  const listed = engine?.models?.find((m) => m.default === true)?.id;
+  const model = run.model || engine?.model || listed || "";
+  const taken = engine?.models?.find((m) => m.id === model);
+  const own = engine?.effort;
+  const usual = own !== undefined && taken?.efforts?.includes(own) ? own : usualEffort(taken);
+  return { engine: name, model, effort: run.effort || usual || "" };
 }
 
 // ── the list ────────────────────────────────────────────────────────────────
