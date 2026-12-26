@@ -171,6 +171,7 @@ import type {
   WorkspacePlace,
   WorkspaceSetupLogView,
   WorkspaceSetupView,
+  WorkspaceTerminalView,
 } from "./contract";
 import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } from "./events";
 
@@ -2041,6 +2042,37 @@ export function createNodeClient(options: NodeClientOptions) {
         `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens/${encodeURIComponent(plugin)}/start`,
         {},
       ).then(() => undefined),
+    /** A person's shells in a workspace (TASK-7GGE), in the order they were opened. */
+    workspaceTerminals: (ws: string, project?: string) =>
+      call<{ terminals: WorkspaceTerminalView[] }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals`,
+      ).then((r) => r.terminals),
+    /** Opens a shell in the workspace's folder and sandbox; its first size is the window's terminal. */
+    openWorkspaceTerminal: (
+      ws: string,
+      size: { cols: number; rows: number } | undefined,
+      project?: string,
+    ) =>
+      call<{ terminal: WorkspaceTerminalView; sandbox: "none" | "disk" | "docker" }>(
+        "POST",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals`,
+        size === undefined ? {} : { cols: size.cols, rows: size.rows },
+      ),
+    /** Stops a shell and forgets it. */
+    closeWorkspaceTerminal: (ws: string, id: string, project?: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals/${encodeURIComponent(id)}`,
+      ).then(() => undefined),
+    /** The path of a shell's WebSocket, with the window's terminal size for its first screen. */
+    workspaceTerminalPath: (
+      ws: string,
+      id: string,
+      size: { cols: number; rows: number },
+      project?: string,
+    ) =>
+      `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals/${encodeURIComponent(id)}/io?cols=${size.cols}&rows=${size.rows}`,
     workspace: (ws: string, project?: string) =>
       call<{ workspace: WorkspacePlace }>(
         "GET",

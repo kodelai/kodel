@@ -468,6 +468,8 @@ export interface WinRef {
     | "workspace"
     | "files"
     | "history"
+    /** The shells of a workspace (TASK-7GGE), by its id. */
+    | "terminal"
     | "wfile"
     | "plugin"
     /** A plugin of the catalog (TASK-Y5R7), by its id: the node's, no project. */

@@ -479,7 +479,13 @@ class DockerSandbox implements ProcessSandbox {
         name,
         execId,
         envFile,
-        ...buildExecArgs({ name, cwd, envFile, command: spec.argv }),
+        ...buildExecArgs({
+          name,
+          cwd,
+          envFile,
+          command: spec.argv,
+          ...(spec.tty === true ? { tty: true } : {}),
+        }),
       ],
       cwd: policy.privateHome,
       // The shim runs on the host: it needs the node's docker client, never the agent's environment.

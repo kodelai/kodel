@@ -47,6 +47,28 @@ export type {
 
 // The workspaces of a project (TASK-WS): the folders the node made for runs and sessions, from its records.
 
+/**
+ * A person's shell in a workspace (TASK-7GGE, `docs/workspaces.md`, "Terminal"): a terminal session of the node in the
+ * workspace's folder and sandbox. Reached as a WebSocket (`…/terminals/{id}/io`).
+ */
+export interface WorkspaceTerminalView {
+  /** The session's id: the address of its socket. */
+  id: string;
+  /** `kt-<id>`, as `kodel agent ls` shows it. */
+  name: string;
+  state: "starting" | "running" | "exited" | "killed" | "lost";
+  /** When it got the state it has (milliseconds). */
+  since?: number;
+  exit_code?: number;
+}
+
+/** What the WebSocket of a shell says as text: its end. The terminal's bytes come as binary messages. */
+export interface WorkspaceTerminalEnd {
+  t: "end";
+  reason: string;
+  exit_code?: number;
+}
+
 /** One workspace, as the project's settings list it. */
 export interface WorkspaceItemView {
   /** The record's id: `ws:<id>` names it in the workspace routes. */

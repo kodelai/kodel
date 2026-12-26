@@ -24,6 +24,7 @@ a file of yours with a strict schema; the commands below rewrite it whole (comme
 ```yaml
 version: 3
 autostart: true                # optional, default true: the node starts the ready tasks of its projects on its own
+terminal: true                 # optional, default true: a person may open a shell in a workspace from the window
 paused: { by: laptop, at: 1796112001000 }  # written by the node: the queue of every project is paused
 executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine

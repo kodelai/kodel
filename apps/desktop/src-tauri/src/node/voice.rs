@@ -24,8 +24,9 @@ use crate::node::remote::{describe, http};
 
 /// The largest message taken from the node, as the node takes from a client.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
-/// How many sockets the window may hold open at once: a talk and one that is ending, and two screens.
-pub const MAX_VOICES: usize = 4;
+/// How many sockets the window may hold open at once: a talk and one that is ending, two screens, and the shells of
+/// the Terminal windows that are shown (one each, TASK-7GGE).
+pub const MAX_VOICES: usize = 8;
 /// How long the upgrade may take.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest head of the node's answer to the upgrade.
@@ -107,6 +108,52 @@ pub fn screen_path_ok(path: &str) -> bool {
         }
         [project, "workspaces", ws, "screen", plugin] => {
             id_ok(project) && workspace_ok(ws) && plugin_ok(plugin)
+        }
+        _ => false,
+    }
+}
+
+/// A person's shell in a workspace (TASK-7GGE, `docs/workspaces.md`, "Terminal"):
+/// `/v1/projects/{id}/workspaces/{ws}/terminals/{term}/io`, with at most the size of the window's terminal as its
+/// query (`?cols=<n>&rows=<n>`). Nothing else of the node is opened this way.
+pub fn terminal_path_ok(path: &str) -> bool {
+    let (path, query) = match path.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path, None),
+    };
+    let number = |v: &str| !v.is_empty() && v.len() <= 4 && v.bytes().all(|b| b.is_ascii_digit());
+    if let Some(query) = query {
+        let Some((cols, rows)) = query.split_once('&') else {
+            return false;
+        };
+        let ok = cols.strip_prefix("cols=").is_some_and(number)
+            && rows.strip_prefix("rows=").is_some_and(number);
+        if !ok {
+            return false;
+        }
+    }
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+            && id != "."
+            && id != ".."
+    };
+    let workspace_ok = |ws: &str| {
+        ["run%3A", "session%3A", "ws%3A"]
+            .iter()
+            .any(|kind| ws.strip_prefix(kind).is_some_and(id_ok))
+    };
+    let Some(rest) = path.strip_prefix("/v1/projects/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        // Not the project's checkout (`main`): no shell opens there (the node refuses one in it by any name).
+        [project, "workspaces", ws, "terminals", term, "io"] => {
+            id_ok(project) && workspace_ok(ws) && id_ok(term)
         }
         _ => false,
     }
@@ -249,10 +296,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 /// The upgrade of the voice's path: over this machine's socket, or to a remote node with the device's credential.
 pub async fn connect(target: &Target, path: &str) -> Result<Box<dyn Io>, CommandError> {
-    if !voice_path_ok(path) && !screen_path_ok(path) {
+    if !voice_path_ok(path) && !screen_path_ok(path) && !terminal_path_ok(path) {
         return Err(CommandError::new(
             NODE_REQUEST_INVALID,
-            "not a path of the node's voice or of a screen",
+            "not a path of the node's voice, of a screen or of a shell",
         ));
     }
     let key = base64_encode(&random_bytes::<16>());
@@ -677,6 +724,36 @@ mod tests {
             "/v1/projects/etude/workspaces/session:w1/screen/browser",
         ] {
             assert!(!screen_path_ok(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn t7gge_only_the_path_of_a_shell_is_opened() {
+        assert!(terminal_path_ok(
+            "/v1/projects/etude/workspaces/run%3Ar_0mx6bhhdd_2nvi/terminals/a_0mxirvoth_xrah/io"
+        ));
+        assert!(terminal_path_ok(
+            "/v1/projects/etude/workspaces/session%3Aw1/terminals/a_0mxirvoth_xrah/io?cols=80&rows=24"
+        ));
+        assert!(terminal_path_ok(
+            "/v1/projects/etude/workspaces/ws%3A1a99276a-6d83-44e9-b114-3cf42d3139ef/terminals/a_0mxirvoth_xrah/io?cols=120&rows=40"
+        ));
+        for path in [
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?cols=120",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?rows=4&cols=4",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?cols=12345&rows=4",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1/io?cols=1&rows=2&x=3",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a_1",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/../io",
+            "/v1/projects/etude/workspaces/run:r1/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/main/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/main/terminals/a_1/io?cols=80&rows=24",
+            "/v1/projects/etude/workspaces/mainx/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/run%3Ar1/terminals/a%2Fb/io",
+            "/v1/projects//workspaces/run%3Ar1/terminals/a_1/io",
+            "/v1/projects/etude/workspaces/run%3Ar1/screen/browser",
+        ] {
+            assert!(!terminal_path_ok(path), "{path}");
         }
     }
 

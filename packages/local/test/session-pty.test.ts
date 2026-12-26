@@ -1536,3 +1536,83 @@ describe("pty holder, a leftover at the socket path", () => {
     }
   });
 });
+
+describe("pty holder, a person's shell in a workspace's sandbox (TASK-7GGE)", () => {
+  const box = (area: string) => ({
+    settings: { mode: "disk" as const, read_paths: [], write_paths: [] },
+    stateBase: join(base, "state"),
+    area,
+  });
+  const fakeSandbox = (calls: string[]) => (given: { area: string }) => ({
+    mode: "disk" as const,
+    capabilities: { isolatesFs: true, isolatesNet: false, limitsResources: false },
+    endpoint: () => ({ listen: "127.0.0.1", connect: "127.0.0.1" }),
+    release: async () => {},
+    hold: async (area: string) => {
+      calls.push(`hold:${area === given.area}`);
+      return {
+        release: async () => {
+          calls.push("release");
+        },
+      };
+    },
+    wrap: (spec: { argv: string[]; cwd: string; env: Record<string, string>; tty?: boolean }) => {
+      calls.push(`wrap:${spec.tty === true}:${spec.argv.join(" ")}`);
+      return { argv: ["sh", "-c", "wrapped"], cwd: spec.cwd, env: { ...spec.env, BOXED: "1" } };
+    },
+  });
+
+  test("tA_pty_7gge_the_shell_runs_wrapped_on_its_terminal_and_holds_the_area_while_it_lives", async () => {
+    const calls: string[] = [];
+    const world = start(
+      { argv: ["sh", "-l"], cwd: base, sandbox: box(base) },
+      { extra: { sandbox: fakeSandbox(calls) as never } },
+    );
+    const spawn = await world.spawned();
+    expect(calls).toEqual(["hold:true", "wrap:true:sh -l"]);
+    expect(spawn.file).toBe("sh");
+    expect(spawn.args).toEqual(["-c", "wrapped"]);
+    expect((spawn.options as { env: Record<string, string> }).env.BOXED).toBe("1");
+    spawn.process.exit(0);
+    expect(await world.done).toBe(0);
+    // let go once, after the child: the last holder of a container takes it away
+    expect(calls).toEqual(["hold:true", "wrap:true:sh -l", "release"]);
+    expect(status()).toMatchObject({ state: "exited", exitCode: 0 });
+  });
+
+  test("tA_pty_7gge_a_sandbox_that_cannot_start_starts_no_shell_and_lets_go_of_the_area", async () => {
+    const calls: string[] = [];
+    const broken = (given: { area: string }) => ({
+      ...fakeSandbox(calls)(given),
+      wrap: () => {
+        throw new Error("sandbox disk: no backend here");
+      },
+    });
+    const world = start(
+      { argv: ["sh", "-l"], cwd: base, sandbox: box(base) },
+      { extra: { sandbox: broken as never } },
+    );
+    expect(await world.done).toBe(1);
+    expect(world.spawns).toEqual([]);
+    expect(world.lines[0]).toContain("HOLDER_BOOT_FAILED:");
+    expect(world.lines[0]).toContain("no backend here");
+    expect(calls).toEqual(["hold:true", "release"]);
+    expect(status()).toMatchObject({ state: "killed", reason: "holder_error" });
+  });
+
+  test("tA_pty_7gge_the_shell_ends_with_its_workspace_folder", async () => {
+    const calls: string[] = [];
+    const area = join(base, "workspace");
+    mkdirSync(area, { recursive: true });
+    const world = start(
+      { argv: ["sh", "-l"], cwd: area, sandbox: box(area) },
+      { extra: { sandbox: fakeSandbox(calls) as never, killGraceMs: 10_000 } },
+    );
+    const spawn = await world.spawned();
+    rmSync(area, { recursive: true, force: true });
+    await eventually(() => spawn.process.kills.includes("SIGTERM"));
+    spawn.process.exit(0, 15);
+    expect(await world.done).toBe(0);
+    expect(calls.at(-1)).toBe("release");
+  });
+});

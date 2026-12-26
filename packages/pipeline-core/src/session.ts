@@ -267,7 +267,7 @@ export interface SessionSandbox {
   settings: SandboxSettings;
   /** The node's state base: closed to the engine, but for its private home and its engine's sign-in folder. */
   stateBase: string;
-  /** The working copy the engine may write. */
+  /** The working copy the engine (or a person's shell) may write. */
   area: string;
   /** The person's home folder, closed to the engine; the holder's own `HOME` when absent. */
   homeDir?: string;
@@ -438,7 +438,10 @@ export interface SessionSpec {
   worker?: SessionWorker;
   /** Only with `mode: sdk`, and needed by it. Never stored. */
   sdk?: SessionSdk;
-  /** The sandbox of the child (TASK-M4CA); only with `mode: sdk`. Never stored. */
+  /**
+   * The sandbox of the child (TASK-M4CA): an engine (`mode: sdk`), or a person's shell in a workspace (`mode: pty`,
+   * TASK-7GGE). Never stored.
+   */
   sandbox?: SessionSandbox;
 }
 
@@ -498,7 +501,9 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
       return "sdk.engine is not agent.engine";
     }
   } else if (spec.sdk !== undefined) return "sdk needs mode sdk";
-  if (spec.sandbox !== undefined && spec.mode !== "sdk") return "a sandbox needs mode sdk";
+  if (spec.sandbox !== undefined && spec.mode !== "sdk" && spec.mode !== "pty") {
+    return "a sandbox needs mode sdk or pty";
+  }
   if (spec.size !== undefined) {
     if (spec.mode !== "pty") return "size needs mode pty";
     if (!isTerminalSize(spec.size)) return "size is not valid";
@@ -800,7 +805,10 @@ export interface SessionListEntry {
   status: SessionStatus;
   /** `pipes`, `pty` or `sdk`, as the record says; absent for an entry that could not be read. */
   mode?: SessionMode;
-  /** The folder an sdk session runs in: the handover of `kodel agent attach` names it. Absent for other modes. */
+  /**
+   * The folder an sdk or a terminal session runs in: the handover of `kodel agent attach` names it, and the node finds
+   * the shells of a workspace by it (TASK-7GGE). Absent for `pipes`.
+   */
   cwd?: string;
   /** The session's `agent` record, when it has one (an older session has none). Never a prompt or an argv. */
   agent?: SessionAgent & { source?: "chosen" | "observed" };
