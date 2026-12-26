@@ -81,6 +81,7 @@ export * from "./task-draft";
 export * from "./task-service";
 export * from "./task-size";
 export * from "./tasks";
+export * from "./telemetry-state";
 export * from "./tool-calls";
 export * from "./tool-calls-record";
 export * from "./tool-roles";

@@ -51,6 +51,7 @@ function run(extra, quiet, tmp) {
 const files = [
   ...testFiles(join(root, "packages")),
   ...testFiles(join(root, "apps")),
+  ...testFiles(join(root, "services")),
   ...testFiles(join(root, "tests")),
 ].map((f) => ({
   path: `.${sep}${relative(root, f)}`,

@@ -58,6 +58,7 @@ export type NodeSection =
   | "connectors"
   | "manager"
   | "voice"
+  | "usage"
   | "kodel"
   | "app";
 
@@ -75,6 +76,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "connectors", label: "Connectors" },
   { id: "manager", label: "Manager" },
   { id: "voice", label: "Voice" },
+  { id: "usage", label: "Usage data" },
   { id: "kodel", label: "Kodel" },
   { id: "app", label: "App" },
 ];

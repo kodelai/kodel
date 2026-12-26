@@ -32,6 +32,7 @@ import { SettingsForm } from "./settings-form";
 import { SectionHead, SettingsFrame } from "./settings-frame";
 import { CATALOG_SECTIONS, NODE_SECTIONS, type NodeSection, nodeSection } from "./settings-menu";
 import { SettingsProposalsSection as ProposalsSection } from "./settings-proposals";
+import { UsageSettingsSection } from "./usage-ui";
 import { VoiceSettingsSection } from "./voice-settings";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -88,6 +89,7 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
         ) : null}
         {section === "manager" ? <ManagerSettingsSection /> : null}
         {section === "voice" ? <VoiceSettingsSection /> : null}
+        {section === "usage" ? <UsageSettingsSection /> : null}
         {section === "kodel" ? <NodeUpdateSection /> : null}
         {section === "app" ? platform.nodeSettings : null}
       </div>

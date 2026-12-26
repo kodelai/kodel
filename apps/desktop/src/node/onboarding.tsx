@@ -5,7 +5,7 @@
  * reached by pairing a node that runs there. The answer is kept in Rust (`node_setup`); a second node is added later
  * from the node switch.
  */
-import { Icon } from "@kodel-ai/ui";
+import { Icon, usage } from "@kodel-ai/ui";
 import { useState } from "preact/hooks";
 import type { NodesAnswer } from "../bridge.ts";
 import { AddNode } from "./add-node.tsx";
@@ -53,6 +53,7 @@ export function Onboarding(props: {
             id="onboarding-local"
             disabled={busy || props.localBlocked !== undefined}
             onClick={() => {
+              usage.step("where", "this_computer");
               setBusy(true);
               setError(undefined);
               props
@@ -82,7 +83,10 @@ export function Onboarding(props: {
                 class="onboarding-way"
                 id="onboarding-pair"
                 disabled={busy}
-                onClick={() => setMode("pair")}
+                onClick={() => {
+                  usage.step("where", "pair");
+                  setMode("pair");
+                }}
               >
                 <span>Connect a running node</span>
                 <span aria-hidden="true">→</span>
@@ -92,7 +96,10 @@ export function Onboarding(props: {
                 class="onboarding-way"
                 id="onboarding-install"
                 disabled={busy}
-                onClick={() => setMode("install")}
+                onClick={() => {
+                  usage.step("where", "install_ssh");
+                  setMode("install");
+                }}
               >
                 <span>Install over SSH</span>
                 <span aria-hidden="true">→</span>

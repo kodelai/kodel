@@ -179,6 +179,7 @@ function EngineSignInDialog(props: {
   const done = flow?.state === "done";
   return (
     <Modal
+      usage="engine_sign_in"
       title={`Sign ${props.engine} in for the sandbox`}
       onClose={props.onClose}
       actions={

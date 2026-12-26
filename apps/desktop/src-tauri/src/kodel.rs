@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
+
 use crate::cli_link::CliLink;
 use crate::error::{CommandError, KODEL_FAILED, KODEL_NOT_FOUND, KODEL_TIMEOUT};
 use crate::node::start::DaemonCommand;
@@ -115,15 +117,28 @@ impl Kodel {
 
     /// Runs `kodel` with `args` and returns what it printed, or why it did not finish well.
     pub async fn run(&self, args: &[&str]) -> Result<Output, CommandError> {
+        self.run_with_input(args, None).await
+    }
+
+    /// Like [`Kodel::run`], with `input` on its standard input.
+    pub async fn run_with_input(
+        &self,
+        args: &[&str],
+        input: Option<String>,
+    ) -> Result<Output, CommandError> {
         let program = self.program.as_ref().ok_or_else(|| {
             CommandError::new(
                 KODEL_NOT_FOUND,
                 format!("kodel was not found: install it, or set {KODEL_ENV}"),
             )
         })?;
-        let child = tokio::process::Command::new(program)
+        let mut child = tokio::process::Command::new(program)
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -134,7 +149,16 @@ impl Kodel {
                     format!("could not start {}: {e}", program.display()),
                 )
             })?;
-        let output = tokio::time::timeout(self.timeout, child.wait_with_output())
+        let stdin = child.stdin.take();
+        // Written while the output is read: a program that answers before it has read all of it blocks neither.
+        let write = async move {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                // A program that ends without reading it says why by its exit code.
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+        };
+        let both = async { tokio::join!(write, child.wait_with_output()).1 };
+        let output = tokio::time::timeout(self.timeout, both)
             .await
             .map_err(|_| {
                 CommandError::new(

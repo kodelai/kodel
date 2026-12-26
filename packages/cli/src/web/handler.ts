@@ -102,6 +102,7 @@ import type { SelfUpdate } from "../node/self-update";
 import type { OverrideAsk } from "../override-run";
 import { plain } from "../plain";
 import type { SkipAsk } from "../skip-run";
+import type { TelemetryService } from "../telemetry/service";
 import type { DecisionRequest } from "../tui/decide";
 import { highlight, languageOf, parseDiff, placeOf } from "../tui/diffview";
 import type {
@@ -172,6 +173,7 @@ import {
   SCOPE,
   SETTINGS_ROUTES,
   STREAM_ROUTES,
+  TELEMETRY_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
   UPLOAD_ROUTES,
@@ -553,6 +555,8 @@ export interface HandlerOptions {
   dictation?: NodeDictation;
   /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
   settings?: SettingsService;
+  /** The usage data of the node (`docs/telemetry.md`); without it its routes answer 404. */
+  telemetry?: Pick<TelemetryService, "status" | "relay" | "forget">;
   /** The skills agents proposed (`docs/skills.md`); without it those routes answer 404. */
   skillProposals?: {
     list(): Promise<SkillProposalView[]>;
@@ -5278,6 +5282,28 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  /** Usage data: no body is logged or kept, and the answer says only whether to go on, try later or stop. */
+  const telemetryRoute = async (key: RouteKey, request: WebRequest): Promise<WebResponse> => {
+    const { telemetry } = options;
+    if (!telemetry) return fail(404, "not_found", "This node collects no usage data.");
+    if (key === "GET /v1/telemetry") {
+      return json(200, { ok: true, usage: await telemetry.status() });
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(request.body ?? "");
+    } catch {
+      return fail(400, "bad_request", "The request is not JSON.");
+    }
+    if (key === "POST /v1/telemetry/events") {
+      return json(200, { ok: true, result: await telemetry.relay(body) });
+    }
+    const id = (body as { install_id?: unknown } | null)?.install_id;
+    return (await telemetry.forget(id))
+      ? json(200, { ok: true })
+      : fail(400, "bad_request", "Name the ID to delete as install_id.");
+  };
+
   const settingsRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -5909,6 +5935,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
       if (SANDBOX_ROUTES.has(key)) return await sandboxRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
+      if (TELEMETRY_ROUTES.has(key)) return await telemetryRoute(key, request);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
       if (key.startsWith("GET /v1/skills/") || key.startsWith("POST /v1/skills/")) {
         return await skillProposalRoute(key, request, device, params);

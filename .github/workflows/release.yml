@@ -228,6 +228,7 @@ jobs:
           fi
       - name: Build
         env:
+          KODEL_RELEASE: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bun run build -- --config "$RUNNER_TEMP/release.json"
@@ -352,6 +353,8 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
       - run: bun run build
+        env:
+          KODEL_RELEASE: "1"
       - run: node scripts/check-artifact.mjs
       - name: Add LICENSE and README to the package
         run: cp LICENSE README.md packages/cli/

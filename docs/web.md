@@ -555,6 +555,8 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
 | `/v1/node/mcp-access` (MCP access: the switch, the groups, the tokens; the switch is changed as the setting `node.mcp.enabled`) | GET | a device |
+| `/v1/telemetry` (the node's usage data, `docs/telemetry.md`) | GET | a device |
+| `/v1/telemetry/events` (a window's events, passed on to kodel's receiver while the node shares), `/v1/telemetry/delete` (asks for the deletion under a window's id) | POST | a device |
 | `/v1/settings` (the settings of the node or a project, `docs/settings.md`), `/v1/settings/proposals`, `/v1/settings/proposals/<id>` | GET | a device |
 | `/v1/settings` (a change, each value from what was shown), `/v1/settings/proposals/<id>/accept`, `/v1/settings/proposals/<id>/discard` | POST | a device |
 | `/v1/node/mcp-tokens` (make one; the secret comes back once), `/v1/node/mcp-tokens/<id>` (change one) | POST | a device |

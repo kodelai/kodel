@@ -639,6 +639,7 @@ function CommentSheet(props: {
   };
   return (
     <Modal
+      usage="gate_comment"
       title="Comment"
       onClose={props.onClose}
       actions={
@@ -710,6 +711,7 @@ function CancelSheet(props: {
     const a = state.answer;
     return (
       <Modal
+        usage={undefined}
         title={a.noop ? "Already canceled" : "Run canceled"}
         onClose={props.onClose}
         actions={
@@ -761,6 +763,7 @@ function CancelSheet(props: {
   const confirming = state.step === "confirm";
   return (
     <Modal
+      usage="run_cancel"
       title="Cancel run"
       onClose={props.onClose}
       actions={
@@ -1190,6 +1193,7 @@ export function RunScreen(props: {
 
       {stopping !== undefined ? (
         <Modal
+          usage="agent_stop"
           title="Stop the agent?"
           onClose={() => setStopping(undefined)}
           actions={
@@ -1225,6 +1229,7 @@ export function RunScreen(props: {
 
       {holding !== undefined ? (
         <Modal
+          usage="run_stop"
           title="Stop the run after its step?"
           onClose={() => setHolding(undefined)}
           actions={
@@ -1632,6 +1637,7 @@ export function RunScreen(props: {
 
       {asking?.step === "reason" ? (
         <Modal
+          usage="gate_decide"
           title="Reject"
           onClose={() => setAsking(undefined)}
           actions={
@@ -1665,6 +1671,7 @@ export function RunScreen(props: {
 
       {asking?.step === "comments" ? (
         <Modal
+          usage="gate_decide"
           title="Approve"
           onClose={() => setAsking(undefined)}
           actions={
@@ -1704,6 +1711,7 @@ export function RunScreen(props: {
 
       {asking?.step === "confirm" ? (
         <Modal
+          usage="gate_decide"
           title={
             asking.decision === "approve"
               ? "Approve"

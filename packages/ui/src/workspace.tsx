@@ -82,6 +82,9 @@ import { TasksTab } from "./tasks";
 import { TerminalPanel } from "./terminal";
 import { ThemeButton } from "./theme";
 import { Toast } from "./ui";
+import { usage } from "./usage";
+import { outcomeOf, panelOf, placeOf } from "./usage-model";
+import { UsageAsk, UsageDetails } from "./usage-ui";
 import { VoiceMark } from "./voice";
 import { WorkspacePanel } from "./where";
 import {
@@ -91,7 +94,6 @@ import {
   workspaceTitle,
 } from "./where-model";
 import { useWide, WIDE_QUERY } from "./wide";
-
 import {
   dotOf,
   fileName,
@@ -242,6 +244,7 @@ function GroupHead(props: {
     <button
       type="button"
       class={props.sub ? "ws-sproj" : "ws-cap"}
+      data-track="sessions_fold"
       id={props.id}
       aria-expanded={!props.folded}
       onClick={props.onToggle}
@@ -288,6 +291,7 @@ function ProjectSwitch(props: {
         type="button"
         id="ws-project"
         class="ws-projbtn"
+        data-track="project_switch"
         aria-haspopup="true"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -429,6 +433,8 @@ function Left(props: {
   route: WsRoute;
   filter: ProjectFilter;
   onFilter: (f: ProjectFilter) => void;
+  /** The question about usage data stands here; a phone has it over the place, where the column is folded. */
+  ask: boolean;
 }) {
   const { data, route } = props;
   const platform = usePlatform();
@@ -498,6 +504,7 @@ function Left(props: {
           <SessionsPending />
         )}
       </div>
+      {props.ask ? <UsageAsk /> : null}
       <div class="ws-sidefoot">
         <div class="ws-footer">
           {platform.sideFooter ?? (
@@ -816,6 +823,12 @@ function Center(props: {
           <AddProject />
         </div>
       );
+    case "usage":
+      return (
+        <div class="ws-view ws-ap-place" id="ws-usage">
+          <UsageDetails onBack={() => history.back()} />
+        </div>
+      );
   }
 }
 
@@ -1074,6 +1087,7 @@ function PhoneBar(props: {
       <button
         type="button"
         class="ws-menubtn"
+        data-track="menu_open"
         id="ws-menu"
         aria-expanded={props.menu}
         aria-label={props.menu ? "Close the menu" : "Open the menu"}
@@ -1143,7 +1157,10 @@ export function Workspace(props: {
   const [chosen, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
   // With no project, only the node's own places open besides adding one.
   const route: WsRoute =
-    props.empty && chosen.kind !== "node-add" && chosen.kind !== "readiness"
+    props.empty &&
+    chosen.kind !== "node-add" &&
+    chosen.kind !== "readiness" &&
+    chosen.kind !== "usage"
       ? { kind: "onboarding" }
       : chosen;
   const [widths, setWidth] = usePanelWidths();
@@ -1491,6 +1508,35 @@ export function Workspace(props: {
     document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
   }, [waiting]);
 
+  // Usage data (`docs/telemetry.md`): the place, the panels that open beside it, and the result of a run once it is seen.
+  const place = placeOf(route);
+  useEffect(() => {
+    if (hasData) usage.tracker.screen(place.screen, place.section);
+  }, [hasData, place.screen, place.section]);
+  const tops = panelsOf(layout).flatMap((p) => p.tabs[p.on]?.trail.at(-1) ?? []);
+  const topsKey = tops.map((r) => `${r.kind} ${r.project ?? ""} ${r.id}`).join("\n");
+  const seenPanels = useRef<Set<string> | undefined>(undefined);
+  useEffect(() => {
+    if (!hasData) return;
+    const keys = topsKey.split("\n");
+    // The panels kept from the last time are not opened by the person now.
+    if (seenPanels.current !== undefined)
+      for (const [i, ref] of tops.entries())
+        if (!seenPanels.current.has(keys[i] ?? "")) usage.tracker.panel(panelOf(ref));
+    seenPanels.current = new Set(keys);
+  }, [hasData, topsKey]);
+  const seenRun = route.kind === "work" ? route.run : route.kind === "run" ? route.id : undefined;
+  const seenOutcome = outcomeOf(
+    seenRun === undefined
+      ? undefined
+      : data?.runs
+          .get(route.kind === "work" ? route.project : (data.project ?? ""))
+          ?.sessions.find((s) => s.id === seenRun)?.status,
+  );
+  useEffect(() => {
+    if (seenRun !== undefined && seenOutcome !== undefined) usage.runResult(seenRun, seenOutcome);
+  }, [seenRun, seenOutcome]);
+
   // A phone's panels put aside stay drawn, out of the screen, so that they slide away and back.
   const right = data !== undefined && layout.cols.length > 0;
   return (
@@ -1518,7 +1564,14 @@ export function Workspace(props: {
           }
         />
       ) : null}
-      <Left data={data} node={props.node} route={route} filter={filter} onFilter={setFilter} />
+      <Left
+        data={data}
+        node={props.node}
+        route={route}
+        filter={filter}
+        onFilter={setFilter}
+        ask={!phone && route.kind !== "usage"}
+      />
       {phone ? null : <Resizer onWidth={setWidth} />}
       <main class="ws-center" aria-label="Place">
         {props.offline && data ? (
@@ -1526,6 +1579,7 @@ export function Workspace(props: {
             {props.offline}
           </div>
         ) : null}
+        {phone && route.kind !== "usage" ? <UsageAsk /> : null}
         {brokenOpen ? (
           <div class="ws-view ws-ap-place">
             <BrokenProject project={brokenOpen} onRemoved={() => setFilter({ all: true })} />

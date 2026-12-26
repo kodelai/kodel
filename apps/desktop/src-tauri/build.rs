@@ -45,6 +45,7 @@ fn main() {
             "forward_tunnel",
             "pick_folder",
             "save_file",
+            "telemetry_relay",
             "ssh_hosts",
             "ssh_probe",
             "ssh_trust_host",

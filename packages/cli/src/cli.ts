@@ -205,6 +205,7 @@ import {
   formatTask,
   formatTaskTable,
 } from "./task-format";
+import { registerTelemetryCommands } from "./telemetry/command";
 import { PAIRING_NO_LIMIT_MS } from "./web/devices";
 import { workerGoneLine, workerRunOf } from "./worker-launcher";
 import { workerStatusOf } from "./worker-launcher-session";
@@ -4024,7 +4025,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 },
               });
             }
+            const { createTelemetry } = await import("./telemetry");
+            const { nodeCollector } = await import("./telemetry/collect");
+            const telemetry = createTelemetry({
+              base,
+              env: environment,
+              collect: nodeCollector({ base, env: environment, mcpFlag: opts.mcp === true }),
+            });
+            telemetry.start();
             const opened = await startNodeWeb(io, {
+              telemetry,
               queue: queueService,
               ...listen,
               ...(pairingTtlMs === undefined ? {} : { pairingTtlMs }),
@@ -4114,6 +4124,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               settings: (await import("./settings-node")).nodeSettingsService({
                 base,
                 voice,
+                telemetry,
                 mcpFlag: opts.mcp === true,
                 github: async () => await github.view(),
                 secretsChanged: async () =>
@@ -6473,6 +6484,20 @@ Examples:
     fail: (message: string): never => {
       throw new UserError(message);
     },
+  });
+  registerTelemetryCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    requireHuman: () => requireHuman(),
+    refuseAgent: () => {
+      if (env.environment?.KODEL_ENGINE !== undefined || env.insideSession?.() === "inside")
+        throw new UserError("this command is the desktop app's; it will not run for an agent");
+    },
+    mustConfirm,
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+    readInput: async () => (await env.readStdin?.()) ?? "",
   });
   registerQueueCommands(program, {
     out: env.out,

@@ -168,6 +168,9 @@ import type {
   WorkspaceTerminalView,
 } from "./contract";
 import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } from "./events";
+import type { UsageBatch } from "./telemetry/schema";
+import type { SendResult } from "./telemetry/tracker";
+import type { UsageView } from "./telemetry/view";
 
 /** How a client proves the device to the node. */
 export type NodeAuth =
@@ -217,6 +220,8 @@ export interface NodeClientOptions {
   EventSource?: EventSourceLike;
   /** Defaults to the global `XMLHttpRequest`; the upload of a file uses it with the cookie, for its progress. */
   XMLHttpRequest?: XhrLike;
+  /** Hears of every call this client makes (`CallObserver`). */
+  observe?: CallObserver;
 }
 
 /** The part of a browser's `XMLHttpRequest` an upload uses. */
@@ -277,6 +282,25 @@ export class ApiError extends Error {
 
 export type { EventHandlers, EventStream };
 
+/** A call that ended, as `observe` is told of it. `body` and `answer` are for reading a choice from, never to be sent on. */
+export interface CallEnded {
+  method: string;
+  path: string;
+  ms: number;
+  ok: boolean;
+  code?: string;
+  /** How many identical writes were folded into this one while it was on its way. */
+  repeats?: number;
+  body?: unknown;
+  answer?: unknown;
+}
+
+/** Hears of every call of a client (the usage data of a window, `telemetry/calls.ts`); it changes nothing of them. */
+export interface CallObserver {
+  started(method: string): void;
+  ended(call: CallEnded): void;
+}
+
 /** The address without its trailing slashes; a loop, not a regular expression, so a long run of them is cheap. */
 function trimSlashes(address: string): string {
   let end = address.length;
@@ -323,11 +347,53 @@ export function createNodeClient(options: NodeClientOptions) {
    * with the next render: the second identical write gets the first one's answer instead of reaching the node again
    * (F31 of the GitHub e2e: a start, a stop, a task made twice).
    */
-  const writing = new Map<string, Promise<unknown>>();
+  const writing = new Map<string, { sent: Promise<unknown>; repeats: number }>();
+
+  /** Tells the observer of a call, whose own failure is never the call's. */
+  async function observed<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    sending: () => Promise<T>,
+    repeats: () => number = () => 0,
+  ): Promise<T> {
+    const { observe } = options;
+    if (observe === undefined) return sending();
+    const tell = (fn: () => void) => {
+      try {
+        fn();
+      } catch {
+        // Nothing of the person's work depends on it.
+      }
+    };
+    const since = Date.now();
+    tell(() => observe.started(method));
+    const ended = (end: { ok: boolean; code?: string; answer?: unknown }) =>
+      tell(() =>
+        observe.ended({
+          method,
+          path,
+          ms: Math.max(0, Date.now() - since),
+          repeats: repeats(),
+          ...(body === undefined ? {} : { body }),
+          ...end,
+        }),
+      );
+    try {
+      const answer = await sending();
+      ended({ ok: true, answer });
+      return answer;
+    } catch (error) {
+      ended({ ok: false, code: error instanceof ApiError ? error.code : "network" });
+      throw error;
+    }
+  }
 
   /** `waitMs`: how long a transport that has a limit of its own waits for the answer (`WAIT_HEADER`). */
   function call<T>(method: string, path: string, body?: unknown, waitMs?: number): Promise<T> {
-    if (method === "GET") return send<T>(method, path, body, waitMs);
+    if (method === "GET") {
+      return observed(method, path, undefined, () => send<T>(method, path, body, waitMs));
+    }
     let key: string;
     try {
       key = JSON.stringify([method, path, body ?? null, waitMs ?? null]);
@@ -336,10 +402,20 @@ export function createNodeClient(options: NodeClientOptions) {
       return Promise.reject(error);
     }
     const going = writing.get(key);
-    if (going !== undefined) return going as Promise<T>;
-    const sent = send<T>(method, path, body, waitMs).finally(() => writing.delete(key));
-    writing.set(key, sent);
-    return sent;
+    if (going !== undefined) {
+      going.repeats++;
+      return going.sent as Promise<T>;
+    }
+    const entry = { sent: undefined as unknown as Promise<T>, repeats: 0 };
+    writing.set(key, entry);
+    entry.sent = observed(
+      method,
+      path,
+      body,
+      () => send<T>(method, path, body, waitMs),
+      () => entry.repeats,
+    ).finally(() => writing.delete(key));
+    return entry.sent;
   }
 
   async function send<T>(
@@ -347,9 +423,11 @@ export function createNodeClient(options: NodeClientOptions) {
     path: string,
     body?: unknown,
     waitMs?: number,
+    keepalive = false,
   ): Promise<T> {
     const res = await doFetch(url(path), {
       method,
+      ...(keepalive ? { keepalive } : {}),
       // The cookie goes along only to the page's own origin, or to the host it names; a token needs no cookie at all.
       credentials: credentials(),
       headers: {
@@ -402,7 +480,15 @@ export function createNodeClient(options: NodeClientOptions) {
    * The bytes of a file to `path` (a route of attached files). The name goes in a header, percent-encoded. A browser
    * with the cookie sends it through `XMLHttpRequest`, which can tell the progress; every other way is `fetch`.
    */
-  async function upload(
+  const upload = (
+    path: string,
+    file: Blob,
+    name: string,
+    opts: UploadOptions,
+  ): Promise<ChatFileView> =>
+    observed("POST", path, undefined, () => sendFile(path, file, name, opts));
+
+  async function sendFile(
     path: string,
     file: Blob,
     name: string,
@@ -911,6 +997,18 @@ export function createNodeClient(options: NodeClientOptions) {
     /** A change made on a settings screen; a key changed since `from` is an `ApiError` `settings_changed` with `changed`. */
     changeSettings: (body: SettingsChangeBody) =>
       call<{ applied: SettingsApplied[] }>("POST", "/v1/settings", body),
+    /**
+     * The usage data of the node (`docs/telemetry.md`). These three are no actions of the person: the observer does not
+     * hear of them.
+     */
+    usage: () => send<{ usage: UsageView }>("GET", "/v1/telemetry").then((r) => r.usage),
+    /** `leaving`: the page closes, and the call outlives it. */
+    sendUsage: (batch: UsageBatch, leaving = false) =>
+      send<{ result: SendResult }>("POST", "/v1/telemetry/events", batch, undefined, leaving).then(
+        (r) => r.result,
+      ),
+    forgetUsage: (installId: string) =>
+      send<{ ok: true }>("POST", "/v1/telemetry/delete", { install_id: installId }),
     settingsProposals: () =>
       call<{ proposals: ProposalView[] }>("GET", "/v1/settings/proposals").then((r) => r.proposals),
     settingsProposal: (id: string) =>

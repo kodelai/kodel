@@ -1482,6 +1482,7 @@ export function Home(props: {
                 key={v}
                 type="button"
                 class="ws-chip"
+                data-track="filter_change"
                 id={`ws-view-${v}`}
                 aria-pressed={view === v}
                 onClick={() => setView(v)}

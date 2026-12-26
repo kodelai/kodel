@@ -56,7 +56,7 @@ This repository adds these rules:
 - Do not run `gate`, `answer`, `ack`, `seal`, `resume`, `migrate`, `run stop`, `run override`, `run skip`, `run cancel`, `run intervene`, `run link`, `pipeline changes apply|discard|restore`, `skill accept`, `skill proposals apply|discard`,
   `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`,
   `daemon stop`, `project add|rm|pause|resume`, `queue add|rm|pin|unpin|hold|release|hold-new|autostart`, `workspace rm|add-repo`, `port link|close|share|unshare`, `project repo add|rm`, `plugin add|update|rm|trust|untrust|grant|policy|options|accept|migrate|install|enable|disable|uninstall`, `plugin sidecar install`, `plugin logins rm`, `plugin dev new|restore`, `secret set|rm`,
-  `connector add|rm|approve|unapprove|grant|revoke`, `dictation command set|clear` or `agent stop|rm|exec|forget-name|attach|start|prune|login`: they
+  `connector add|rm|approve|unapprove|grant|revoke`, `dictation command set|clear`, `telemetry on|off` or `agent stop|rm|exec|forget-name|attach|start|prune|login`: they
   refuse to run without a terminal; the web UI's pairing and token commands, `project add`, `project pause`,
   `project resume`, `plugin add|policy|options`, `plugin update` of a plugin that is not trusted, `plugin grant --off`, `plugin dev new`, `connector add|grant|revoke` and `secret set|rm` ask for no confirmation, and of the
   others all but three ask for a confirmation before they change anything (`agent
@@ -160,7 +160,7 @@ This repository adds these rules:
   `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) and of the update of its own kodel
   (`/v1/node/update`, `docs/daemon.md`, "Updating the node"), of the manager's settings (`/v1/node/manager`, the
   `manager:` block of the registry) and of the settings of the node and its projects (`/v1/settings…`,
-  `docs/settings.md`: every setting, a proposal's accept and discard) are the person's in the same way: never make one, and so
+  `docs/settings.md`: every setting, a proposal's accept and discard) and of the usage data (`/v1/telemetry…`) are the person's in the same way: never make one, and so
   are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`) and of the
   node's voice providers and their keys (`/v1/node/voice…`, `docs/voice.md`); never read or write their files
   (`voice/` and `secrets/voice.json` in the state base) either. So are the calls of the node's sandbox, its sign-ins
@@ -309,13 +309,14 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 
 - `packages/pipeline-core` (`@kodel-ai/pipeline-core`): pure engine (pipeline spec, result checks, run state machine, routing, redaction, error codes, format versions), the `PipelineService`, and the loop of a run (`RunLoop`) with the adapter interfaces a host gives it (`backend.ts`, `docs/run-loop.md`): every host runs that one loop. It also holds the task adapter contract (`tasks.ts`) and the `TaskService`; the `task_*` tools (`mcp/task-tools.ts`) exist only when the config turns tasks on. No file system, process, network or clock access. The subpath `@kodel-ai/pipeline-core/mcp` holds the MCP tool definitions bound to the service (it depends on the MCP SDK; the main entry does not import it). Transport-free: the CLI adds stdio, the server adds HTTP and auth.
 - `packages/local` (`@kodel-ai/local`): local adapters (file state store, process executor, git snapshots, system clock, the `local` task adapter that keeps one YAML file per task in `.kodel/tasks/`), and the bind of the node's unix socket (`node-socket.ts`).
-- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `answer`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run override`, `run skip`, `run cancel`, `run intervene`, `run link`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `skill accept`, `skill proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|pause|resume`, `queue add|rm|pin|unpin|hold|release|hold-new|autostart`, `workspace rm|add-repo`, `port link|close|share|unshare`, `project repo add|rm`, `plugin add|update|rm|trust|untrust|grant|policy|options|accept|migrate|install|enable|disable|uninstall`, `plugin sidecar install`, `plugin logins rm`, `plugin dev new|restore`, `secret set|rm`, `connector add|rm|approve|unapprove|grant|revoke`, `dictation command set|clear`, `agent stop|rm|exec|forget-name|attach|start|prune|login`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
+- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `answer`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run override`, `run skip`, `run cancel`, `run intervene`, `run link`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `skill accept`, `skill proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|pause|resume`, `queue add|rm|pin|unpin|hold|release|hold-new|autostart`, `workspace rm|add-repo`, `port link|close|share|unshare`, `project repo add|rm`, `plugin add|update|rm|trust|untrust|grant|policy|options|accept|migrate|install|enable|disable|uninstall`, `plugin sidecar install`, `plugin logins rm`, `plugin dev new|restore`, `secret set|rm`, `connector add|rm|approve|unapprove|grant|revoke`, `dictation command set|clear`, `telemetry on|off`, `agent stop|rm|exec|forget-name|attach|start|prune|login`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
 - `packages/node-client` (`@kodel-ai/node-client`): the client of a node's API (an address and a way in: the page's cookie or a device token; HTTP and server-sent events) and the contract of its answers (`contract.ts`), which the CLI's server and screens import. No dependency on the CLI; only types of `pipeline-core`.
 - `packages/run-feed` (`@kodel-ai/run-feed`): a run of a pipeline as a person follows it (the rail of steps, the gate that waits, the feed of the agent's session) and the shape a source serves for one run (`contract.ts`). Pure types and functions, no dependency, no rendering and no I/O, shared with Kodel Server's web.
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.
 - `apps/desktop` (`@kodel-ai/desktop`, private): the desktop app, a Tauri 2 shell in Rust (`src-tauri/`) around the `kodel` CLI, with a TypeScript frontend. Rust owns only the window and the system services; the logic stays in `kodel` (`docs/desktop.md`).
 - `plugins/`: the plugins bundled with kodel (`github`: GitHub issues as tasks and the code host; `browser`: a browser beside the agent, its sidecar loading Playwright from the install the person makes), plain erasable TypeScript with no imports at run time; the build copies them to `dist/plugins/` with each entry turned into JavaScript, since Node strips no types under `node_modules` (`docs/plugins.md`).
+- `services/telemetry` (`@kodel-ai/telemetry`, private): the receiver of usage data, a Cloudflare Worker over D1, with its reports (`docs/telemetry.md`).
 - `adapters/`: per-agent pieces (MCP config writers, deny rules, driver prompts). `skills/`: agent-facing skills.
 - `tests/e2e`, `tests/agents`: end-to-end and real-agent scenarios. `tests/pty`: terminal sessions against the built artifact on a real PTY; they skip, with a printed reason, where none can be opened (`KODEL_REQUIRE_PTY=1` makes a skip a failure). `fixtures/formats/`: golden fixtures per format version.
 
@@ -377,6 +378,37 @@ revisit the decision instead of bending the test.
 - Errors: `KodelError` with a stable string code (see the error codes in the MCP contract); tools return `{ok:false, code, message}` rather than throwing.
 - Keep dependencies minimal and justify each new one in the PR description. Licenses must be compatible with Apache-2.0.
 - Keep comments rare and about *why*, not *what*. Match the style of the surrounding code.
+
+## Usage data
+
+What people use, leave unused and stumble on is read from usage data (`docs/telemetry.md`), so a change a
+person can see or use is not done until it is covered. In the same change:
+
+- **A new screen, panel or settings section** has an id in the list of screens.
+- **A new `POST` or `DELETE` route** has an action name, or is marked `not_counted` with the reason.
+- **A route taken as a WebSocket, an upload or a command of the desktop app** has a name in its own list: the client
+  does not see them as actions.
+- **A control that calls no route** (a tab, a filter, Copy) has a `data-track` id from the list of controls.
+- **A dialog or a wizard** reports that it opened and how it closed: `done` or `cancelled`.
+- **A new error the person can see** has a stable code; the event carries the code, never the message.
+- **A new kind of step, check, engine, plugin of ours or automation** is counted in `daily_summary`; one that is not ours
+  is sent as `other`, never by its name.
+
+The plan of a task says which question the new events answer ("do people find it", "where do they stop"), or
+that it adds none and why. An event that answers no question is not added.
+
+Values come from closed lists. Never put into an event: code, prompts, text of tasks, messages or errors, paths,
+names of projects, repositories, branches, pipelines or other people's plugins, addresses, or anything typed by a
+person. Do not add a free-text field to get around this.
+
+- An event or a property is renamed by adding a new one; the meaning of a sent one never changes.
+- A new kind of data, purpose or recipient needs a new consent version: ask the person first.
+- The collector is deployed before the client that sends a new event or value: it drops what it does not know.
+- A new feature of the CLI, the TUI or an MCP tool is not counted yet; say so in the plan of the task.
+- Never write `<state base>/telemetry/` by hand.
+- Tests and local builds send nothing. Do not run `kodel telemetry on|off`: it is the person's command. A manager
+  may propose the setting (`settings_propose_change`); the person accepts it.
+- `docs/telemetry.md` is made from the code: run its script, do not edit it by hand.
 
 ## Commands
 

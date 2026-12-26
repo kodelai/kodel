@@ -3,6 +3,7 @@
  * node never sees them. Each one maps to what the window already keeps.
  */
 import type { SettingValue } from "@kodel-ai/node-client";
+import { usage } from "./usage";
 import { readPrefs, writePrefs } from "./voice-settings-model";
 
 interface DeviceSetting {
@@ -16,6 +17,13 @@ const DEVICE: Readonly<Record<string, DeviceSetting>> = {
     read: () => !readPrefs().hidden,
     write: (value) => {
       writePrefs({ hidden: value !== true });
+    },
+  },
+  "app.telemetry.activity": {
+    read: () => usage.appOn(),
+    write: (value) => {
+      // On the desktop with its own node the node's line of the same proposal is the one answer for both.
+      if (usage.view?.single !== true) void usage.decideApp(value === true).catch(() => undefined);
     },
   },
 };

@@ -750,6 +750,7 @@ function RegistrySignIn(props: { host: string; onClose(signed?: RegistryView): v
   const [error, setError] = useState<string | undefined>(undefined);
   return (
     <Modal
+      usage="registry_sign_in"
       title="Sign in to a registry"
       onClose={() => props.onClose()}
       actions={
