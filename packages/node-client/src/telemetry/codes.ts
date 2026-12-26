@@ -156,6 +156,39 @@ export const API_CODES = [
   "worktrees_unknown",
 ] as const;
 
+/** Why a start, a restart or a stop of an agent was refused inside an answer: `why`, or the closer `code` beside it. */
+export const REFUSAL_CODES = [
+  "agent_failed",
+  "agent_unreadable",
+  "alive",
+  "already_stopped",
+  "blocked",
+  "busy",
+  "conflict",
+  "connectors",
+  "done",
+  "engine_not_found",
+  "engine_not_signed_in",
+  "engine_too_old",
+  "folder_not_trusted",
+  "foreign_checkout",
+  "full",
+  "has_run",
+  "identity_unknown",
+  "no_agent",
+  "no_lock",
+  "no_pipeline",
+  "not_gone",
+  "not_ready",
+  "not_started",
+  "not_stopped",
+  "run_over",
+  "sandbox_not_signed_in",
+  "starting",
+  "unknown_run",
+  "waiting",
+] as const;
+
 /** The codes of the desktop app (`apps/desktop/src-tauri/src/error.rs`) and of its window. */
 export const APP_CODES = [
   "API_MISMATCH",
@@ -204,5 +237,5 @@ export const APP_CODES = [
 
 /** Every code an event may carry; one that is not here is sent as `other`. */
 export const CODES: readonly string[] = [
-  ...new Set([...API_CODES, ...ERROR_CODES, ...APP_CODES, "other"]),
+  ...new Set([...API_CODES, ...REFUSAL_CODES, ...ERROR_CODES, ...APP_CODES, "other"]),
 ];

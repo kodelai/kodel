@@ -74,6 +74,7 @@ import { projectSkills } from "./skills";
 import {
   type AskInput,
   type ContinueSessionInput,
+  type PreflightCode,
   type PreflightInput,
   type PreflightResult,
   type RestartInput,
@@ -1164,7 +1165,11 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   };
 
   const preflight = async (input: PreflightInput): Promise<PreflightResult> => {
-    const refuse = (reason: string): PreflightResult => ({ ok: false, reason });
+    const refuse = (reason: string, code?: PreflightCode): PreflightResult => ({
+      ok: false,
+      reason,
+      ...(code === undefined ? {} : { code }),
+    });
     if (deps.platform === "win32") return refuse("agents are not supported on Windows yet");
     // First of the project's own conditions: a worker whose server would not start has no kodel tool.
     try {
@@ -1204,7 +1209,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     const program = workerProgramOf(profile, found.settings, mechanism);
     // A program given by its path is the person's committed choice; a bare name is looked up.
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
-      return refuse(`${program} was not found on PATH`);
+      return refuse(`${program} was not found on PATH`, "engine_not_found");
     }
     // Nobody waits on an unattended start's answer to a probe made a moment ago (the node's readiness has just
     // asked the same): it is taken as it was. A start a person watches asks again.
@@ -1213,10 +1218,11 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       sdkVersionProblem(profile, mechanism, program, probeWith),
       profile.authProbe(probeWith, deps.clock, deps.probeTimeoutMs),
     ]);
-    if (tooOld !== undefined) return refuse(tooOld);
+    if (tooOld !== undefined) return refuse(tooOld, "engine_too_old");
     if (auth.known && !auth.loggedIn) {
       return refuse(
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
+        "engine_not_signed_in",
       );
     }
     // An agent in the sandbox signs in with what the person gave it there (`kodel agent login`): without it the start
@@ -1236,6 +1242,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         // The command goes as a field of its own: the window copies that, never a piece of the sentence.
         return {
           ok: false,
+          code: "sandbox_not_signed_in",
           reason: `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
           ...(/^[a-z0-9-]+$/.test(profile.name)
             ? { command: `kodel agent login ${profile.name}` }
@@ -1254,6 +1261,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         input.pipelineProblem === undefined
           ? "no pipeline loads"
           : `no pipeline loads: ${input.pipelineProblem}`,
+        "no_pipeline",
       );
     }
     const notes = found.note === undefined ? [] : [found.note];
@@ -1270,6 +1278,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         if (input.unattended === true) {
           return refuse(
             `${ask}, and nobody is there to answer: start ${profile.program} in the project root once and accept, or start the task yourself`,
+            "folder_not_trusted",
           );
         }
         notes.push(`${ask}: open the agent and answer it`);

@@ -7,12 +7,18 @@ import {
   APP_CODES,
   BUILTIN_PLUGINS,
   CHECK_KINDS,
+  endOf,
+  REFUSAL_CODES,
   ROUTE_ACTIONS,
   SOCKET_ACTIONS,
   STEP_KINDS,
 } from "@kodel-ai/node-client/telemetry";
 import { defaultRegistry } from "@kodel-ai/pipeline-core";
+import type { ManualRestartWhy } from "../src/manual-restart";
+import type { ManualRefusalWhy } from "../src/manual-start";
+import type { ManualStopWhy } from "../src/manual-stop";
 import { routeKey, SCOPE, UPGRADE_ROUTES } from "../src/web/scope";
+import type { PreflightCode } from "../src/worker-launcher";
 
 const root = join(import.meta.dir, "../../..");
 
@@ -58,4 +64,46 @@ test("telemetry_every_error_code_of_the_node_and_the_app_is_in_the_list", () => 
   expect(app.length).toBeGreaterThan(20);
   const listed = new Set<string>(APP_CODES);
   expect(app.filter((c) => !listed.has(c))).toEqual([]);
+});
+
+test("telemetry_every_reason_a_start_a_restart_or_a_stop_is_refused_for_is_in_the_list", () => {
+  // The compiler keeps the table complete: a new reason does not type-check until it is named here.
+  const reasons: Record<ManualRefusalWhy | ManualRestartWhy | ManualStopWhy | PreflightCode, true> =
+    {
+      agent_failed: true,
+      agent_unreadable: true,
+      alive: true,
+      already_stopped: true,
+      blocked: true,
+      busy: true,
+      conflict: true,
+      connectors: true,
+      done: true,
+      engine_not_found: true,
+      engine_not_signed_in: true,
+      engine_too_old: true,
+      folder_not_trusted: true,
+      foreign_checkout: true,
+      full: true,
+      has_run: true,
+      identity_unknown: true,
+      no_agent: true,
+      no_lock: true,
+      no_pipeline: true,
+      not_gone: true,
+      not_ready: true,
+      not_started: true,
+      not_stopped: true,
+      run_over: true,
+      sandbox_not_signed_in: true,
+      starting: true,
+      unknown_run: true,
+      waiting: true,
+    };
+  expect(Object.keys(reasons).sort()).toEqual([...REFUSAL_CODES].sort());
+  const refused = { status: "refused", why: "not_ready", reason: "acme" };
+  expect(endOf({ step: "done", result: refused }).refused).toBe("not_ready");
+  expect(endOf({ result: { ...refused, code: "sandbox_not_signed_in" } }).refused).toBe(
+    "sandbox_not_signed_in",
+  );
 });

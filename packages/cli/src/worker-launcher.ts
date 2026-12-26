@@ -137,11 +137,20 @@ export interface WorkerProgress {
 }
 
 /** `note`: something the starter is told once though the start may go on. */
+/** Why no agent can start, for the refusals people run into; the others carry words only. */
+export type PreflightCode =
+  | "engine_not_found"
+  | "engine_not_signed_in"
+  | "engine_too_old"
+  | "folder_not_trusted"
+  | "no_pipeline"
+  | "sandbox_not_signed_in";
+
 export type PreflightResult =
   /** `engines`: every engine a new agent can be started with here, the default first. */
   | { ok: true; note?: string; engines?: string[] }
   /** `command`: the command of the person's that lifts the refusal, when one does (`kodel agent login <engine>`). */
-  | { ok: false; reason: string; command?: string };
+  | { ok: false; reason: string; command?: string; code?: PreflightCode };
 
 export interface PreflightInput {
   /** `decisions.dialog` of the project config: a background agent cannot answer a dialog. */
