@@ -65,7 +65,11 @@ describe("the home", () => {
 
   it("opens the run of a card with no task", async () => {
     await column("running").$('[data-card="r-work"] .ws-cmain').click();
-    await expect($(".ws")).toHaveAttribute("data-route", "run");
+    // One screen for a run (TASK-PSJR): its feed in the centre; the window of the run it opens beside is closed.
+    await expect($(".ws")).toHaveAttribute("data-route", "work");
+    await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-work");
+    const run = $('[data-window="run:r-work"]');
+    if (await run.isExisting()) await run.$(".ws-wx").click();
     await browser.execute(() => {
       location.hash = "#/";
     });

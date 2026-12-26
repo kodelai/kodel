@@ -18,12 +18,15 @@ import {
   type AttachStream,
   BUILD_TEXT_PATTERN,
   type ByeMessage,
+  CALL_BODIES_DIR,
+  type CallBody,
   type CardNote,
   type CardShow,
   checkCardNote,
   checkCardShow,
   createFrameDecoder,
   DEFAULT_START_GRACE_MS,
+  decodeCallBody,
   decodeEvents,
   deriveStatus,
   EFFORTS,
@@ -42,6 +45,7 @@ import {
   FRAME,
   type Frame,
   foldSessionName,
+  isCallBodyId,
   isLocalSessionId,
   isTerminalState,
   leftoverInstruction,
@@ -1318,6 +1322,27 @@ export class PipesSessionAdapter implements SessionAdapter {
     const read = decodeEvents(text);
     if (!read.ok) throw new SessionError("NEWER_FORMAT", `session ${id}: ${read.why}`);
     return read.events.filter((event) => event.seq > from);
+  }
+
+  /**
+   * The whole body of one call of an sdk session (`bodies/<body>.json`, TASK-PSJR); `undefined` when it keeps none by
+   * that id or the file cannot be read. A body of a newer kodel stops with `NEWER_FORMAT`.
+   */
+  async callBody(id: string, body: string): Promise<CallBody | undefined> {
+    if (!isCallBodyId(body)) return undefined;
+    const dir = this.sdkRecord(id);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(join(dir, CALL_BODIES_DIR, `${body}.json`), "utf8"));
+    } catch {
+      return undefined;
+    }
+    const read = decodeCallBody(raw);
+    if (read.ok) return read.body.id === body ? read.body : undefined;
+    if (read.code === "NEWER_FORMAT") {
+      throw new SessionError("NEWER_FORMAT", `session ${id}: ${read.why}`);
+    }
+    return undefined;
   }
 
   /**

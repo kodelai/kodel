@@ -184,15 +184,64 @@ function stepEventText(entry: FeedEntry): string {
  * early attempt may have left no lines.
  */
 export function cardLog(run: RunView, view: FeedView, step: RunStep): FeedEntry[] {
-  if (!isAgentStep(step)) return [];
-  const chunks = view.stepLogs[`${run.runId}:${step.slug}`] ?? [];
-  const attempts = run.steps
-    .filter((s) => s.slug === step.slug && isAgentStep(s))
-    .sort((a, b) => a.attempt - b.attempt);
-  const at = attempts.findIndex((s) => s.attempt === step.attempt);
-  const idx = chunks.length - attempts.length + at;
-  return idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
+  // A gate's log is the conversation at it: the person's questions and the agent's answers while it waits.
+  const talks = (s: RunStep) => isAgentStep(s) || s.holder?.kind === "human";
+  if (!talks(step)) return [];
+  const key = `${run.runId}:${step.slug}`;
+  const chunks = view.stepLogs[key] ?? [];
+  // Where the source said each list's attempt, the list is the attempt's; else they are matched from the end (an
+  // early attempt may have left no lines).
+  const said = view.stepAttempts?.[key];
+  let own: FeedEntry[] = [];
+  if (said?.some((a) => a !== undefined)) {
+    own = chunks.filter((_, i) => said[i] === step.attempt).flat();
+  } else {
+    const attempts = run.steps
+      .filter((s) => s.slug === step.slug && talks(s))
+      .sort((a, b) => a.attempt - b.attempt);
+    const at = attempts.findIndex((s) => s.attempt === step.attempt);
+    const idx = chunks.length - attempts.length + at;
+    own = idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
+  }
+  // A worker of a fork that took this step is this step's, wherever its start was stamped.
+  const workers = workerEntries(view, step, own);
+  return workers.length === 0 ? own : [...own, ...workers];
 }
+
+/** The subagents that took a step (workers of a fork), as lines of the attempt they began in. */
+function workerEntries(view: FeedView, step: RunStep, own: readonly FeedEntry[]): FeedEntry[] {
+  const out: FeedEntry[] = [];
+  const from = parseTs(step.startedAt);
+  const to = step.endedAt === undefined ? Number.POSITIVE_INFINITY : parseTs(step.endedAt);
+  for (const [id, sub] of Object.entries(view.subagents)) {
+    if (!sub.worker || sub.node !== step.slug || own.some((e) => e.id === id)) continue;
+    const entry = workerEntry(view, id);
+    if (!entry) continue;
+    const at = parseTs(entry.at);
+    if (!(at >= from - 1000 && at <= to)) continue;
+    out.push(entry);
+  }
+  return out;
+}
+
+/** The line of a subagent, wherever the feed keeps it. */
+function workerEntry(view: FeedView, id: string): FeedEntry | undefined {
+  const main = view.entries.find((e) => e.id === id);
+  if (main) return main;
+  for (const chunks of Object.values(view.stepLogs)) {
+    for (const c of chunks) {
+      const found = c.find((e) => e.id === id);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/** A worker of a fork: its line stands in the card of the step it took, not where it was started. */
+export const isWorkerLine = (view: FeedView, e: FeedEntry): boolean =>
+  e.kind === "subagent" &&
+  view.subagents[e.id]?.worker === true &&
+  view.subagents[e.id]?.node != null;
 
 /**
  * What the person asked, from the run's task text (a task's title, a blank line, its body): the first line is the
@@ -260,7 +309,156 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     }
     return { kind: "entry", entry };
   });
+  // A worker's line stands in its step's card; and in another step's card (where its start was stamped) only once.
+  for (const it of rest) {
+    if (it.kind === "card") {
+      it.log = it.log.filter(
+        (e) => !isWorkerLine(view, e) || view.subagents[e.id]?.node === it.card.step.slug,
+      );
+    }
+  }
+  const carded = new Set(cards.map((c) => c.step.slug));
+  const shown = rest.filter(
+    (it) =>
+      !(
+        it.kind === "entry" &&
+        isWorkerLine(view, it.entry) &&
+        carded.has(view.subagents[it.entry.id]?.node ?? "")
+      ),
+  );
+  rest.length = 0;
+  rest.push(...shown);
+  // "approved, on to X" stands right under the gate it follows, never between the attempts that came after it (they
+  // may begin in the very moment of the decision).
+  for (const line of lines) {
+    if (!line.id.startsWith("sys:decided:")) continue;
+    const from = rest.findIndex((it) => it.kind === "system" && it.line.id === line.id);
+    const gateId = `run:${line.id.slice("sys:decided:".length)}`;
+    const gate = rest.findIndex((it) => it.kind === "card" && it.card.entry.id === gateId);
+    if (from < 0 || gate < 0 || from === gate + 1) continue;
+    const [moved] = rest.splice(from, 1);
+    if (moved) rest.splice(from < gate ? gate : gate + 1, 0, moved);
+  }
   return [...top, ...visits(rest)];
+}
+
+/** Where a step's card stands among the others of its step (TASK-PSJR). */
+export interface CardPlace {
+  /** The attempt goes on the span of the attempt just before it: why it was entered again. */
+  cont?: string;
+  /** The step's latest attempt in the feed: a plugin's pages of the step stand only there. */
+  latest: boolean;
+  /**
+   * The span's first attempt, of attempts that go on it: the last of them. The plaque says how the step stands now,
+   * not how its first attempt ended.
+   */
+  last?: RunStep;
+}
+
+type CardItem = Extract<FeedItem, { kind: "card" }>;
+
+/** A block of the feed: an item, or the steps of a fork that ran side by side. */
+export type FeedBlock =
+  | { kind: "item"; item: FeedItem; place?: CardPlace }
+  | { kind: "fork"; id: string; cards: Array<{ item: CardItem; place: CardPlace }> };
+
+/** Why an attempt was entered again, from the attempt before it. */
+function againWhy(prev: RunStep): string {
+  const failed = (prev.checks ?? []).find((c) => c.status === "failed");
+  if (failed) return `after failed check: ${failed.label}`;
+  if (prev.status === "skipped") return "after a skip";
+  if (prev.error?.message) return `after: ${prev.error.message.split("\n")[0]?.slice(0, 80)}`;
+  if (prev.status === "failed") return "after a failed attempt";
+  return "again";
+}
+
+const endOf = (s: RunStep): number =>
+  ACTIVE.has(s.status) || s.endedAt === undefined ? Number.POSITIVE_INFINITY : parseTs(s.endedAt);
+
+/**
+ * The feed in blocks. An attempt that follows an attempt of the same step goes on its span (`cont`); the steps that
+ * ran at the same time (a fork: each began before the others ended) stand together as one block.
+ */
+export function feedBlocks(items: readonly FeedItem[]): FeedBlock[] {
+  const lastOf = new Map<string, number>();
+  items.forEach((it, i) => {
+    if (it.kind === "card") lastOf.set(it.card.step.slug, i);
+  });
+  // The item before a card, a grey line passed over: "approved, on to impl" stands between two attempts at times.
+  const before = (i: number): FeedItem | undefined => {
+    for (let j = i - 1; j >= 0; j--) {
+      const it = items[j];
+      if (it?.kind !== "system") return it;
+    }
+    return undefined;
+  };
+  const placeOf = (i: number): CardPlace => {
+    const prev = before(i);
+    const it = items[i] as CardItem;
+    const step = it.card.step;
+    const latest = lastOf.get(step.slug) === i;
+    if (
+      prev?.kind === "card" &&
+      prev.card.step.slug === step.slug &&
+      step.holder?.kind !== "human"
+    ) {
+      return { cont: againWhy(prev.card.step), latest };
+    }
+    return { latest };
+  };
+  const out: FeedBlock[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const it = items[i] as FeedItem;
+    if (it.kind !== "card" || it.card.step.holder?.kind === "human") {
+      out.push(
+        it.kind === "card"
+          ? { kind: "item", item: it, place: placeOf(i) }
+          : { kind: "item", item: it },
+      );
+      i++;
+      continue;
+    }
+    // A fork: the next cards began before every card of the group so far ended, each of another step.
+    const group: number[] = [i];
+    let end = endOf(it.card.step);
+    let j = i + 1;
+    while (j < items.length) {
+      const next = items[j] as FeedItem;
+      if (next.kind !== "card" || next.card.step.holder?.kind === "human") break;
+      const start = parseTs(next.card.step.startedAt);
+      const slugs = group.map((g) => (items[g] as CardItem).card.step.slug);
+      if (!(start < end) || slugs.includes(next.card.step.slug)) break;
+      group.push(j);
+      end = Math.max(end, endOf(next.card.step));
+      j++;
+    }
+    if (group.length === 1) {
+      out.push({ kind: "item", item: it, place: placeOf(i) });
+      i++;
+      continue;
+    }
+    out.push({
+      kind: "fork",
+      id: `fork:${it.card.entry.id}`,
+      cards: group.map((g) => ({
+        item: items[g] as CardItem,
+        place: { latest: lastOf.get((items[g] as CardItem).card.step.slug) === g },
+      })),
+    });
+    i = j;
+  }
+  // The plaque of a span says how its last attempt stands.
+  let head: CardPlace | undefined;
+  for (const b of out) {
+    if (b.kind !== "item" || b.item.kind !== "card" || b.place === undefined) {
+      if (b.kind === "fork" || (b.kind === "item" && b.item.kind === "card")) head = undefined;
+      continue;
+    }
+    if (b.place.cont === undefined) head = b.place;
+    else if (head) head.last = b.item.card.step;
+  }
+  return out;
 }
 
 /**

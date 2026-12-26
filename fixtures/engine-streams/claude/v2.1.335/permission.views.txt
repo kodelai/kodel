@@ -1,9 +1,8 @@
 ## task feed: the step's card
 step work#1 running
   meta: Waiting for you · the agent stopped (hh:mm)
-  tool_call: Agent
+  subagent: Fetch example.com · 1
   tool_call: Read
-  tool_call: WebFetch (error)
   tool_call: Edit (error)
   response: Neither step worked. 1. **Fetching https://example.com:** I couldn't re…
 ## task feed: outside the step
@@ -24,11 +23,13 @@ limits: seven_day
 ## manager
   turn: turn 1 started (start)
   tool: Agent: {"description":"Fetch example.com","subagent_type":"web-fetch","…
+  subagent: started: Fetch example.com
   tool: Read: /work/project/.kodel/config.yaml
   tool_done: ok: 1 worktree: 2 mode: off 3
   tool: WebFetch: {"url":"https://example.com","prompt":"Summarize what this pa…
   tool_done: failed: Permission to use WebFetch has been denied because Claude Code …
   tool_done: ok: <tools-used-before-summary>WebFetch</tools-used-before-summary> [Ha…
+  subagent: completed: <tools-used-before-summary>WebFetch</tools-used-before-summa…
   tool: Edit: /work/project/.kodel/config.yaml
   tool_done: failed: <tool_use_error>File is in a directory that is denied by your p…
   agent: Neither step worked. 1. **Fetching https://example.com:** I couldn't re…
@@ -36,4 +37,4 @@ limits: seven_day
   denied: Edit (by the engine): /work/project/.kodel/config.yaml
   turn_end: turn 1 ok
 turn state: idle (turn 1)
-idle since: event 14
+idle since: event 16

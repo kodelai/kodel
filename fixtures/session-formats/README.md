@@ -49,3 +49,8 @@ ended by itself after a person's message; `status-stopped-sdk.json` one that `st
 `session`, and the holder replaced it once with the id and `source: "observed"`. The holder binds a unix socket, so
 this part is skipped with a printed reason where none can be bound (a sandbox), and is a failure with
 `KODEL_REQUIRE_PTY=1`.
+
+`events-calls-sdk.jsonl` is not written by the script: it is the feed of one turn with the fields of TASK-PSJR (a call's
+`input`, `output`, `truncated` and `body`, a subagent's `subagent.started`, `subagent.completed` and its words and calls
+with `parent`), written by hand in the shape the holder writes. `bodies/v1/` holds bodies of calls (`bodies/<id>.json` of
+a session's folder, their own codec and `v`), written by hand the same way; `body` of the feed's calls names them.

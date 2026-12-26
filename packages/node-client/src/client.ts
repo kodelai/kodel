@@ -27,6 +27,7 @@ import type {
   AutomationView,
   AutostartPause,
   BuiltinConnectorBody,
+  CallBodyView,
   CancelAnswer,
   CardSlot,
   CatalogInstallBody,
@@ -1893,6 +1894,15 @@ export function createNodeClient(options: NodeClientOptions) {
         "GET",
         `${run(id, project)}/checks/${encodeURIComponent(node)}/${attempt}/${index}/output`,
       ).then((r) => r.output),
+    /**
+     * One call of an agent of the run, whole: `body` is `tool.completed.body` of its session's feed (the feed itself
+     * carries the input's head and the output's tail only).
+     */
+    callBody: (id: string, body: string, project?: string) =>
+      call<{ call: CallBodyView }>(
+        "GET",
+        `${run(id, project)}/calls/${encodeURIComponent(body)}`,
+      ).then((r) => r.call),
     /**
      * The run's feed as it goes on from `from` (the answer's `cursor`): the frames of `RunFeedStreamEvent`, by their
      * event name (`run`, `events`, `turns`, `delta`, `reset`, `end`), each with its JSON as the data.

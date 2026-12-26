@@ -68,6 +68,7 @@ export * from "./session";
 export * from "./session-frames";
 export * from "./session-socket-path";
 export * from "./session-terminal";
+export * from "./sessions/bodies";
 export * from "./sessions/events";
 export * from "./sessions/records";
 export * from "./sidecar-host/record";

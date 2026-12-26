@@ -235,8 +235,13 @@ export function createRunGatherer(deps: {
         // A person who intervenes in a step (any branch of a fork) holds the run as at a gate (TASK-S8RK): its agent
         // idle meanwhile waits for that person by design, and has not stopped.
         const intervening = state.active.some((v) => v.intervention !== undefined);
-        const waiting = "waiting" in next || intervening;
-        const agentStep = "node" in next && !intervening;
+        // So does a change of the pipeline that waits for the person: the step's hand-in is held until they decide.
+        const changing =
+          "node" in next &&
+          next.node.pipeline_change !== undefined &&
+          next.node.pipeline_change.refused === undefined;
+        const waiting = "waiting" in next || intervening || changing;
+        const agentStep = "node" in next && !intervening && !changing;
         const at = now();
         const kept = liveTerminal ? liveJournals.get(runId) : undefined;
         // The journal of a live worker's run is read at most once a minute, and when its answer changed

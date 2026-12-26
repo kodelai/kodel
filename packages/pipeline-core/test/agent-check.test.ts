@@ -845,6 +845,48 @@ describe("TASK-F8Y4 found by the code review", () => {
     if (!r1.ok) throw r1.error;
     expect(r1.state.nodes.impl?.claim).toBeDefined();
   });
+
+  test("psjr_an_answered_step_is_free_to_take_again", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const claimed = {
+      ...r0.state,
+      nodes: {
+        ...r0.state.nodes,
+        impl: {
+          ...(r0.state.nodes.impl as NonNullable<RunState["nodes"]["impl"]>),
+          claim: { by: "w1", tokenHash: "t1", at: 0, until: 900_000 },
+        },
+      },
+    } as RunState;
+    const question = {
+      id: "q",
+      question: "Which?",
+      options: [
+        { id: "a", label: "A" },
+        { id: "b", label: "B" },
+      ],
+      recommendation: "a",
+    };
+    const r1 = decide(
+      spec,
+      claimed,
+      { type: "question_asked", message: "?", questions: [question], claimToken: "t1" },
+      0,
+    );
+    if (!r1.ok) throw r1.error;
+    const id = r1.state.active[0]?.question?.id ?? "";
+    const r2 = decide(
+      spec,
+      r1.state,
+      { type: "question_answered", node: "impl", question: id, answers: [] },
+      1_000,
+    );
+    if (!r2.ok) throw r2.error;
+    expect(r2.state.active[0]?.phase).toBe("agent");
+    expect(r2.state.nodes.impl?.claim).toBeUndefined();
+  });
 });
 
 describe("TASK-F8Y4 a change of the checks while the engine asks", () => {

@@ -67,8 +67,12 @@ describe("session record codec (format v1)", () => {
       "stop.json",
       "worker.json",
     ]);
-    // the feed of an sdk session is the one file of another codec (`sessions/events.ts`)
-    expect(readdirSync(dir).filter((f) => f.endsWith(".jsonl"))).toEqual(["events-sdk.jsonl"]);
+    // the feeds of an sdk session are the files of another codec (`sessions/events.ts`)
+    expect(
+      readdirSync(dir)
+        .filter((f) => f.endsWith(".jsonl"))
+        .sort(),
+    ).toEqual(["events-calls-sdk.jsonl", "events-sdk.jsonl"]);
   });
 
   test("tA_pipes_goldens_byte_identical: taking the goldens of a terminal session left the others as they were", () => {

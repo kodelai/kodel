@@ -123,7 +123,7 @@ export function limitInFeed(
   }
   if (found === undefined) {
     const closed = turn.findLast((e) => e.type === "turn.completed");
-    const said = turn.findLast((e) => e.type === "message.completed");
+    const said = turn.findLast((e) => e.type === "message.completed" && e.parent === undefined);
     if (
       closed?.type === "turn.completed" &&
       closed.status === "error" &&

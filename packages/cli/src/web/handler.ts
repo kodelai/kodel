@@ -27,6 +27,7 @@ import { createHash } from "node:crypto";
 import type { OverrideCheck, SettingsService, SkipCheck, SkipMarkCheck } from "@kodel-ai/local";
 import {
   type AnswerCheck,
+  type CallBodyView,
   type HandEditLook,
   NODE_API_HEADER,
   NODE_API_VERSION,
@@ -52,12 +53,14 @@ import {
 } from "@kodel-ai/node-client";
 import {
   CARD_VIA_PATTERN,
+  type CallBody,
   type CardNote,
   cardOfVia,
   checkCardNote,
   type Decider,
   effortSchema,
   type ForcedWarning,
+  isCallBodyId,
   isRightName,
   KodelError,
   LOG_PAGE,
@@ -467,6 +470,11 @@ export interface WebApi {
    * (served by `server.ts`). Absent where the server reads no run (the demo).
    */
   runFeed?(runId: string): Promise<RunFeedAnswer | undefined>;
+  /**
+   * One call of an agent of the run, whole (`GET R/calls/{body}`, TASK-PSJR): the body a session of the run keeps by
+   * that id (`tool.completed.body`). Undefined when none of the run's sessions keeps it. Absent where no run is read.
+   */
+  callBody?(runId: string, body: string): Promise<CallBody | undefined>;
   /**
    * All one check of a run printed (`GET R/checks/{node}/{attempt}/{index}/output`), as the node kept it: the card of
    * a check shows a tail and offers this. Undefined when that check kept nothing. Absent where no run is read.
@@ -2973,6 +2981,23 @@ function projectRoutes(
         return output
           ? json(200, { ok: true, output: { ...output, text: redact(output.text) } })
           : fail(404, "not_found", "This check kept no output.");
+      }
+      case "GET /v1/projects/{id}/runs/{run}/calls/{body}": {
+        const id = params.body ?? "";
+        if (!isCallBodyId(id)) return fail(400, "bad_request", "Which call?");
+        const found = api.callBody
+          ? await api.callBody(runId, id).catch(() => undefined)
+          : undefined;
+        if (!found) return fail(404, "not_found", "This call was not kept.");
+        // Stored redacted; redacted again by this node's rules, as every text it serves.
+        const view: CallBodyView = {
+          tool: redact(found.tool),
+          name: redact(found.name),
+          ...(found.input === undefined ? {} : { input: redact(found.input) }),
+          ...(found.output === undefined ? {} : { output: redact(found.output) }),
+          truncated: found.truncated === true,
+        };
+        return json(200, { ok: true, call: view });
       }
       case "GET /v1/projects/{id}/runs/{run}/feed": {
         const feed = api.runFeed ? await api.runFeed(runId) : undefined;

@@ -42,10 +42,14 @@ describe("the workspace", () => {
     await go("#/");
   });
 
-  it("opens a run in the centre by its address", async () => {
+  it("opens a run's old address as its feed", async () => {
+    // One screen for a run (TASK-PSJR): `#/run/<id>` is replaced by the run's feed in the centre.
     await go("#/run/r-work");
-    await expect(workspace()).toHaveAttribute("data-route", "run");
-    await expect($("#ws-run")).toHaveAttribute("data-run", "r-work");
+    await expect(workspace()).toHaveAttribute("data-route", "work");
+    await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-work");
+    const run = $('[data-window="run:r-work"]');
+    if (await run.isExisting()) await run.$(".ws-wx").click();
+    await go("#/");
   });
 
   it("opens the places of the left column", async () => {

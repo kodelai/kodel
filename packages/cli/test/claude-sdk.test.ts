@@ -55,6 +55,8 @@ describe("fhxb the recorded streams of claude", () => {
       "tool.started toolu_02 mcp__kodel__pipeline_next_step",
       "tool.completed toolu_02 ok",
       "tool.started toolu_03 Agent",
+      // psjr: the subagent, by the id of its call (its calls carry it as their `parent`)
+      "subagent.started",
       "tool.started toolu_04 Write",
       // A subagent's call of a kodel tool is a tool call like any other (the watcher's `lastCall` sees it).
       "tool.started toolu_05 ToolSearch",
@@ -64,6 +66,7 @@ describe("fhxb the recorded streams of claude", () => {
       // The subagent's end; it never ran in the background, so no start of it was said.
       "task.completed",
       "tool.completed toolu_03 ok",
+      "subagent.completed",
       "tool.completed toolu_04 ok",
       "tool.started toolu_07 mcp__kodel__pipeline_complete_step",
       "tool.completed toolu_07 ok",
@@ -183,6 +186,7 @@ describe("fhxb the recorded streams of claude", () => {
     expect(replay.events.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
       "turn.begun",
       "tool.started toolu_09 Agent",
+      "subagent.started",
       "tool.started toolu_10 Read",
       "usage.limits",
       "tool.completed toolu_10 ok",
@@ -190,6 +194,7 @@ describe("fhxb the recorded streams of claude", () => {
       "tool.completed toolu_11 failed",
       "task.completed",
       "tool.completed toolu_09 ok",
+      "subagent.completed",
       "tool.started toolu_12 Edit",
       "tool.completed toolu_12 failed",
       "message.completed",

@@ -706,7 +706,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       for (const event of await feedOf(row.id)) {
         if (event.type === "message.person") pieces.push(`person: ${event.text}`);
         else if (event.type === "message.kodel") pieces.push(`kodel: ${event.text}`);
-        else if (event.type === "message.completed") pieces.push(`manager: ${event.text}`);
+        else if (event.type === "message.completed" && event.parent === undefined)
+          pieces.push(`manager: ${event.text}`);
       }
     }
     if (pieces.length === 0) return undefined;
