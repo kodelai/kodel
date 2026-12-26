@@ -31,11 +31,11 @@
     "pack:npm": "node ../../scripts/build-packages.mjs pipeline-core"
   },
   "dependencies": {
-    "minimatch": "^10",
+    "minimatch": "^11",
     "yaml": "^2.6.0"
   },
   "peerDependencies": {
-    "@modelcontextprotocol/sdk": "^1.31.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^3.25.0 || ^4.0.0"
   },
   "peerDependenciesMeta": {
@@ -44,7 +44,7 @@
     }
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "^1.31.0",
-    "zod": "^3.25.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
   }
 }
