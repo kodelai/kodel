@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type UsageEvent, uuidV7 } from "@kodel-ai/node-client/telemetry";
+import { EVENTS, type UsageEvent, uuidV7 } from "@kodel-ai/node-client/telemetry";
 import { openSqlite } from "../scripts/sqlite";
 import { d1Store } from "../src/d1";
 import { DAY_BUDGET, DELETE_BUDGET, receive, sweep } from "../src/receiver";
@@ -283,6 +283,41 @@ describe("the reports", () => {
         tried_again: 1,
         worked_later: 1,
       },
+    ]);
+  });
+
+  test("telemetry_the_results_report_reads_the_new_counts_and_the_engines", async () => {
+    const s = stand();
+    const counts = Object.fromEntries(
+      Object.entries(EVENTS.daily_summary.props).map(([name, def]) => [
+        name,
+        def.type === "counts" ? {} : def.type === "enums" ? [] : 0,
+      ]),
+    );
+    await s.call(
+      "POST",
+      "/v1/events",
+      batch([
+        {
+          id: uuid(),
+          time: new Date(NOW - 1000).toISOString(),
+          name: "daily_summary",
+          source: "node",
+          context: { client: "node", app_version: "0.5.0-beta.1", channel: "beta", os: "linux" },
+          props: {
+            ...counts,
+            day: new Date(NOW).toISOString().slice(0, 10),
+            projects: "1",
+            results: { uncommitted: 2, merged: 1 },
+            agents: { limit: 3 },
+            engines_found: ["claude"],
+            engines_signed_out: ["claude"],
+          },
+        },
+      ]),
+    );
+    expect(report(s, "12_results_and_agents")).toMatchObject([
+      { nodes: 1, nodes_without_engine: 0, nodes_signed_out: 1, uncommitted: 2, agents_limit: 3 },
     ]);
   });
 });

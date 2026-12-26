@@ -150,7 +150,8 @@ export type PreflightResult =
   /** `engines`: every engine a new agent can be started with here, the default first. */
   | { ok: true; note?: string; engines?: string[] }
   /** `command`: the command of the person's that lifts the refusal, when one does (`kodel agent login <engine>`). */
-  | { ok: false; reason: string; command?: string; code?: PreflightCode };
+  /** `engine`: the engine that cannot be used, for a refusal about one. */
+  | { ok: false; reason: string; command?: string; code?: PreflightCode; engine?: string };
 
 export interface PreflightInput {
   /** `decisions.dialog` of the project config: a background agent cannot answer a dialog. */

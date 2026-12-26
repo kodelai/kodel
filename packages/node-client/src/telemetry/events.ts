@@ -6,6 +6,7 @@
 import { ACTIONS } from "./actions";
 import { CODES } from "./codes";
 import {
+  AGENT_ENDS,
   AUTOMATION_OUTCOMES,
   BUILTIN_PLUGINS,
   CHECK_KINDS,
@@ -21,10 +22,13 @@ import {
   ONBOARDING_STEPS,
   OUTCOMES,
   PROJECT_COUNTS,
+  RUN_RESULTS,
   RUN_STARTERS,
+  RUN_TASKS,
   SECTIONS,
   SETTING_IDS,
   STEP_KINDS,
+  TASK_AUTHORS,
 } from "./lists";
 
 /** The largest number a property takes: a day of milliseconds. A larger one is cut to it. */
@@ -165,6 +169,12 @@ export const EVENTS = {
         of: ERROR_PLACES,
         note: "a screen that could not be read, or the node",
       },
+      engine: {
+        type: "enum",
+        of: ENGINES,
+        optional: true,
+        note: "the engine the error is about, when it is about one",
+      },
     },
   },
   ui_crashed: {
@@ -211,6 +221,36 @@ export const EVENTS = {
       },
       repeats: { type: "int", note: "steps entered again that day after their first attempt" },
       engines: { type: "counts", of: ENGINES, note: "the agents of the runs that ended" },
+      results: {
+        type: "counts",
+        of: RUN_RESULTS,
+        note: "what the completed ones left: the furthest each got by the time of the summary",
+      },
+      run_tasks: {
+        type: "counts",
+        of: RUN_TASKS,
+        note: "where the tasks of the runs that ended are kept",
+      },
+      tasks_created: {
+        type: "counts",
+        of: TASK_AUTHORS,
+        note: "tasks made that day in kodel's own tracker, by who made them",
+      },
+      tasks_done: {
+        type: "int",
+        note: "tasks of kodel's own tracker that are done and were last changed that day",
+      },
+      agents: {
+        type: "counts",
+        of: AGENT_ENDS,
+        note: "how the agents that ended that day ended",
+      },
+      engines_found: { type: "enums", of: ENGINES, note: "the engines installed on the machine" },
+      engines_signed_out: {
+        type: "enums",
+        of: ENGINES,
+        note: "of them, those known not to be signed in, so no agent starts",
+      },
       automations: {
         type: "counts",
         of: AUTOMATION_OUTCOMES,

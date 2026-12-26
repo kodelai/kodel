@@ -1165,10 +1165,11 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   };
 
   const preflight = async (input: PreflightInput): Promise<PreflightResult> => {
-    const refuse = (reason: string, code?: PreflightCode): PreflightResult => ({
+    const refuse = (reason: string, code?: PreflightCode, engine?: string): PreflightResult => ({
       ok: false,
       reason,
       ...(code === undefined ? {} : { code }),
+      ...(engine === undefined ? {} : { engine }),
     });
     if (deps.platform === "win32") return refuse("agents are not supported on Windows yet");
     // First of the project's own conditions: a worker whose server would not start has no kodel tool.
@@ -1209,7 +1210,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     const program = workerProgramOf(profile, found.settings, mechanism);
     // A program given by its path is the person's committed choice; a bare name is looked up.
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
-      return refuse(`${program} was not found on PATH`, "engine_not_found");
+      return refuse(`${program} was not found on PATH`, "engine_not_found", profile.name);
     }
     // Nobody waits on an unattended start's answer to a probe made a moment ago (the node's readiness has just
     // asked the same): it is taken as it was. A start a person watches asks again.
@@ -1218,11 +1219,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       sdkVersionProblem(profile, mechanism, program, probeWith),
       profile.authProbe(probeWith, deps.clock, deps.probeTimeoutMs),
     ]);
-    if (tooOld !== undefined) return refuse(tooOld, "engine_too_old");
+    if (tooOld !== undefined) return refuse(tooOld, "engine_too_old", profile.name);
     if (auth.known && !auth.loggedIn) {
       return refuse(
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
         "engine_not_signed_in",
+        profile.name,
       );
     }
     // An agent in the sandbox signs in with what the person gave it there (`kodel agent login`): without it the start
@@ -1243,6 +1245,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         return {
           ok: false,
           code: "sandbox_not_signed_in",
+          engine: profile.name,
           reason: `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
           ...(/^[a-z0-9-]+$/.test(profile.name)
             ? { command: `kodel agent login ${profile.name}` }

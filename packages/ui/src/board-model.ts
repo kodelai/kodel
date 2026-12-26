@@ -341,6 +341,8 @@ export interface QueueHead {
 export interface StopProblem {
   /** Why, by a code of the list of usage data; the words are never sent. */
   code: string;
+  /** The engine the code is about. */
+  engine?: string;
   short: string;
   long: string;
   /**
@@ -429,6 +431,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
         : isNoStartRule(why)
           ? "no_rule"
           : "not_ready"),
+    ...(stop?.engine === undefined ? {} : { engine: stop.engine }),
     short:
       signIn?.[1] !== undefined
         ? `${signIn[1]} is not signed in`

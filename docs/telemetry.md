@@ -182,6 +182,7 @@ Which errors do people run into outside their own actions?
 | --- | --- | --- |
 | `code` | [Error codes](#error-codes) | the error's code, never its text |
 | `place` | `screen`, `node`, `board`, `form` | a screen that could not be read, or the node |
+| `engine` (if any) | `claude`, `codex`, `opencode`, `other` | the engine the error is about, when it is about one |
 
 ### `ui_crashed`
 
@@ -220,6 +221,13 @@ Does Kodel work without a person, and what is it used for?
 | `decisions` | numbers by: `approved`, `rejected` | decisions at gates made that day |
 | `repeats` | number | steps entered again that day after their first attempt |
 | `engines` | numbers by: `claude`, `codex`, `opencode`, `other` | the agents of the runs that ended |
+| `results` | numbers by: `merged`, `pull_request`, `committed`, `uncommitted`, `no_changes`, `unknown` | what the completed ones left: the furthest each got by the time of the summary |
+| `run_tasks` | numbers by: `local`, `tracker`, `none` | where the tasks of the runs that ended are kept |
+| `tasks_created` | numbers by: `person`, `agent` | tasks made that day in kodel's own tracker, by who made them |
+| `tasks_done` | number | tasks of kodel's own tracker that are done and were last changed that day |
+| `agents` | numbers by: `done`, `stopped`, `limit`, `signed_out`, `failed`, `lost` | how the agents that ended that day ended |
+| `engines_found` | any of: `claude`, `codex`, `opencode`, `other` | the engines installed on the machine |
+| `engines_signed_out` | any of: `claude`, `codex`, `opencode`, `other` | of them, those known not to be signed in, so no agent starts |
 | `automations` | numbers by: `done`, `nothing`, `failed`, `no_result`, `skipped`, `stopped` | starts of automations that ended that day, by outcome |
 | `steps` | numbers by: `agent`, `command`, `human`, `pr`, `ci`, `merge`, `other` | steps finished that day, by kind |
 | `checks` | numbers by: `diff`, `command`, `result`, `agent`, `attachment`, `pr_current`, `ci_green`, `other` | checks finished that day, by kind |

@@ -161,6 +161,8 @@ export type ManualStartResult =
       reason: string;
       /** `not_ready`: what the agent lacks, when it is one of the known reasons. */
       code?: PreflightCode;
+      /** The engine `code` is about. */
+      engine?: string;
       counts?: ManualWarning["counts"];
       /** Every warning that fired, `why` being the first. */
       warnings?: ManualWarning[];
@@ -347,11 +349,10 @@ async function assess(
   if (!check.ok) {
     return {
       ok: false,
-      result: refuse(
-        "not_ready",
-        check.reason,
-        check.code === undefined ? {} : { code: check.code },
-      ),
+      result: refuse("not_ready", check.reason, {
+        ...(check.code === undefined ? {} : { code: check.code }),
+        ...(check.engine === undefined ? {} : { engine: check.engine }),
+      }),
     };
   }
   return {

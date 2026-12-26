@@ -133,6 +133,8 @@ test("telemetry_every_reason_the_board_stops_for_has_a_code", () => {
     "not_ready",
   ]);
   for (const code of codes) expect(CODES).toContain(code);
+  const stop = { kind: "blocked", line: "x", code: "engine_not_found", engine: "codex" } as const;
+  expect(stopProblem({ ...view, why: "x", stop })?.engine).toBe("codex");
 });
 
 test("telemetry_the_engine_a_person_signs_in_is_the_choice", () => {

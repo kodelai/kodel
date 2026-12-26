@@ -32,6 +32,7 @@ afterEach(() => {
 const run = (over: Partial<RunFacts> & { at: number; end?: number }): RunFacts => ({
   startedAt: over.at,
   engine: "claude",
+  task: "local",
   kinds: new Map([
     ["plan", "agent"],
     ["ok", "human"],
@@ -89,6 +90,15 @@ function stand(
       features: ["autostart"],
       plugins: ["github", "other:github"],
       automations: [{ at: T0 + 5000, outcome: "nothing" }],
+      agents: [
+        { at: T0 + 5000, end: "limit" },
+        { at: T0 - DAY, end: "failed" },
+      ],
+      tasks: [
+        { at: T0 + 5000, what: "person" },
+        { at: T0 + 6000, what: "done" },
+      ],
+      engines: { found: ["claude", "acme-agent"], signedOut: ["claude"] },
     }),
   };
   const make = () =>
@@ -227,6 +237,13 @@ describe("usage data of a node", () => {
       waits: { "15m_1h": 1 },
       gates: 2,
       decisions: { approved: 1 },
+      results: { unknown: 1 },
+      run_tasks: { local: 1 },
+      tasks_created: { person: 1 },
+      tasks_done: 1,
+      agents: { limit: 1 },
+      engines_found: ["claude", "other"],
+      engines_signed_out: ["claude"],
       repeats: 2,
       steps: { agent: 2, other: 1 },
       checks: { other: 2 },
@@ -471,7 +488,15 @@ describe("usage data: settings and format", () => {
   });
 
   test("telemetry_a_summary_is_a_whole_event_of_the_schema", () => {
-    const node = { projects: 0, features: [], plugins: [], automations: [] };
+    const node = {
+      projects: 0,
+      features: [],
+      plugins: [],
+      automations: [],
+      agents: [],
+      tasks: [],
+      engines: { found: [], signedOut: [] },
+    };
     expect(cleanProps("daily_summary", daySummary("2026-12-26", [], node))).toBeDefined();
   });
 });

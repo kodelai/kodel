@@ -190,7 +190,8 @@ export interface ServeLauncherPort {
     rules?: readonly number[];
     /** `command`: the person's command that lifts the refusal, when one does. */
   }): Promise<
-    { ok: true; note?: string } | { ok: false; reason: string; command?: string; code?: string }
+    | { ok: true; note?: string }
+    | { ok: false; reason: string; command?: string; code?: string; engine?: string }
   >;
   /**
    * Starts the agent of a run again where the run stands, in a new conversation (`kodel agent restart`'s way): for a run
@@ -535,8 +536,9 @@ export interface ServeQueueView {
     agent?: string;
     line: string;
     command?: string;
-    /** `blocked`: the launcher's code of the reason, when it has one. */
+    /** `blocked`: the launcher's code of the reason, when it has one, and the engine it is about. */
     code?: string;
+    engine?: string;
   };
 }
 
@@ -892,7 +894,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         key: string;
         result:
           | { ok: true; note?: string }
-          | { ok: false; reason: string; command?: string; code?: string };
+          | { ok: false; reason: string; command?: string; code?: string; engine?: string };
       }
     | undefined;
   /**
@@ -1021,7 +1023,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     if (preflight === undefined || preflight.key !== key || at - preflight.at >= PREFLIGHT_TTL_MS) {
       let result:
         | { ok: true; note?: string }
-        | { ok: false; reason: string; command?: string; code?: string } = {
+        | { ok: false; reason: string; command?: string; code?: string; engine?: string } = {
         ok: true,
       };
       const notes: string[] = [];
@@ -2202,6 +2204,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
                   line: clean(refusal.reason),
                   ...command,
                   ...(refusal.code === undefined ? {} : { code: refusal.code }),
+                  ...(refusal.engine === undefined ? {} : { engine: refusal.engine }),
                 }
               : undefined;
     return {

@@ -841,11 +841,11 @@ function StopBanner(props: {
 }) {
   const api = useClient();
   const [busy, setBusy] = useState(false);
-  const { action, code } = props.problem;
+  const { action, code, engine } = props.problem;
   useEffect(() => {
-    usage.boardBlocked(code);
+    usage.boardBlocked({ code, ...(engine === undefined ? {} : { engine }) });
     return () => usage.boardBlocked(undefined);
-  }, [code]);
+  }, [code, engine]);
   return (
     <div class="ws-stopban" id="ws-stop-banner" role="status">
       <span class="ws-stopban-t">

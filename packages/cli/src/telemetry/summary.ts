@@ -3,10 +3,12 @@
  * of a run are read the kind of each record, its time, the kind of a step or check and an error's code; no text.
  */
 import {
+  type AgentEnd,
   BUILTIN_PLUGINS,
   CODES,
   type Duration,
   durationBand,
+  ENGINES,
   type Feature,
   known,
   OUTCOMES,
@@ -14,7 +16,9 @@ import {
   type PropsOf,
   projectCountBand,
   RUN_STARTERS,
+  type RunTask,
 } from "@kodel-ai/node-client/telemetry";
+import { runResult } from "./result";
 
 export const DAY_MS = 86_400_000;
 export const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10);
@@ -30,6 +34,7 @@ export interface RunFacts {
   startedAt: number;
   finishedAt?: number;
   engine?: string;
+  task: RunTask;
   journal: readonly JournalLine[];
   /** The kind of each step, by its slug. */
   kinds: ReadonlyMap<string, string>;
@@ -42,6 +47,11 @@ export interface NodeFacts {
   plugins: readonly string[];
   /** The starts of automations that ended, those asked for before the person agreed left out. */
   automations: readonly { at: number; outcome: string }[];
+  /** The sessions of agents started since the person agreed that are over. */
+  agents: readonly { at: number; end: AgentEnd }[];
+  /** The tasks of kodel's own tracker, by what happened to them since the person agreed. */
+  tasks: readonly { at: number; what: "person" | "agent" | "done" }[];
+  engines: { found: readonly string[]; signedOut: readonly string[] };
 }
 
 const bump = (counts: Record<string, number>, word: string) => {
@@ -86,6 +96,8 @@ export function daySummary(
   const waits: Record<string, number> = {};
   const decisions: Record<string, number> = {};
   const engines: Record<string, number> = {};
+  const results: Record<string, number> = {};
+  const runTasks: Record<string, number> = {};
   const steps: Record<string, number> = {};
   const checks: Record<string, number> = {};
   const failed: Record<string, number> = {};
@@ -125,10 +137,22 @@ export function daySummary(
     bump(startedBy, starterOf(run.journal));
     bump(durations, durationBand(end.at - run.startedAt));
     bump(engines, run.engine ?? "other");
+    bump(runTasks, run.task);
+    if (end.outcome === "completed") bump(results, runResult(run.journal, run.kinds));
   }
   const automations: Record<string, number> = {};
   for (const { at, outcome } of node.automations)
     if (at >= from && at < to) bump(automations, outcome);
+  const agents: Record<string, number> = {};
+  for (const { at, end } of node.agents) if (at >= from && at < to) bump(agents, end);
+  const created: Record<string, number> = {};
+  let done = 0;
+  for (const { at, what } of node.tasks) {
+    if (at < from || at >= to) continue;
+    if (what === "done") done++;
+    else bump(created, what);
+  }
+  const named = (names: readonly string[]) => [...new Set(names.map((n) => known(ENGINES, n)))];
   const own = BUILTIN_PLUGINS.filter((p) => node.plugins.includes(p));
   return {
     day,
@@ -141,6 +165,13 @@ export function daySummary(
     decisions,
     repeats,
     engines,
+    results,
+    run_tasks: runTasks,
+    tasks_created: created,
+    tasks_done: done,
+    agents,
+    engines_found: named(node.engines.found),
+    engines_signed_out: named(node.engines.signedOut),
     automations,
     steps,
     checks,

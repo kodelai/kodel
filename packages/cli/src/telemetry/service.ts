@@ -316,7 +316,11 @@ export class TelemetryService {
     );
     for (; day < today; day += DAY_MS) {
       const name = dayOf(day);
-      const props = daySummary(name, await collect.runs(since, day), await collect.node(since));
+      const props = daySummary(
+        name,
+        await collect.runs(since, day),
+        await collect.node(since, day),
+      );
       if (!(await report("daily_summary", props, name, { summary_day: name }))) return;
     }
   }

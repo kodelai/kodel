@@ -170,7 +170,11 @@ async function restartLocked(
     const refused = refuse("not_ready", check.reason);
     return check.code === undefined || refused.status !== "refused"
       ? refused
-      : { ...refused, code: check.code };
+      : {
+          ...refused,
+          code: check.code,
+          ...(check.engine === undefined ? {} : { engine: check.engine }),
+        };
   }
   const located = await run.location();
   const workdir = located === undefined ? deps.root : await run.inProject(located.path);

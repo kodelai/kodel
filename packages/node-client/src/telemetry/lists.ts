@@ -208,6 +208,33 @@ export const CHECK_KINDS = [
 ] as const;
 
 /**
+ * What a completed run left when it ended, by the furthest it got: `uncommitted` changed files with no commit,
+ * `unknown` is a run whose journal does not say (the project keeps no patches).
+ */
+export const RUN_RESULTS = [
+  "merged",
+  "pull_request",
+  "committed",
+  "uncommitted",
+  "no_changes",
+  "unknown",
+] as const;
+export type RunResult = (typeof RUN_RESULTS)[number];
+
+/** Where the task of a run is kept: in kodel, in an outside tracker, or it had none. */
+export const RUN_TASKS = ["local", "tracker", "none"] as const;
+export type RunTask = (typeof RUN_TASKS)[number];
+export const TASK_AUTHORS = ["person", "agent"] as const;
+
+/**
+ * How the session of an agent ended. `done`: by itself or by kodel, its work over; `stopped`: by a person; `limit`: on
+ * its engine's usage limit; `signed_out`: the engine refused its sign-in; `failed`: with an error or killed; `lost`: it
+ * went without a trace.
+ */
+export const AGENT_ENDS = ["done", "stopped", "limit", "signed_out", "failed", "lost"] as const;
+export type AgentEnd = (typeof AGENT_ENDS)[number];
+
+/**
  * Who started a run: `by` and `via` of its origin. `unattended` is a run with no origin: the node's Autostart or an
  * agent's own `pipeline_start`, which the history does not tell apart.
  */

@@ -60,15 +60,23 @@ export function settingsOf(path: string, body: unknown): string[] | undefined {
   return settingIds(lines.map((line) => (isObject(line) ? line.setting : undefined)));
 }
 
-/** A refusal the node gives inside an answer of 200, and an answer that only asks to confirm. */
-export function endOf(answer: unknown): { asks: boolean; refused?: string } {
+/**
+ * A refusal the node gives inside an answer of 200, with the engine it is about, and an answer that only asks to
+ * confirm.
+ */
+export function endOf(answer: unknown): { asks: boolean; refused?: string; engine?: Choice } {
   if (!isObject(answer)) return { asks: false };
   if (answer.step === "confirm") return { asks: true };
   for (const part of [answer.result, answer.outcome]) {
     if (!isObject(part)) continue;
     if (part.status !== "refused" && part.ok !== false) continue;
     const code = [part.code, part.why].find((c): c is string => typeof c === "string");
-    return { asks: false, refused: code ?? "refused" };
+    const engine = engineOf(part.engine);
+    return {
+      asks: false,
+      refused: code ?? "refused",
+      ...(engine === undefined ? {} : { engine }),
+    };
   }
   return { asks: false };
 }
@@ -90,9 +98,9 @@ export function observeCalls(tracker: UsageTracker): CallObserver {
         call.path.endsWith("/decisions") && isObject(body) && typeof body.flow === "number"
           ? verdicts.get(body.flow)
           : undefined;
-      const choice = decided ?? choiceOf(call.path, body);
       const settings = settingsOf(call.path, body);
-      const { asks, refused } = endOf(call.method === "GET" ? undefined : answer);
+      const { asks, refused, engine } = endOf(call.method === "GET" ? undefined : answer);
+      const choice = decided ?? choiceOf(call.path, body) ?? engine;
       if (asks) {
         tracker.callAsked();
         return;

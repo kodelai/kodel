@@ -1200,6 +1200,8 @@ export type StartResultView =
       reason: string;
       /** `not_ready`: what the agent lacks, when it is one of the known reasons. */
       code?: string;
+      /** The engine `code` is about. */
+      engine?: string;
       hint?: string;
       retry?: true;
       /** `has_run`: the task's open run; `agent_failed`: the run that was made. */
@@ -1319,7 +1321,14 @@ export interface TaskDraftView {
 }
 export type RestartResultView =
   | { status: "restarted"; agent: string; run_id: string }
-  | { status: "refused"; why: string; reason: string; code?: string; retry?: true };
+  | {
+      status: "refused";
+      why: string;
+      reason: string;
+      code?: string;
+      engine?: string;
+      retry?: true;
+    };
 export type StopResultView =
   | { status: "stopped"; agent: string; run_id: string; note: string }
   | { status: "refused"; why: string; reason: string; retry?: true };
@@ -1438,8 +1447,9 @@ export interface AutostartView {
     agent?: string;
     line: string;
     command?: string;
-    /** `blocked`: the launcher's code of the reason, when it has one. */
+    /** `blocked`: the launcher's code of the reason, when it has one, and the engine it is about. */
     code?: string;
+    engine?: string;
   };
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];

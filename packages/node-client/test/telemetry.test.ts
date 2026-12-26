@@ -124,6 +124,9 @@ describe("usage data: actions", () => {
       refused: "full",
     });
     expect(endOf({ step: "done", result: { status: "started" } })).toEqual({ asks: false });
+    const refused = { status: "refused", code: "engine_not_signed_in" };
+    expect(endOf({ result: { ...refused, engine: "claude" } }).engine).toBe("claude");
+    expect(endOf({ result: { ...refused, engine: "acme-agent" } }).engine).toBe("other");
   });
 });
 
@@ -185,6 +188,13 @@ describe("usage data: the schema", () => {
       repeats: 0,
       automations: {},
       engines: { claude: 1, "acme-agent": 1 },
+      results: { uncommitted: 1 },
+      run_tasks: {},
+      tasks_created: {},
+      tasks_done: 0,
+      agents: { failed: 1, "acme died": 1 },
+      engines_found: ["claude"],
+      engines_signed_out: [],
       steps: { agent: 2, "acme.deploy": 3 },
       checks: {},
       checks_failed: {},
@@ -197,6 +207,7 @@ describe("usage data: the schema", () => {
     expect(props?.runs).toEqual({ completed: 2 });
     expect(props?.engines).toEqual({ claude: 1, other: 1 });
     expect(props?.steps).toEqual({ agent: 2, other: 3 });
+    expect(props?.agents).toEqual({ failed: 1 });
     expect(JSON.stringify(props)).not.toContain("acme");
   });
 
@@ -378,6 +389,15 @@ describe("usage data: the tracker", () => {
     for (let i = 0; i < 5; i++) s.tracker.errorShown("unknown_project", "screen");
     await s.pass(30_000);
     expect(s.events().length).toBe(1);
+  });
+
+  test("telemetry_an_error_names_its_engine_by_a_word_of_the_list", async () => {
+    const s = stand();
+    s.tracker.start(CONTEXT);
+    s.tracker.errorShown("engine_not_found", "board", "codex");
+    s.tracker.errorShown("engine_not_found", "board", "acme-agent");
+    await s.pass(30_000);
+    expect(s.events().map((e) => e.props.engine)).toEqual(["codex", "other"]);
   });
 });
 

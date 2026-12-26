@@ -72,7 +72,7 @@ class Usage {
   private opened = false;
   private agreed = false;
   private waiting = false;
-  private blocker: string | undefined;
+  private blocker: { code: string; engine?: string } | undefined;
   private shown: { run: string; outcome: Outcome } | undefined;
   private readonly results = new Set<string>();
   private readonly listeners = new Set<() => void>();
@@ -261,14 +261,14 @@ class Usage {
   }
 
   /** Why the board starts nothing, while it says so; kept like the run, and told after the place it is shown at. */
-  boardBlocked(code: string | undefined): void {
-    this.blocker = code;
-    if (code !== undefined) setTimeout(() => this.tellBlocker(), 0);
+  boardBlocked(blocker: { code: string; engine?: string } | undefined): void {
+    this.blocker = blocker;
+    if (blocker !== undefined) setTimeout(() => this.tellBlocker(), 0);
   }
 
   private tellBlocker(): void {
     if (this.blocker !== undefined && this.tracker.on)
-      this.tracker.errorShown(this.blocker, "board");
+      this.tracker.errorShown(this.blocker.code, "board", this.blocker.engine);
   }
 
   private runResult(): void {

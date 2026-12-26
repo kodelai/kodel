@@ -6,7 +6,16 @@
 import { type Action, actionOf } from "./actions";
 import { CODES } from "./codes";
 import type { EventName, PropsOf, UiEventName } from "./events";
-import type { Choice, Dialog, ErrorPlace, Outcome, Screen, Section } from "./lists";
+import {
+  type Choice,
+  type Dialog,
+  ENGINES,
+  type ErrorPlace,
+  known,
+  type Outcome,
+  type Screen,
+  type Section,
+} from "./lists";
 import { cleanEvent, type UsageContext, type UsageEvent } from "./schema";
 
 export const QUEUE_LIMIT = 500;
@@ -149,13 +158,17 @@ export class UsageTracker {
     this.track("run_result_seen", { outcome, first });
   }
 
-  errorShown(code: string, place: ErrorPlace): void {
-    const key = `${place} ${code} ${this.at?.screen ?? ""}`;
+  errorShown(code: string, place: ErrorPlace, engine?: string): void {
+    const key = `${place} ${code} ${engine ?? ""} ${this.at?.screen ?? ""}`;
     const now = this.deps.now();
     const last = this.errors.get(key);
     if (last !== undefined && now - last < ERROR_AGAIN_MS) return;
     if (this.on) this.errors.set(key, now);
-    this.record("error_shown", { code: CODES.includes(code) ? code : "other", place });
+    this.record("error_shown", {
+      code: CODES.includes(code) ? code : "other",
+      place,
+      ...(engine === undefined ? {} : { engine: known(ENGINES, engine) }),
+    });
   }
 
   callStarted(method: string): void {
