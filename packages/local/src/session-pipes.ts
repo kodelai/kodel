@@ -506,6 +506,7 @@ export class PipesSessionAdapter implements SessionAdapter {
             ...(agent.resumes !== undefined ? { resumes: agent.resumes } : {}),
             ...(agent.driver === "host" ? { driver: "host" as const } : {}),
             ...(agent.effort === undefined ? {} : { effort: agent.effort }),
+            ...(agent.automation === undefined ? {} : { automation: agent.automation }),
           };
     const record: SessionRecord = {
       v: SESSION_FORMAT_VERSION,
@@ -1694,7 +1695,7 @@ export class PipesSessionAdapter implements SessionAdapter {
           ...(record.name !== undefined ? { name: record.name } : {}),
           command: commandOf(record),
           mode: record.mode,
-          ...(record.mode === "sdk" ? { cwd: record.spec.cwd } : {}),
+          ...(record.mode === "sdk" || record.mode === "pty" ? { cwd: record.spec.cwd } : {}),
           ...(record.spec.parent === undefined ? {} : { parent: record.spec.parent }),
           ...this.agentOf(join(this.place.dir, entry)),
           ...this.workerOf(join(this.place.dir, entry)),

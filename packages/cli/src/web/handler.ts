@@ -46,6 +46,7 @@ import {
   type SkillProposalView,
   type SkillSaveBody,
   type SkillsAnswer,
+  type TaskAutomation,
   type TaskDraftView,
   type WebDiff,
   type WebDiffRow,
@@ -99,6 +100,7 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import type { AutomationsService } from "../node/automations";
 import type { EngineSignIn } from "../node/engine-sign-in";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
@@ -134,8 +136,10 @@ import {
   REF_CODE_CHARS,
   REF_NOTE_CHARS,
 } from "./ask";
+import { automationRoute } from "./automations";
 import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
+import type { ForwardCaller, ForwardPlacer } from "./forward-exposure";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import { FRAME_CSP, FRAME_HTML } from "./frame-host";
 import {
@@ -162,6 +166,7 @@ import {
   CONNECTOR_ROUTES,
   DICTATION_ROUTES,
   INSTALLED_ROUTES,
+  isAutomationRoute,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
   matchRoute,
@@ -183,6 +188,7 @@ import { sidecarStartBody } from "./sidecar-jobs";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
 import type { WorkspaceScreens } from "./workspace-screens";
+import type { WorkspaceTerminals } from "./workspace-terminals";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
@@ -492,6 +498,8 @@ export interface WebApi {
   workspaces?: WebWorkspaces;
   /** The browser a workspace's sessions share: listed, started and watched with no session. */
   workspaceScreens?: WorkspaceScreens;
+  /** A person's shells in a workspace (TASK-7GGE): listed, opened, closed; reached over `…/io`. Absent: none here. */
+  workspaceTerminals?: WorkspaceTerminals;
   /** The repositories of the project (TASK-WS): read, and a person's adding and taking out. Absent: not served here. */
   repositories?: WebRepositories;
   /** The forwarded ports of its workspaces (TASK-WS): read, and the person's links, closing and sharing. */
@@ -567,6 +575,12 @@ export interface HandlerOptions {
   talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
+  /**
+   * Where a forwarded port opens for who asks (TASK-TH8Q, `forward-exposure.ts`): absent, on the node's machine only
+   * (or behind the desktop's tunnel), as before.
+   */
+  /** Where a forward opens for who asks; a link for anyone (`share`) opens where other devices reach it. */
+  forwardPlacer?: (caller: ForwardCaller, purpose: "link" | "share") => ForwardPlacer;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
   readiness?: {
     check(): Promise<NodeReadiness>;
@@ -575,6 +589,8 @@ export interface HandlerOptions {
   };
   /** The node's update of its own kodel (`--self-update`); absent, the routes are not found. */
   selfUpdate?: SelfUpdate;
+  /** The automations of the node (`docs/automations.md`) and the state base their files are in; without them 404. */
+  automations?: { service: AutomationsService; base: string };
   /** The node's analyzer (TASK-JVAR); without it the routes of a project's analysis answer 404. */
   analysis?: AnalyzerService;
   /** The Queue of the node's projects (TASK-NBWQ); without it the routes of a project's Queue answer 404. */
@@ -996,6 +1012,14 @@ const managerSendBody = z.object({
   refs: managerRefs,
   attachments: attachmentIds,
 });
+/** A shell to open: the size of the window's terminal, which its first resize sets again anyway. */
+const openTerminalBody = z
+  .object({
+    cols: z.number().int().min(1).max(4096).optional(),
+    rows: z.number().int().min(1).max(4096).optional(),
+  })
+  .strict();
+
 const startWorkerBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT),
   task: z
@@ -1431,11 +1455,33 @@ export function bearerOf(header: string | undefined): string | undefined {
 }
 
 export function cookieOf(header: string | undefined): string | undefined {
-  if (header === undefined) return undefined;
+  return cookiesNamed(header)[0];
+}
+
+/**
+ * Every value of the device cookie a request carries, the first few: a page of the same host (a forwarded port of the
+ * pool shares the node's host) may set one of its own beside the node's, and must not log the person out by it.
+ */
+export function cookiesNamed(header: string | undefined, name = COOKIE, most = 4): string[] {
+  if (header === undefined) return [];
+  const found: string[] = [];
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === COOKIE) return part.slice(eq + 1).trim();
+    if (part.slice(0, eq).trim() === name) found.push(part.slice(eq + 1).trim());
+    if (found.length >= most) break;
+  }
+  return found;
+}
+
+/** The device of the first value of the device cookie that is one; none for none. */
+export async function deviceOfCookies(
+  devices: Pick<DeviceStore, "verify">,
+  header: string | undefined,
+): Promise<Device | undefined> {
+  for (const value of cookiesNamed(header)) {
+    const device = await devices.verify(value).catch(() => undefined);
+    if (device !== undefined) return device;
   }
   return undefined;
 }
@@ -1490,6 +1536,21 @@ export function repeatsAKey(text: string): boolean {
 function parseStrict<T>(schema: z.ZodType<T>, body: string | undefined): T | undefined {
   const found = parse(schema, body);
   return found === undefined || repeatsAKey(body ?? "") ? undefined : found;
+}
+
+/** Why a body is refused, as its schema says it: for a form whose fields a person fills. */
+function schemaWords(schema: z.ZodTypeAny, body: string | undefined): string {
+  let value: unknown;
+  try {
+    value = JSON.parse(body ?? "");
+  } catch {
+    return "The request is not JSON.";
+  }
+  const read = schema.safeParse(value);
+  const issue = read.success ? undefined : read.error.issues[0];
+  if (issue === undefined) return "The request repeats a key.";
+  const where = issue.path.filter((part) => part !== "spec").join(".");
+  return redactText(`${where === "" ? "" : `${where}: `}${issue.message}`);
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -1654,6 +1715,10 @@ function projectRoutes(
   noteCard?: (note: CardNote) => Promise<unknown>,
   /** The node's managers: the models each engine listed to them (`GET …/engines`). */
   managers?: () => ManagerService | undefined,
+  /** Where a forwarded port opens for the browser or client that asks (TASK-TH8Q). */
+  placeFor?: (request: WebRequest, purpose: "link" | "share") => ForwardPlacer | undefined,
+  /** Which automation created a task (`docs/automations.md`). */
+  creatorOf?: (task: string) => TaskAutomation | undefined,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
@@ -2130,7 +2195,18 @@ function projectRoutes(
         if (!api.tasks || !api.task) return noTasks();
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
         if (key === "GET /v1/projects/{id}/tasks/{key}") {
-          return json(200, { ok: true, task: redactCard(await api.task(taskKey), redact) });
+          const made = creatorOf?.(taskKey);
+          const slot = redactCard(await api.task(taskKey), redact);
+          return json(200, {
+            ok: true,
+            task:
+              made === undefined || slot.status !== "ready"
+                ? slot
+                : {
+                    ...slot,
+                    card: { ...slot.card, automation: { ...made, name: redact(made.name) } },
+                  },
+          });
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/start") {
           return await startTask(request, device, taskKey);
@@ -3048,16 +3124,17 @@ function projectRoutes(
           return fail(400, "bad_request", "No body.");
         const fid = params.forward ?? "";
         if (!/^[0-9a-f]{32}$/.test(fid)) return fail(400, "bad_request", "Not a forward's id.");
+        const place = placeFor?.(request, key.endsWith("/share") ? "share" : "link");
         try {
           if (key.endsWith("/link")) {
-            const { url, local } = await forwards.link(fid);
+            const { url, local, via } = await forwards.link(fid, place);
             audit(`${whoOf(device)} made a link to forwarded port ${fid}`);
-            return json(200, { ok: true, url, local });
+            return json(200, { ok: true, url, local, via });
           }
           if (key.endsWith("/share")) {
-            const { url } = await forwards.share(fid);
+            const { url, via } = await forwards.share(fid, place);
             audit(`${whoOf(device)} shared forwarded port ${fid} with anyone who has its link`);
-            return json(200, { ok: true, url });
+            return json(200, { ok: true, url, via });
           }
           const forward = key.endsWith("/close")
             ? await forwards.close(fid)
@@ -3087,6 +3164,11 @@ function projectRoutes(
           return fail(400, "bad_request", "A workspace is named ws:<id> here.");
         const force = request.query.get("force") === "1";
         const deleteBranch = request.query.get("delete_branch") === "1";
+        // Its folder before it goes: a shell a person left open there is closed with it (TASK-7GGE).
+        const folder = await api.workspaces
+          ?.place(ws)
+          .then((p) => p.root)
+          .catch(() => undefined);
         const result = await remove(wid, { force, deleteBranch });
         const what = `workspace ${wid}${force ? " (force)" : ""}${deleteBranch ? " with its branch" : ""}`;
         if (!result.ok) {
@@ -3096,6 +3178,12 @@ function projectRoutes(
           return fail(status, code, redact(result.message));
         }
         audit(`${whoOf(device)} removed ${what}`);
+        if (folder !== undefined && api.workspaceTerminals !== undefined) {
+          const shells = await api.workspaceTerminals
+            .closeUnder(folder, doorOf(device))
+            .catch(() => 0);
+          if (shells > 0) audit(`closed ${shells} shell(s) of removed ${what}`);
+        }
         return json(200, { ok: true, removed: true });
       }
       case "GET /v1/projects/{id}/workspaces/{ws}/screens": {
@@ -3121,6 +3209,55 @@ function projectRoutes(
           );
         }
         audit(`${whoOf(device)} started the ${plugin} of workspace ${params.ws ?? ""}`);
+        return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/workspaces/{ws}/terminals": {
+        const terminals = api.workspaceTerminals;
+        if (terminals === undefined) return json(200, { ok: true, terminals: [] });
+        return json(200, {
+          ok: true,
+          terminals: redactAll(await terminals.list(params.ws ?? ""), redact),
+        });
+      }
+      case "POST /v1/projects/{id}/workspaces/{ws}/terminals": {
+        const terminals = api.workspaceTerminals;
+        if (terminals === undefined) return fail(404, "not_found", "No shell is opened here.");
+        const body =
+          request.body === undefined || request.body === ""
+            ? {}
+            : parse(openTerminalBody, request.body);
+        if (body === undefined)
+          return fail(400, "bad_request", "The size of the terminal is not understood.");
+        const ws = params.ws ?? "";
+        const size =
+          body.cols !== undefined && body.rows !== undefined
+            ? { cols: body.cols, rows: body.rows }
+            : undefined;
+        const opened = await terminals.open(ws, {
+          by: { by: "person", via: doorOf(device) },
+          ...(size === undefined ? {} : { size }),
+        });
+        if (!opened.ok) {
+          audit(
+            `${whoOf(device)} tried to open a shell in workspace ${ws}: refused (${opened.code})`,
+          );
+          const status =
+            opened.code === "unknown_workspace" ? 404 : opened.code === "not_started" ? 502 : 409;
+          return fail(status, opened.code, redact(opened.message));
+        }
+        audit(
+          `${whoOf(device)} opened shell ${opened.terminal.name} (${opened.terminal.id}) in workspace ${ws}, sandbox ${opened.sandbox}`,
+        );
+        return json(200, { ok: true, terminal: opened.terminal, sandbox: opened.sandbox });
+      }
+      case "DELETE /v1/projects/{id}/workspaces/{ws}/terminals/{term}": {
+        const terminals = api.workspaceTerminals;
+        if (terminals === undefined) return fail(404, "not_found", "No shell is closed here.");
+        const ws = params.ws ?? "";
+        const term = params.term ?? "";
+        const closed = await terminals.close(ws, term, doorOf(device));
+        if (!closed.ok) return fail(404, closed.code, closed.message);
+        audit(`${whoOf(device)} closed shell ${term} of workspace ${ws}`);
         return json(200, { ok: true });
       }
       case "GET /v1/projects/{id}/workspaces/{ws}":
@@ -3744,10 +3881,10 @@ export function createHandler(options: HandlerOptions): Handler {
    */
   const authenticate = (headers: WebRequest["headers"], local?: boolean) => {
     if (local === true) return Promise.resolve(LOCAL_DEVICE);
-    const cookie = cookieOf(headers.cookie);
+    if (cookieOf(headers.cookie) !== undefined) return deviceOfCookies(devices, headers.cookie);
     const bearer = bearerOf(headers.authorization);
     const credential =
-      cookie ?? (bearer !== undefined && !bearer.startsWith(TOKEN_PREFIX) ? bearer : undefined);
+      bearer !== undefined && !bearer.startsWith(TOKEN_PREFIX) ? bearer : undefined;
     return devices.verify(credential).catch(() => undefined);
   };
 
@@ -3830,8 +3967,10 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  // `Priority=High`: a program forwarded at a port of the node's host shares its cookie jar (cookies ignore the port)
+  // and could set enough of its own to push the device's out; Chromium drops those of a lower priority first.
   const cookie = (value: string, maxAge: number) =>
-    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${options.secureCookie ? "; Secure" : ""}`;
+    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}; Priority=High${options.secureCookie ? "; Secure" : ""}`;
 
   const statics = (key: RouteKey): WebResponse | undefined => {
     const cache = { "cache-control": "no-cache" };
@@ -3910,6 +4049,17 @@ export function createHandler(options: HandlerOptions): Handler {
         }
       },
       () => source.managers?.(),
+      (request, purpose) => {
+        // Who asks says where it opens: this machine's browser, the desktop's client (its tunnel), another browser.
+        const caller: ForwardCaller = isLocalCall(request)
+          ? "here"
+          : request.headers.origin === undefined &&
+              bearerOf(request.headers.authorization) !== undefined
+            ? "client"
+            : "browser";
+        return options.forwardPlacer?.(caller, purpose);
+      },
+      (task) => options.automations?.service.creatorOf(project.id, task),
     );
     routes.set(project.id, { api: project.api, run });
     return run;
@@ -5826,6 +5976,24 @@ export function createHandler(options: HandlerOptions): Handler {
       if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
+      if (isAutomationRoute(key)) {
+        const automations = options.automations;
+        if (automations === undefined) {
+          return fail(404, "not_found", "This node has no automations.");
+        }
+        return await automationRoute({
+          ...automations,
+          key,
+          params,
+          query: request.query,
+          who: callerOf(device, request),
+          body: (schema) => parseStrict(schema, request.body),
+          why: (schema) => schemaWords(schema, request.body),
+          audit: (line) => options.audit(line),
+          json,
+          fail,
+        });
+      }
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       if (ANALYSIS_ROUTES.has(key)) {

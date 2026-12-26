@@ -322,6 +322,10 @@ no ceiling on how many a person has alive.
 | `GET /v1/projects/<project>/workspaces/<ws>/screens` | the screens a workspace's sessions share (a plugin's `sidecar.scope: "workspace"`, `docs/plugins.md`, "A workspace's sidecar"): `{ plugin, title, running }` each |
 | `POST /v1/projects/<project>/workspaces/<ws>/screens/{plugin}/start` | starts the workspace's sidecar for the person, with no session (its host, then its process); journaled in the audit |
 | `GET /v1/projects/<project>/workspaces/<ws>/screen/{plugin}` (WebSocket) | the live screen of a workspace's sidecar, through its host; as a run's agent's otherwise. `404 no_screen` when its host does not run |
+| `GET /v1/projects/<project>/workspaces/<ws>/terminals` | a person's shells in the workspace (TASK-7GGE, `docs/workspaces.md`, "Terminal"), in the order they were opened: `{"ok":true,"terminals":[{id, name, state, since?, exit_code?}]}` |
+| `POST /v1/projects/<project>/workspaces/<ws>/terminals` `{cols?, rows?}` | opens a shell in the workspace's folder and sandbox: `{"ok":true,"terminal","sandbox"}`; `404 unknown_workspace`, `409 not_here` (the project's own checkout), `409 terminal_off` (`terminal: false` in the registry), `409 too_many` (8 run), `502 not_started`; audited |
+| `DELETE /v1/projects/<project>/workspaces/<ws>/terminals/<term>` | stops a shell of that workspace and forgets it: `{"ok":true}`; `404 unknown_terminal`; audited |
+| `GET /v1/projects/<project>/workspaces/<ws>/terminals/<term>/io[?cols=&rows=]` (WebSocket) | the shell itself: keys in and the terminal's bytes out as binary messages, a resize in and its end out as text; `404 no_terminal` when it does not run. Checked as a write: a page of another site is refused |
 | `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued). `send` takes `{text, attachments?}`: the ids of up to five uploaded files, and the text may then be empty |
 | `POST /v1/projects/<project>/workers/<wid>/attachments` (the bytes of a file, `Content-Type: application/octet-stream`, the name in `X-Kodel-Filename`, percent-encoded), `GET` the same path, `DELETE /v1/projects/<project>/workers/<wid>/attachments/{att}` | a file for the next message: `{"ok":true,"attachment":{id, name, mime, size, kind}}`; the list of the files that wait; the file taken back. `413 too_large` (over 20 MB, or the waiting files together over 50 MB), `409 too_many` (10 wait), `409 unsupported` (the session's engine or holder takes no files), `400 bad_name`, `404 not_found`. The same three calls for a manager's conversation: `/v1/managers/<manager>/attachments` (`docs/attachments.md`, "Files in a chat") |
 | `POST /v1/drafts/<draft>/attachments` (the bytes of a file, as above), `GET` the same path, `DELETE /v1/drafts/<draft>/attachments/{att}` | a file for the first message of a session not started yet, under a draft id the window made (32 hex digits); the same answers and limits as a session's. `POST /v1/managers` and `POST /v1/projects/<project>/workers` take `draft` and `attachments` (up to five ids); files with no draft are `400 bad_request` (`docs/attachments.md`, "The first message") |
@@ -351,10 +355,12 @@ outside git), the folder in full, and each repository's branch, base, `HEAD` and
 | `POST /v1/projects/<project>/repositories/<name>` | Changes how a repository comes into a workspace, a person's action (audited): `{"lazy"?,"add"?}` (`add`: `ask` or `agent`), nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for `lazy` on the checkout or an unknown name |
 | `DELETE /v1/projects/<project>/repositories/<name>` | Takes a repository out, a person's action (audited); the checkout stays (`400 bad_request`). Its clones in workspaces that exist stay |
 | `GET /v1/projects/<project>/forwards` | `{"ok":true,"forwards":ForwardItemView[]}`: the forwarded ports of the project's workspaces (`docs/workspaces.md`, "Ports"), the newest first |
-| `POST /v1/projects/<project>/forwards/<forward>/link` | A one-time link (a minute) that opens the port in a browser of the node's machine, a person's action (audited): `{"ok":true,"url"}`; `409 not_here` when the node is reached only at an https address |
+| `POST /v1/projects/<project>/forwards/<forward>/link` | A one-time link (a minute) that opens the port, a person's action (audited): `{"ok":true,"url","local","via"}`. Where it opens is by who asks (`docs/workspaces.md`, "Ports"): a browser of the node's machine its host (`"host"`, never the program's own port, which would get the node's cookies), the desktop's client its tunnel (`"tunnel"`, `local: false`), another browser the way of `node.forwards.remote` (`"path"` or `"ports"`); `409 not_here` when that is `off`, `409 no_free_port` when every port of the range is in use |
 | `POST /v1/projects/<project>/forwards/<forward>/close` | Closes it, a person's action (audited): `{"ok":true,"forward"}` |
-| `POST /v1/projects/<project>/forwards/<forward>/share` | Shares it with anyone who has the link, a person's action (audited): `{"ok":true,"url"}`, shown once |
+| `POST /v1/projects/<project>/forwards/<forward>/share` | Shares it with anyone who has the link, a person's action (audited): `{"ok":true,"url","via"}`; a forward keeps its link until it closes, so sharing it again (after `unshare`, which only pauses the link) answers the same one; where it opens as for `link` |
 | `POST /v1/projects/<project>/forwards/<forward>/unshare` | Takes the share back, a person's action (audited): `{"ok":true,"forward"}`; the browsers that came by it are out |
+| `GET /fwd/<forward>` | Not an API route: the link an agent gives the person. A paired browser (its device cookie) is sent on (`302`) to a fresh login link of the forward, where `link` would send it; any other gets a short page that says to open it from Kodel (`401`), `404` for a port that is not open, `409` when it does not open from that browser. Audited |
+| `GET /fwd/<forward>/login?t=…`, `/fwd/<forward>/k/<secret>/…` | Not API routes: a forward opened under a path (`node.forwards.remote: path`), a sandboxed preview; `404` while the node does not open ports so. Nothing under `/fwd/` is ever one of the node's routes |
 | `GET /v1/projects/<project>/forwards/<forward>/tunnel` | An upgrade (`Upgrade: kodel-tunnel`) only, from a paired device's client (`Authorization`, no `Origin`): two-way bytes served as a connection that knows only that open forward. The desktop's way to a forward of a node on another machine; `101`, else `401`, `403`, `404`, `421` |
 | `GET /v1/projects/<project>/workspaces` | `{"ok":true,"workspaces":WorkspaceItemView[]}`: the project's workspaces from the node's records (`docs/workspaces.md`), with who works in each (`in_use_by`); the ones taken away are not listed |
 | `DELETE /v1/projects/<project>/workspaces/ws:<id>` | Takes a workspace away, a person's action (audited): `?force=1` even while a run or a session works there, `?delete_branch=1` with its branch. `{"ok":true,"removed":true}`; `400 bad_request` for a `<ws>` that is not `ws:<id>`; `404 unknown_workspace` for one of another project or none; `409 in_use` while someone works there without `force` |
@@ -543,6 +549,7 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
 | `/v1/projects/<project>/runs/<id>/agent/screen/<plugin>`, `/workers/<wid>/screen/<plugin>`, `/workspaces/<ws>/screen/<plugin>` (WebSockets) | GET | a device |
 | `/v1/projects/<project>/workspaces/<ws>/screens`, `…/screens/<plugin>/start` | GET, POST | a device |
+| `/v1/projects/<project>/workspaces/<ws>/terminals`, `…/terminals/<term>`, `…/terminals/<term>/io` (WebSocket) | GET, POST, DELETE | a device |
 | `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
 | `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
@@ -550,6 +557,9 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/node/mcp-access` (MCP access: the switch, the groups, the tokens; the switch is changed as the setting `node.mcp.enabled`) | GET | a device |
 | `/v1/settings` (the settings of the node or a project, `docs/settings.md`), `/v1/settings/proposals`, `/v1/settings/proposals/<id>` | GET | a device |
 | `/v1/settings` (a change, each value from what was shown), `/v1/settings/proposals/<id>/accept`, `/v1/settings/proposals/<id>/discard` | POST | a device |
+| `/v1/automations`, `/v1/automations/<id>[?before=<start>]`, `/starts/<start>`, `/starts/<start>/artifacts/<file>/content[?version=&offset=&bytes=]` | GET | a device |
+| `/v1/automations` (create), `/v1/automations/<id>` (change, from a revision), `/enabled`, `/run`, `/starts/<start>/stop`, `/starts/<start>/seen` | POST | a device |
+| `/v1/automations/<id>` | DELETE | a device |
 | `/v1/node/mcp-tokens` (make one; the secret comes back once), `/v1/node/mcp-tokens/<id>` (change one) | POST | a device |
 | `/v1/node/mcp-tokens/<id>` (revoke one) | DELETE | a device |
 | `/v1/node/mcp` (while MCP access is on) | POST, GET, DELETE | a token |
@@ -623,6 +633,13 @@ an MCP token opens neither, and no MCP tool or config key makes them an agent's:
 The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into its registry, reads it at its next look (5
 s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
 gate resumes after your decision.
+
+### Automations
+
+The automations of the node (`docs/automations.md`) are the person's: the routes take a paired device or the node's local
+socket, never a token, and every change is in the audit. The list is sent on the event stream as `event: automations`
+when anything in it changed. A change names the revision it was made from (`rev`); another one now answers `409 conflict`.
+The content of an artifact is always an attachment, at most 8 MB an answer, with a type only for pictures and videos.
 
 ### The Queue of a project
 

@@ -36,12 +36,14 @@ export interface AttachOps {
   content?(id: string): Promise<Blob>;
 }
 
-const sizeText = (bytes: number): string =>
+export const sizeText = (bytes: number): string =>
   bytes < 1024
     ? `${bytes} B`
     : bytes < 1024 * 1024
       ? `${Math.round(bytes / 1024)} KB`
-      : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      : bytes < 1024 * 1024 * 1024
+        ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+        : `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 
 export function useAttachments(ops: AttachOps | undefined, enabled: boolean, session: string) {
   const [chips, setChips] = useState<Chip[]>([]);
@@ -377,7 +379,7 @@ const pictures = new Map<string, Promise<string | undefined>>();
 const PICTURES_KEPT = 200;
 
 /** A data URL (the window's policy allows `data:` pictures, not `blob:`). */
-const dataUrlOf = (blob: Blob): Promise<string> =>
+export const dataUrlOf = (blob: Blob): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -429,13 +431,13 @@ function videoType(name: string): string | undefined {
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** What the viewer shows: a picture, a video, or the text of a file. */
-type Opened =
+export type Opened =
   | { kind: "image"; id: string; name: string; url: string }
   | { kind: "video"; id: string; name: string; url: string; bytes: Blob }
   | { kind: "text"; id: string; name: string; text: string };
 
 /** Saves a file from the page: a link to its bytes, followed once. */
-function saveInPage(name: string, file: Blob): Promise<void> {
+export function saveInPage(name: string, file: Blob): Promise<void> {
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = url;
@@ -447,6 +449,31 @@ function saveInPage(name: string, file: Blob): Promise<void> {
   // the browser has taken the bytes once the click returns; the address is freed a little later all the same
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   return Promise.resolve();
+}
+
+/** The file itself: a picture, a video or a text. `onClick`: over the window, where a click elsewhere closes it. */
+export function FileShown(props: { opened: Opened; onClick?: (e: Event) => void }) {
+  const { opened } = props;
+  return opened.kind === "image" ? (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the picture itself is not a control
+    <img class="ws-viewer-img" src={opened.url} alt={opened.name} onClick={props.onClick} />
+  ) : opened.kind === "video" ? (
+    // biome-ignore lint/a11y/useMediaCaption: a recording of a browser has no captions
+    <video
+      class="ws-viewer-video"
+      src={opened.url}
+      controls
+      autoPlay={props.onClick !== undefined}
+      playsInline
+      onClick={props.onClick}
+    />
+  ) : (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the text itself is not a control
+    // biome-ignore lint/a11y/noStaticElementInteractions: a click on the text keeps it open, to select it
+    <pre class="ws-viewer-text" onClick={props.onClick}>
+      {opened.text}
+    </pre>
+  );
 }
 
 /** A file at full size over the window (a picture, or a text): a click outside it, Escape or the cross closes it. */
@@ -473,26 +500,7 @@ function Viewer(props: { opened: Opened; onSave: () => void; onClose: () => void
       <button type="button" class="ws-viewer-x" aria-label="Close" onClick={props.onClose}>
         ×
       </button>
-      {opened.kind === "image" ? (
-        // biome-ignore lint/a11y/useKeyWithClickEvents: the picture itself is not a control
-        <img class="ws-viewer-img" src={opened.url} alt={opened.name} onClick={stay} />
-      ) : opened.kind === "video" ? (
-        // biome-ignore lint/a11y/useMediaCaption: a recording of a browser has no captions
-        <video
-          class="ws-viewer-video"
-          src={opened.url}
-          controls
-          autoPlay
-          playsInline
-          onClick={stay}
-        />
-      ) : (
-        // biome-ignore lint/a11y/useKeyWithClickEvents: the text itself is not a control
-        // biome-ignore lint/a11y/noStaticElementInteractions: a click on the text keeps it open, to select it
-        <pre class="ws-viewer-text" onClick={stay}>
-          {opened.text}
-        </pre>
-      )}
+      <FileShown opened={opened} onClick={stay} />
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: the bar itself is not a control */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a click on the bar keeps the file open */}
       <div class="ws-viewer-bar" onClick={stay}>

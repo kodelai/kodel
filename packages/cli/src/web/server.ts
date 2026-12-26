@@ -14,13 +14,31 @@ import {
   STATUS_CODES,
 } from "node:http";
 import type { Socket } from "node:net";
-import { parseScreenIn, redactText } from "@kodel-ai/pipeline-core";
+import {
+  createFrameDecoder,
+  encodeFrame,
+  encodeHello,
+  encodeResize,
+  FRAME,
+  isTerminalSize,
+  MAX_FRAME_PAYLOAD,
+  parseBye,
+  parseScreenIn,
+  redactText,
+  type TerminalSize,
+} from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ManagerService } from "../manager-service";
 import type { VoiceQuestion } from "../voice/relay";
 import { clientAddress } from "./address";
 import { type AgentStream, parseCursor, redactDeep } from "./agent";
-import { type ForwardProxy, forwardIdOfHost } from "./forwards";
+import {
+  type ForwardMount,
+  type ForwardPath,
+  type ForwardProxy,
+  forwardIdOfHost,
+  forwardOfPath,
+} from "./forwards";
 import {
   API_VERSION,
   type Handler,
@@ -38,6 +56,7 @@ import {
   type RouteKey,
   SCREEN_UPGRADES,
   STREAM_ROUTES,
+  TERMINAL_UPGRADES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
   UPLOAD_ROUTES,
@@ -73,8 +92,19 @@ export interface WebServerOptions {
    * reads them at each tick and says `event: settings` when they changed; the pages read their inbox and cards again.
    */
   settings?: { waiting(): Promise<readonly string[]> };
+  /** The automations of the node: read at each tick for `event: automations`. */
+  automations?: { service: { list(): Promise<unknown> } };
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
+  /**
+   * The forwards under the node's own address (TASK-TH8Q): `/fwd/<id>` opens one for a paired browser (`open`), and
+   * `/fwd/<id>/login`, `/fwd/<id>/k/…` reach it as a sandboxed preview while `pathOn` says the node opens them so.
+   * Without it nothing under `/fwd/` is found.
+   */
+  forwardPaths?: {
+    open(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>;
+    pathOn(): Promise<boolean>;
+  };
   /**
    * Whether the node's routes answer a request with this Host; a host they do not is told 421. Left out where the node
    * cannot know its names (it listens on an outside address with no `--url`).
@@ -250,6 +280,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
   let lastSettings: string | undefined;
+  let lastAutomations: string | undefined;
   let lastManagers: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */
@@ -352,6 +383,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
       await pollSettings();
+      await pollAutomations();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
       for (const id of [...lastProposals.keys()]) if (!listed.has(id)) lastProposals.delete(id);
     } catch {
@@ -369,6 +401,18 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const first = lastSettings === undefined;
       lastSettings = text;
       if (!first) broadcast("settings", text);
+    } catch {
+      // tried again at the next tick
+    }
+  };
+  /** `event: automations` when anything a person sees of them changed: a start, its result, a change of one. */
+  const pollAutomations = async () => {
+    if (options.automations === undefined) return;
+    try {
+      const text = JSON.stringify(redactAll(await options.automations.service.list(), redactText));
+      if (text === lastAutomations) return;
+      lastAutomations = text;
+      broadcast("automations", text);
     } catch {
       // tried again at the next tick
     }
@@ -448,6 +492,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     send(res, "node", lastNode);
     for (const { text } of last.values()) send(res, "runs", text);
     if (lastManagers !== undefined) send(res, "managers", lastManagers);
+    if (lastAutomations !== undefined) send(res, "automations", lastAutomations);
     for (const { text } of lastWorkers.values()) send(res, "workers", text);
     for (const text of lastProposals.values()) send(res, "pipeline_proposals", text);
     if (source.projects().some((p) => !last.has(p.id)) || lastManagers === undefined) void poll();
@@ -714,6 +759,12 @@ export function startWebServer(options: WebServerOptions): WebServer {
           refuse(res, 421, "misdirected", "This node does not answer to that host name.");
           return;
         }
+        // A forward under the node's own address: never one of the node's routes, whatever follows.
+        const atPath = forwardOfPath(req.url ?? "/");
+        if (atPath !== undefined) {
+          await forwardAtPath(req, res, atPath);
+          return;
+        }
       }
       const url = new URL(req.url ?? "/", "http://local");
       const match = matchRoute(req.method ?? "GET", url.pathname);
@@ -936,6 +987,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
   };
   /** A window with this much unread skips the screen's frames. */
   const SCREEN_LAG_BYTES = 2 * 1024 * 1024;
+  /** A window with this much of a shell's output unread pauses it. */
+  const TERMINAL_LAG_BYTES = 1024 * 1024;
   /**
    * The live screen of a plugin's sidecar beside an agent (`docs/plugins.md`, "The screen"): a WebSocket relayed to the
    * session's holder. What the window sends is checked before it goes; what comes back is redacted but for a frame's
@@ -1014,12 +1067,170 @@ export function startWebServer(options: WebServerOptions): WebServer {
       link.close();
     });
   };
+  /**
+   * A person's shell in a workspace (TASK-7GGE, `docs/workspaces.md`, "Terminal"): the node is a client of the
+   * shell's holder, as `kodel agent attach` is, and passes the bytes through. The window sends the keys as binary
+   * messages and a resize as `{"t":"resize","cols":…,"rows":…}`; it gets the terminal's bytes as binary messages and,
+   * at the end, `{"t":"end",…}`. Nothing of it is redacted or kept: it is the person's own terminal.
+   */
+  const terminalUpgrade = async (
+    req: IncomingMessage,
+    socket: Socket,
+    head: Buffer,
+    local: boolean,
+  ) => {
+    const url = new URL(req.url ?? "/", "http://local");
+    const say = (status: number, code: string, message: string) =>
+      refuseUpgrade(socket, status, JSON.stringify({ ok: false, code, message }));
+    const wsKey = websocketKey(req);
+    if (wsKey === undefined) {
+      say(426, "upgrade_required", "This path is served as a WebSocket.");
+      return;
+    }
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (socket.destroyed) return;
+    if (!passed.ok) {
+      refuseUpgrade(socket, passed.response.status, String(passed.response.body));
+      return;
+    }
+    const { project, params } = passed;
+    if (!project) {
+      say(404, "unknown_project", "No project is served under this id.");
+      return;
+    }
+    const size: TerminalSize = (() => {
+      const asked = {
+        cols: Number(url.searchParams.get("cols") ?? ""),
+        rows: Number(url.searchParams.get("rows") ?? ""),
+      };
+      return isTerminalSize(asked) ? asked : { cols: 80, rows: 24 };
+    })();
+    const stream = await project.api.workspaceTerminals
+      ?.link(params.ws ?? "", params.term ?? "")
+      .catch(() => undefined);
+    if (stream === undefined) {
+      say(404, "no_terminal", "This shell does not run.");
+      return;
+    }
+    if (socket.destroyed || closing) {
+      stream.close();
+      socket.destroy();
+      return;
+    }
+    const ws = acceptWebSocket(socket, wsKey, head);
+    const request = requestOf(req, url, local);
+    screens.set(ws, { headers: request.headers, local, project: project.id });
+    const decoder = createFrameDecoder();
+    let ended = false;
+    const end = (text: string) => {
+      if (ended) return;
+      ended = true;
+      if (ws.open) {
+        ws.sendText(text);
+        ws.close(1000, "the shell ended");
+      }
+      stream.close();
+    };
+    // A window that does not read pauses the shell's output rather than fill the node's memory; the holder keeps it.
+    let paused = false;
+    const drain = setInterval(() => {
+      if (paused && (ws.buffered ?? 0) < TERMINAL_LAG_BYTES / 4) {
+        paused = false;
+        stream.resume();
+      }
+    }, 50);
+    drain.unref();
+    stream.onData((data) => {
+      const { frames, problem } = decoder.push(data);
+      for (const frame of frames) {
+        if (frame.type === FRAME.OUTPUT) {
+          if (ws.open) ws.sendBinary(frame.payload);
+        } else if (frame.type === FRAME.BYE) {
+          const bye = parseBye(frame.payload);
+          end(
+            JSON.stringify({
+              t: "end",
+              reason: bye?.reason ?? "ended",
+              ...(bye?.exitCode === undefined ? {} : { exit_code: bye.exitCode }),
+            }),
+          );
+        }
+      }
+      if (problem) end(JSON.stringify({ t: "end", reason: "holder_error" }));
+      if (!paused && (ws.buffered ?? 0) > TERMINAL_LAG_BYTES) {
+        paused = true;
+        stream.pause();
+      }
+    });
+    stream.onClose(() => end(JSON.stringify({ t: "end", reason: "gone" })));
+    ws.onMessage((message) => {
+      if (ended) return;
+      if (message.kind === "binary") {
+        // A shell that takes no input (stopped, Ctrl+S) is not fed the node's memory: the window is let go.
+        // The shell runs on: the window is told nothing of an end, and connects again.
+        if (stream.pending() > TERMINAL_LAG_BYTES) {
+          ended = true;
+          ws.close(1008, "the shell takes no input");
+          stream.close();
+          return;
+        }
+        // The keys, in frames the holder takes: a paste may be longer than one.
+        for (let at = 0; at < message.data.length; at += MAX_FRAME_PAYLOAD) {
+          stream.write(encodeFrame(FRAME.INPUT, message.data.subarray(at, at + MAX_FRAME_PAYLOAD)));
+        }
+        return;
+      }
+      let raw: unknown;
+      try {
+        raw = JSON.parse(message.text);
+      } catch {
+        return;
+      }
+      if (typeof raw !== "object" || raw === null) return;
+      const m = raw as { t?: unknown; cols?: unknown; rows?: unknown };
+      const asked = { cols: m.cols, rows: m.rows };
+      if (m.t === "resize" && isTerminalSize(asked)) stream.write(encodeResize(asked));
+    });
+    ws.onClose(() => {
+      clearInterval(drain);
+      screens.delete(ws);
+      ended = true;
+      stream.close();
+    });
+    stream.write(encodeHello(size));
+  };
+  /** A request under `/fwd/`: the opener, or the forward's login and content while the node opens them under a path. */
+  const forwardAtPath = async (req: IncomingMessage, res: ServerResponse, at: ForwardPath) => {
+    const paths = options.forwardPaths;
+    const proxy = options.forwards;
+    if (at.id === undefined || paths === undefined || proxy === undefined) {
+      refuse(res, 404, "not_found", "No port is forwarded here.");
+      return;
+    }
+    if (at.part === "open") {
+      await paths.open(req, res, at.id);
+      return;
+    }
+    if (!(await paths.pathOn())) {
+      refuse(res, 404, "not_found", "This node does not open ports under a path now.");
+      return;
+    }
+    await proxy.handle(req, res, at.id, mountOf(at));
+  };
+  const mountOf = (at: Exclude<ForwardPath, { id: undefined } | { part: "open" }>): ForwardMount =>
+    at.part === "login"
+      ? { kind: "path", part: "login" }
+      : { kind: "path", part: "content", secret: at.secret, rest: at.rest, bare: at.bare };
   const upgradeOf = (local: boolean) => (req: IncomingMessage, socket: Socket, head: Buffer) => {
     if (closing) {
       socket.destroy();
       return;
     }
     const match = matchRoute("GET", new URL(req.url ?? "/", "http://local").pathname);
+    if (match.found && TERMINAL_UPGRADES.has(match.key)) {
+      void terminalUpgrade(req, socket, head, local).catch(() => socket.destroy());
+      return;
+    }
     if (match.found && SCREEN_UPGRADES.has(match.key)) {
       void screenUpgrade(req, socket, head, local, match.key).catch(() => socket.destroy());
       return;
@@ -1058,6 +1269,33 @@ export function startWebServer(options: WebServerOptions): WebServer {
     "upgrade",
     guarded((req: IncomingMessage, socket: Socket, head: Buffer) => {
       const forward = forwardIdOfHost(req.headers.host);
+      const atPath = forward === undefined ? forwardOfPath(req.url ?? "/") : undefined;
+      if (atPath !== undefined) {
+        // A program's WebSocket under a path: only content, only while the node opens ports so.
+        const proxy = options.forwards;
+        const paths = options.forwardPaths;
+        if (
+          closing ||
+          proxy === undefined ||
+          paths === undefined ||
+          atPath.id === undefined ||
+          atPath.part !== "content" ||
+          (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host))
+        ) {
+          socket.destroy();
+          return;
+        }
+        const id = atPath.id;
+        const mount = mountOf(atPath);
+        void paths
+          .pathOn()
+          .then(async (on) => {
+            if (on) await proxy.upgrade(req, socket, head, id, mount);
+            else socket.destroy();
+          })
+          .catch(() => socket.destroy());
+        return;
+      }
       if (forward === undefined) {
         const asked = matchRoute(
           req.method ?? "GET",

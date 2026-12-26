@@ -117,7 +117,13 @@ import {
   type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
-import { autostartOf, DEFAULT_MAX_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { type AutomationRef, parseAutomationRef } from "@kodel-ai/pipeline-core/automations";
+import {
+  autostartOf,
+  DEFAULT_MAX_AGENTS,
+  type RegistryEntry,
+  terminalOf,
+} from "@kodel-ai/pipeline-core/node";
 import { Command, CommanderError, Option } from "commander";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -274,6 +280,7 @@ export interface CliEnv {
 
 /** The flags of `kodel mcp`. */
 interface McpFlags {
+  automation?: string;
   decisions: boolean;
   waitHint: boolean;
   waitCommand?: string;
@@ -2322,6 +2329,45 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           }),
         };
       }
+      // A person's shells in a workspace (TASK-7GGE): terminal sessions in its sandbox. Not on Windows (no PTY here).
+      if (places !== undefined && (env.platform ?? process.platform) !== "win32") {
+        const environment = env.environment ?? process.env;
+        const base = resolveBase(environment);
+        const [{ workspaceTerminals }, { pipesAdapter }, local] = await Promise.all([
+          import("./web/workspace-terminals"),
+          import("./agent-commands"),
+          import("@kodel-ai/local"),
+        ]);
+        const sessions = pipesAdapter({
+          root,
+          environment,
+          launcher: env.sessionLauncher ?? {
+            exec: process.execPath,
+            args: [process.argv[1] ?? "kodel"],
+          },
+        });
+        api = {
+          ...api,
+          workspaceTerminals: workspaceTerminals({
+            sessions,
+            folder: async (ws) => (await places.place(ws)).root,
+            checkout: root,
+            sandbox: async (area) => {
+              const node = await local.sandboxSettingsOf(base, environment);
+              return {
+                settings: local.workspaceSandboxSettings(base, area, node, environment),
+                stateBase: base,
+                area,
+                ...(environment.HOME ? { homeDir: environment.HOME } : {}),
+              };
+            },
+            enabled: async () => terminalOf(await local.readRegistry(base)),
+            environment: () => local.commandEnvironment(environment),
+            platform: (env.platform ?? process.platform) as NodeJS.Platform,
+            ...(environment.SHELL ? { loginShell: environment.SHELL } : {}),
+          }),
+        };
+      }
     }
     // The answer to a question a step asks (TASK-F8Y4): the same engine call as `kodel answer`.
     {
@@ -2889,7 +2935,35 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
   }
 
-  async function serveManagerNode(): Promise<void> {
+  /**
+   * What the server of a session started by an automation works with (`--automation`). Throws, and nothing is served,
+   * unless the session above this process is the one the node started for that very start.
+   */
+  async function automationServer(input: {
+    base: string;
+    place: ReturnType<typeof sessionPlace>;
+    ref: AutomationRef;
+    paths: boolean;
+    redact: (text: string) => string;
+  }): Promise<import("./automation-tools").AutomationServer & { project?: string }> {
+    const { ownStart, readStart } = await import("@kodel-ai/local");
+    const { base, place, ref, paths, redact } = input;
+    const own = ownStart(place, ref);
+    if (!own.ok) throw new UserError(`--automation: ${own.reason}`);
+    const start = await readStart(base, ref.id, ref.start);
+    if (start === undefined) throw new UserError("--automation: the record of this start is gone");
+    const project = start.run.project?.id;
+    return {
+      base,
+      ref,
+      own: () => own,
+      paths,
+      redact,
+      ...(project === undefined ? {} : { project }),
+    };
+  }
+
+  async function serveManagerNode(ref?: AutomationRef): Promise<void> {
     const environment = env.environment ?? process.env;
     const base = resolveBase(environment);
     const place = sessionPlace(managerPlaceInput(base));
@@ -2911,8 +2985,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...(own?.ok ? { session: own.session.id } : {}),
     });
     const testSleepS = managerTestSleepFrom(process.env);
+    // Set in stone before anything is served: a session that is not this start's gets no server at all.
+    const automation =
+      ref === undefined
+        ? undefined
+        : await automationServer({ base, place, ref, paths: false, redact: (t) => redactText(t) });
     const server = createManagerNodeServer({
       ...shared,
+      ...(automation === undefined ? {} : { automation }),
       ...(testSleepS === undefined ? {} : { testSleepS }),
       refusal,
       session: () => (own?.ok ? own.session.id : undefined),
@@ -2974,6 +3054,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "with --manual-session: the task the session was started on; its agent is told the key and offered nothing",
     )
     .option(
+      "--automation <automation/start>",
+      "the start of an automation this server's session works: its result and its files (written by the node; served only to that session, docs/automations.md)",
+    )
+    .option(
       "--run <id>",
       "the run this server's agent works: the connectors its pipeline's steps ask for are served, each call checked against the step being worked (docs/connectors.md)",
     )
@@ -3002,6 +3086,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "with --role plugin-dev: the plugin developed on the node whose session this server serves (docs/plugins.md)",
     )
     .action(async (opts: McpFlags) => {
+      const automationRef =
+        opts.automation === undefined ? undefined : parseAutomationRef(opts.automation);
+      if (opts.automation !== undefined) {
+        const worker = opts.role === "worker" && opts.manualSession === true;
+        if (automationRef === undefined || (!worker && opts.node !== true)) {
+          throw new UserError(
+            "--automation names a start as <automation>/<start>, with --role worker --manual-session or with --node",
+          );
+        }
+      }
       if (opts.role === "plugin-dev" || opts.plugin !== undefined) {
         if (opts.role !== "plugin-dev" || opts.plugin === undefined) {
           throw new UserError("--role plugin-dev needs --plugin <id>, and --plugin needs it");
@@ -3014,7 +3108,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           throw new UserError("--node needs --role manager and --session-required, all three");
         }
         if (opts.readOnly === true) throw new UserError("--node cannot be --read-only");
-        await serveManagerNode();
+        await serveManagerNode(automationRef);
         return;
       }
       if (opts.sessionTask !== undefined && opts.manualSession !== true) {
@@ -3111,8 +3205,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         role === "worker" && !readOnly && (opts.run !== undefined || opts.manualSession === true)
           ? await serverConnectors(resolved, parts.host, opts.run)
           : undefined;
+      const environment = env.environment ?? process.env;
+      const automation =
+        automationRef === undefined
+          ? undefined
+          : await automationServer({
+              base: resolveBase(environment),
+              place: sessionPlace({ base: resolveBase(environment), root: resolved.root }),
+              ref: automationRef,
+              paths: true,
+              redact: (text) => parts.host.historyRedact(text),
+            });
+      // Nobody is there to agree to a task: the offer to create one is a conversation's.
+      const { sessionTask: _offer, ...unattended } = parts.options;
       await serveStdio(parts.host, pkg.version, parts.tasks, parts.runLink, {
-        ...parts.options,
+        ...(automation === undefined ? parts.options : unattended),
+        ...(automation === undefined ? {} : { automation }),
         ...(connectors === undefined ? {} : { connectors }),
       });
     });
@@ -3990,7 +4098,56 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 },
               });
             }
+            // The automations of the node (`docs/automations.md`): not on Windows, which has no sessions.
+            const automations =
+              platform === "win32"
+                ? undefined
+                : await (async () => {
+                    const { createAutomations } = await import("./node/automations");
+                    const { automationPorts } = await import("./node/automation-ports");
+                    const { commandSandbox } = await import("@kodel-ai/local");
+                    const sandboxOf = commandSandbox({ stateBase: base, env: environment });
+                    const launcher = env.sessionLauncher ?? {
+                      exec: process.execPath,
+                      args: [process.argv[1] ?? "kodel"],
+                    };
+                    const adapters = new Map<string, ReturnType<typeof pipesAdapter>>();
+                    const sessionsOf = (root: string) => {
+                      const known =
+                        adapters.get(root) ?? pipesAdapter({ root, environment, launcher });
+                      adapters.set(root, known);
+                      return known;
+                    };
+                    return createAutomations({
+                      base,
+                      now: Date.now,
+                      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                      redact: redactText,
+                      log: (line) => io.out(`${new Date().toISOString()} ${plain(line)}\n`),
+                      ports: automationPorts({
+                        base,
+                        environment,
+                        projects: () => node()?.projects() ?? [],
+                        web: (id) => webs.get(id),
+                        sessionsOf,
+                        managers: () =>
+                          managers === undefined
+                            ? undefined
+                            : {
+                                service: managers,
+                                sessions: sessionsOf(managerPlaceInput(base).root),
+                              },
+                        queue,
+                        sandboxMode: () => sandboxOf()?.mode,
+                        pluginProposals: async () => {
+                          const read = await pluginDev?.proposals();
+                          return read?.ok === true ? read.proposals.map((p) => p.id) : [];
+                        },
+                      }),
+                    });
+                  })();
             const opened = await startNodeWeb(io, {
+              ...(automations === undefined ? {} : { automations: { service: automations, base } }),
               queue: queueService,
               ...listen,
               ...(pairingTtlMs === undefined ? {} : { pairingTtlMs }),
@@ -4221,7 +4378,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             });
             url = opened.url;
             analysisChanged = (id) => opened.projectChanged(id);
-            return opened;
+            if (automations === undefined) return opened;
+            return {
+              ...opened,
+              // Once the projects are open: a start whose project is not there yet must not be taken for a lost one.
+              announce: async () => {
+                automations.begin();
+                await opened.announce();
+              },
+              close: async (drainMs: number) => {
+                await automations.close();
+                await opened.close(drainMs);
+              },
+            };
           },
         });
       },
@@ -4861,7 +5030,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   ports
     .command("share <id>")
     .description(
-      "Share a forwarded port with anyone who has the link, until unshare (a person's command)",
+      "Share a forwarded port with anyone who has the link, until unshare; the same link while the port is open (a person's command)",
     )
     .action(async (id: string) => {
       requireHuman();
@@ -4875,18 +5044,20 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         );
       }
       await mustConfirm(
-        `Share port forward ${plain(id)} with anyone who has the link? It works until kodel port unshare ${plain(id)}.`,
+        `Share port forward ${plain(id)} with anyone who has the link? It works until kodel port unshare ${plain(id)}, and again after a new share, until the port closes.`,
       );
       const token = await shareForward(base, id);
       if (token === undefined) {
         throw new UserError(`there is no open forward ${plain(id)}: kodel port ls`);
       }
-      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?s=${token}\n(shown once)\n`);
+      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?s=${token}\n`);
     });
 
   ports
     .command("unshare <id>")
-    .description("Take back the share of a forwarded port (a person's command)")
+    .description(
+      "Pause the share of a forwarded port; kodel port close takes its link back for good (a person's command)",
+    )
     .action(async (id: string) => {
       requireHuman();
       const base = resolveBase(env.environment ?? process.env);

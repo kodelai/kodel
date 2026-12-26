@@ -8,12 +8,13 @@ import { ApiError, type SettingValueView } from "@kodel-ai/node-client";
 import { settingWidens } from "@kodel-ai/pipeline-core/settings";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { SettingControl } from "./setting-control";
+import { choiceCaveat, SettingControl } from "./setting-control";
 import {
   changesOf,
   type FormDraft,
   fieldId,
   formProblem,
+  rowShown,
   shownValue,
   sourceWords,
 } from "./settings-form-model";
@@ -126,8 +127,10 @@ export function SettingsForm(props: {
       ) : (
         <section class="ws-set-sec">
           {views.map((view) => {
+            if (!rowShown(view, views, draft)) return null;
             const value = shownValue(view, draft);
             const from = sourceWords(view);
+            const caveat = choiceCaveat(view.control, value);
             return (
               <div class="ws-srow" key={view.id} data-setting={view.id}>
                 <div class="ws-srow-name">
@@ -151,6 +154,11 @@ export function SettingsForm(props: {
                   {from === undefined || Object.hasOwn(draft, view.id) ? null : (
                     <span class="ws-src">{from}</span>
                   )}
+                  {caveat !== undefined ? (
+                    <span class="uc-warn" data-caveat>
+                      {caveat}
+                    </span>
+                  ) : null}
                   {view.hint !== undefined ? (
                     <span class={`uc-hint${view.hint.ok ? "" : " bad"}`}>{view.hint.text}</span>
                   ) : null}

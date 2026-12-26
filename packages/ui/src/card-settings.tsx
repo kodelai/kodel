@@ -36,7 +36,7 @@ import type { CardProps } from "./cards";
 import { useClient } from "./context";
 import { readDeviceSetting, writeDeviceSetting } from "./device-settings";
 import type { NodeData } from "./node-data";
-import { SettingControl, settingValueText } from "./setting-control";
+import { choiceCaveat, SettingControl, settingValueText } from "./setting-control";
 import { InfoTip } from "./settings-frame";
 import { nodeSettingsHash, settingsHash } from "./workspace-model";
 
@@ -379,6 +379,11 @@ function WaitingRow(props: {
       ) : null}
       {row.warning !== undefined && !dropped && (row.widens !== true || rowWidens(row, draft)) ? (
         <div class="uc-warn">{row.warning}</div>
+      ) : null}
+      {row.kind !== "plate" && !dropped && choiceCaveat(row.control, value) !== undefined ? (
+        <div class="uc-warn" data-caveat>
+          {choiceCaveat(row.control, value)}
+        </div>
       ) : null}
     </div>
   );

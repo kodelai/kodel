@@ -24,6 +24,7 @@ a file of yours with a strict schema; the commands below rewrite it whole (comme
 ```yaml
 version: 3
 autostart: true                # optional, default true: the node starts the ready tasks of its projects on its own
+terminal: true                 # optional, default true: a person may open a shell in a workspace from the window
 paused: { by: laptop, at: 1796112001000 }  # written by the node: the queue of every project is paused
 executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
@@ -245,6 +246,12 @@ turned on) it says so: a line in its log and in the audit (`<state base>/web/aud
 ```
 etude: the node now starts tasks here on its own (autostart on, the queue not paused)
 ```
+
+## Automations
+
+The node also starts sessions by the schedules a person made in the window: `docs/automations.md`. They are kept in
+`automations/` of the state base. A paused node or project starts none of them (each time is recorded as skipped); Run now
+works all the same. A worker one starts takes a place of the same limit as the Queue's.
 
 ## `kodel daemon run`
 

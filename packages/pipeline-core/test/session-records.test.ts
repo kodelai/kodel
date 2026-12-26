@@ -142,6 +142,8 @@ describe("session record codec (format v1)", () => {
       "stop:identity.boot",
       // Decision V13: only an agent the host drives has it.
       "agent:driver",
+      // Only an agent an automation started has it (`auto1_`).
+      "agent:automation",
       // PSCR-C1: only an agent started with an effort (a start's or the config's) has it.
       "agent:effort",
     ]);

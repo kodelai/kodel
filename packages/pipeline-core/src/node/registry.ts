@@ -17,6 +17,11 @@ import {
   SANDBOX_MODES,
   type SandboxSettings,
 } from "../sandbox";
+import {
+  FORWARD_REMOTE_MODES,
+  type ForwardSettings,
+  forwardPortsProblem,
+} from "./forward-settings";
 import { PROJECT_ID_PATTERN } from "./project-id";
 
 /** The one version this build reads and writes. */
@@ -222,11 +227,36 @@ const projectsFolderSchema = z.string().superRefine((path, ctx) => {
   if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
 });
 
+/** How forwarded ports open from other devices (TASK-TH8Q, `forward-settings.ts`). */
+const forwardsSchema = z
+  .object({
+    remote: z.enum(FORWARD_REMOTE_MODES).optional(),
+    ports: z
+      .string()
+      .superRefine((text, ctx) => {
+        const problem = forwardPortsProblem(text);
+        if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+      })
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.remote === "ports" && value.ports === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["ports"],
+        message: 'is required with remote "ports" (a range, like 4400-4419)',
+      });
+    }
+  });
+
 const registrySchema = z
   .object({
     version: z.number().int().min(1).max(REGISTRY_VERSION),
     /** Whether the node starts the ready tasks of its projects on its own; default true. */
     autostart: z.boolean().optional(),
+    /** Whether a person may open a shell in a workspace from the window (TASK-7GGE); default true. */
+    terminal: z.boolean().optional(),
     /** A pause of the autostart of every project, written by the node when a person stops the node's queue. */
     paused: pauseSchema.optional(),
     executor: executorSchema.optional(),
@@ -234,6 +264,7 @@ const registrySchema = z
     projects_folder: projectsFolderSchema.optional(),
     /** The GitHub OAuth app the node signs in with (`docs/daemon.md`, "Connect GitHub"). */
     github: githubSchema.optional(),
+    forwards: forwardsSchema.optional(),
     // read apart: a fault in the block switches the managers off, never the projects
     manager: z.unknown().optional(),
     projects: z.array(entrySchema).default([]),
@@ -259,6 +290,8 @@ export interface Registry {
   projects: RegistryEntry[];
   /** `autostart:` as the file says it; absent: on (`autostartOf`). */
   autostart?: boolean;
+  /** `terminal:` as the file says it; absent: on (`terminalOf`). */
+  terminal?: boolean;
   /** The pause of the node's queue, every project's. */
   paused?: AutostartPause;
   /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
@@ -267,6 +300,8 @@ export interface Registry {
   projects_folder?: string;
   /** The GitHub OAuth app of the node; the environment's `KODEL_GITHUB_CLIENT_ID` comes first. */
   github?: { client_id: string };
+  /** How forwarded ports open from other devices; absent: the defaults (`forwardRemoteOf`). */
+  forwards?: ForwardSettings;
   /** The `manager:` block, when it is there and right. */
   manager?: ManagerConfig;
   /** Why the block is not used (the text names the key); the projects work all the same. */
@@ -292,6 +327,10 @@ export const projectsFolderOf = (registry: Pick<Registry, "projects_folder">): s
 /** Whether the node starts the ready tasks of its projects on its own: the registry's `autostart`, on by default. */
 export const autostartOf = (registry: Pick<Registry, "autostart">): boolean =>
   registry.autostart ?? true;
+
+/** Whether a person may open a shell in a workspace from the window: the registry's `terminal`, on by default. */
+export const terminalOf = (registry: Pick<Registry, "terminal">): boolean =>
+  registry.terminal ?? true;
 
 /** The block of a registry that cannot be used, or `undefined` when it is right. */
 const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: string } => {
@@ -405,6 +444,7 @@ export function parseRegistry(raw: unknown): Registry {
     version,
     projects,
     ...(parsed.data.autostart === undefined ? {} : { autostart: parsed.data.autostart }),
+    ...(parsed.data.terminal === undefined ? {} : { terminal: parsed.data.terminal }),
     ...(parsed.data.paused === undefined ? {} : { paused: { ...parsed.data.paused } }),
     ...(parsed.data.executor === undefined ? {} : { executor: executorOf(parsed.data.executor) }),
     ...(parsed.data.projects_folder === undefined
@@ -413,6 +453,7 @@ export function parseRegistry(raw: unknown): Registry {
     ...(parsed.data.github === undefined
       ? {}
       : { github: { client_id: parsed.data.github.client_id } }),
+    ...(parsed.data.forwards === undefined ? {} : { forwards: forwardsOf(parsed.data.forwards) }),
   };
   if (parsed.data.manager !== undefined) {
     registry.managerRaw = parsed.data.manager;
@@ -422,6 +463,11 @@ export function parseRegistry(raw: unknown): Registry {
   }
   return registry;
 }
+
+const forwardsOf = (raw: z.infer<typeof forwardsSchema>): ForwardSettings => ({
+  ...(raw.remote === undefined ? {} : { remote: raw.remote }),
+  ...(raw.ports === undefined ? {} : { ports: raw.ports.trim() }),
+});
 
 const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
   ...(raw.max_agents === undefined ? {} : { max_agents: raw.max_agents }),
@@ -501,12 +547,14 @@ export function registryText(registry: Registry): string {
   const head = {
     version: registry.version,
     ...(registry.autostart === undefined ? {} : { autostart: registry.autostart }),
+    ...(registry.terminal === undefined ? {} : { terminal: registry.terminal }),
     ...(registry.paused === undefined ? {} : { paused: { ...registry.paused } }),
     ...(executor === undefined ? {} : { executor }),
     ...(registry.projects_folder === undefined
       ? {}
       : { projects_folder: registry.projects_folder }),
     ...(registry.github === undefined ? {} : { github: { client_id: registry.github.client_id } }),
+    ...(registry.forwards === undefined ? {} : { forwards: { ...registry.forwards } }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
   };
   const entries = registry.projects.map((entry) => ({

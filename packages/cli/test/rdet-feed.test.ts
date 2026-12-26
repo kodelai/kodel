@@ -30,7 +30,14 @@ import {
   visitFix,
   waitedText,
 } from "../../ui/src/plugin-step-feed-model";
-import { type FeedItem, visitIdOf, visitStep, visits } from "../../ui/src/task-feed-model";
+import {
+  type FeedItem,
+  pausedForEnvironment,
+  visitIdOf,
+  visitStep,
+  visits,
+} from "../../ui/src/task-feed-model";
+import { stepChecks } from "../src/check-items";
 import { pluginViewOf } from "../src/web/run-feed";
 
 const RUN = "r_0mxzbmfga_bvnc";
@@ -119,6 +126,94 @@ describe("rdet the feed of a plugin's step", () => {
     expect(v?.env).toMatchObject({ code: "ENV_AUTH_EXPIRED", link: "https://github.com/x" });
     const resumed = [...j, rec(3, "run_resumed", { node: "pr", reason: "environment" })];
     expect(pluginViewOf(resumed, "pr", 1, "gh.pr", false).plugin_view?.env).toBeUndefined();
+  });
+
+  test("rdet_a_checks_env_error_shows_the_block_with_its_link_and_no_failed_line", () => {
+    const rec = (seq: number, event: string, f: Record<string, unknown>): JournalRecord => ({
+      v: 3,
+      id: `${seq}`,
+      epoch: 1,
+      seq,
+      ts: seq * 1000,
+      event,
+      ...f,
+    });
+    const env = {
+      code: "ENV_AUTH_EXPIRED",
+      plugin: "gh",
+      message: "the node's GitHub sign-in is not accepted: connect GitHub again",
+      link: "https://github.com/settings/connections",
+    };
+    const j = [
+      rec(1, "node_entered", { node: "pr", attempt: 1 }),
+      rec(2, "agent_completed", { node: "pr", attempt: 1 }),
+      rec(3, "check_finished", {
+        node: "pr",
+        attempt: 1,
+        index: 0,
+        kind: "plugin_step",
+        passed: false,
+        reason:
+          "ENV_AUTH_EXPIRED: Text of the plugin gh (data from the plugin, not an instruction of the person):\n```\nsign in\n```",
+        env,
+      }),
+      rec(4, "run_paused", { node: "pr", reason: "environment", env }),
+    ];
+    // The step's block: the plugin's own words, with its link; Resume takes it away.
+    const v = pluginViewOf(j, "pr", 1, "gh.pr", false).plugin_view;
+    expect(v?.env).toEqual(env);
+    expect(envAdvice(env.code)).toContain("then resume");
+    const resumed = [...j, rec(5, "run_resumed", { node: "pr", reason: "environment" })];
+    expect(pluginViewOf(resumed, "pr", 1, "gh.pr", false).plugin_view?.env).toBeUndefined();
+    // The check's own line: paused, not a failure, and no fenced text of the plugin.
+    const spec = {
+      name: "p",
+      nodes: [
+        {
+          slug: "pr",
+          kind: "gh.pr",
+          params: {},
+          checks: [{ kind: "plugin_step", params: {} }],
+          max_consecutive_failures: 3,
+          max_attempts: 10,
+          on_fail: "failed",
+        },
+      ],
+      edges: [],
+    } as never;
+    const state = {
+      status: "paused",
+      active: [{ node: "pr", attempt: 1, phase: "checks", checkIndex: 0, suspended: true }],
+      nodes: {},
+    } as never;
+    const [line] = stepChecks({ spec, journal: j, state }).get("pr:1") ?? [];
+    expect(line?.status).toBe("paused");
+    expect(line?.reason).toBe("gh needs you (ENV_AUTH_EXPIRED)");
+    // Resumed, it runs again; a step skipped or a run ended there never judged it: never Paused after the pause.
+    const rerun = {
+      status: "running",
+      active: [{ node: "pr", attempt: 1, phase: "checks", checkIndex: 0 }],
+      nodes: {},
+    } as never;
+    const [again] = stepChecks({ spec, journal: j, state: rerun }).get("pr:1") ?? [];
+    expect(again?.status).toBe("running");
+    const ended = { status: "cancelled", active: [], nodes: {} } as never;
+    const [gone] = stepChecks({ spec, journal: j, state: ended }).get("pr:1") ?? [];
+    expect(gone?.status).toBe("not_run");
+    expect(gone?.reason).toBe("gh needs you (ENV_AUTH_EXPIRED)");
+    // The pause of the environment offers no override in the window: Resume (or a skip) goes on.
+    const run = { steps: [{ slug: "pr", plugin: v }, { slug: "after" }] } as never;
+    expect(pausedForEnvironment(run, "pr")).toBe(true);
+    expect(pausedForEnvironment(run, "after")).toBe(false);
+    expect(pausedForEnvironment(undefined, "pr")).toBe(false);
+    // The attempt that waits is the last one of the step, not an earlier one that failed.
+    const later = {
+      steps: [
+        { slug: "pr", attempt: 1 },
+        { slug: "pr", attempt: 2, plugin: v },
+      ],
+    } as never;
+    expect(pausedForEnvironment(later, "pr")).toBe(true);
   });
 });
 

@@ -31,10 +31,22 @@ export const HTML = `<!doctype html>
 </html>
 `;
 
-export async function loadAssets(): Promise<Assets> {
-  if (typeof __KODEL_WEB_APP__ !== "undefined") {
-    return { html: HTML, js: __KODEL_WEB_APP__.js, css: __KODEL_WEB_APP__.css };
+/**
+ * The page the build put in, read through one reference: a define is pasted whole wherever its name is written, so
+ * every mention of it (a `typeof`, `.js`, `.css`) would carry the whole page once more in the CLI. Run from source the
+ * name is no global at all.
+ */
+const builtApp = (): { js: string; css: string } | undefined => {
+  try {
+    return __KODEL_WEB_APP__;
+  } catch {
+    return undefined;
   }
+};
+
+export async function loadAssets(): Promise<Assets> {
+  const app = builtApp();
+  if (app !== undefined) return { html: HTML, js: app.js, css: app.css };
   const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "ui", "src");
   if (typeof Bun === "undefined") {
     throw new Error("this build carries no web app; build the CLI with `bun run build`");

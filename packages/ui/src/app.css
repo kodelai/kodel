@@ -9270,12 +9270,146 @@ a.uc-item:hover {
 .wh-ports {
   display: grid;
   gap: 6px;
+  /* A grid item: without it the line of a port widens the whole window past a phone's screen. */
+  min-width: 0;
 }
 .wh-ports-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   font-size: 13px;
 }
-.wh-port .ws-src-acts {
-  margin-top: 4px;
+/* One line per port (ports.tsx): its dot, name and port, who opens it, and the actions as icons. */
+.wh-ports > * {
+  min-width: 0;
+}
+.wh-plist {
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+}
+.wh-port + .wh-port {
+  border-top: 1px solid var(--ws-line);
+}
+.wh-port > .wh-note {
+  padding: 0 10px 8px 25px;
+}
+.wh-prow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 6px 0 10px;
+}
+.wh-pname {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Only the name gives way: who opens it, the port and the actions keep their size. */
+.wh-prow > .wh-mono,
+.wh-pseg {
+  flex: none;
+}
+.wh-port[data-status="dead"] .wh-pname {
+  color: var(--ws-muted);
+}
+.wh-pseg button {
+  font-size: 11.5px;
+  padding: 2px 8px;
+}
+.wh-pseg:disabled {
+  opacity: 0.5;
+}
+.ws-seg.wh-pseg button.wh-pub[aria-pressed="true"] {
+  background: var(--ws-run-soft, rgba(106, 161, 255, 0.18));
+  color: var(--ws-run);
+}
+.wh-plink {
+  user-select: all;
+  word-break: break-all;
+}
+.wh-pic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.wh-pic:hover:not(:disabled) {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}
+.wh-pic:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/*
+ * Where the line does not fit, the name and port keep a line of their own and who opens it and the actions go under
+ * them: below 380px with a pointer, below 460px with a finger, whose targets are larger.
+ */
+.wh-plist {
+  container-type: inline-size;
+}
+@container (max-width: 380px) {
+  .wh-prow {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding: 8px 6px 6px 10px;
+  }
+  .wh-prow > .ws-sp {
+    flex-basis: 100%;
+    height: 0;
+  }
+  .wh-pseg {
+    margin-left: 16px;
+  }
+  .wh-pseg + .wh-pic {
+    margin-left: auto;
+  }
+}
+@media (pointer: coarse) {
+  .wh-pic {
+    width: 36px;
+    height: 36px;
+  }
+  .wh-pseg button {
+    padding: 6px 12px;
+    font-size: 12.5px;
+  }
+  @container (max-width: 460px) {
+    .wh-prow {
+      flex-wrap: wrap;
+      row-gap: 4px;
+      padding: 8px 6px 6px 10px;
+    }
+    .wh-prow > .ws-sp {
+      flex-basis: 100%;
+      height: 0;
+    }
+    .wh-pseg {
+      margin-left: 16px;
+    }
+    .wh-pseg + .wh-pic {
+      margin-left: auto;
+    }
+  }
+}
+.wh-pic svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .wh-open {
   display: grid;
@@ -11024,6 +11158,698 @@ a.ws-src-kind {
 .ws-switch:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* Automations (automations.tsx): the list in the centre, and the panels of one, of a start and of the form. */
+.au-nowrap {
+  white-space: nowrap;
+}
+.au {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+.au-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  container-type: inline-size;
+}
+.au-col {
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 4px 20px 40px;
+}
+.ws a.ws-btn {
+  display: inline-block;
+  text-decoration: none;
+}
+.ws a.ws-btn.primary {
+  color: var(--ws-bg);
+}
+.au-h {
+  margin: 24px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.au-h span {
+  margin-left: 4px;
+  color: var(--ws-muted);
+  font-weight: 400;
+}
+.au-group {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.au-group.wants {
+  border-color: color-mix(in srgb, var(--ws-wait) 45%, var(--ws-line-2));
+}
+.au-ghead,
+.au-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 146px 86px 84px 34px;
+  gap: 14px;
+  align-items: center;
+  padding: 0 14px;
+}
+.au-ghead {
+  margin: 24px 0 8px;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  align-items: baseline;
+}
+.au-ghead .au-h {
+  margin: 0 0 0 -14px;
+  color: var(--ws-ink);
+}
+.au-num {
+  text-align: right;
+  white-space: nowrap;
+}
+.au-row {
+  position: relative;
+  min-height: 60px;
+  padding-block: 9px;
+  border-top: 1px solid var(--ws-line);
+  font-size: 13px;
+}
+.au-row:first-child {
+  border-top: 0;
+}
+.au-row:hover {
+  background: var(--ws-side);
+}
+.au-row h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+/* The whole row opens the automation; its switch stays above that. */
+.au-open {
+  color: inherit;
+  text-decoration: none;
+}
+.au-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.au-open:focus-visible {
+  outline: none;
+}
+.au-open:focus-visible::after {
+  outline: 2px solid var(--ws-ink);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+.au-row .au-switch {
+  position: relative;
+}
+.au-switch {
+  display: inline-flex;
+}
+.au-row.off h3,
+.au-row.off .au-next {
+  color: var(--ws-muted);
+}
+.au-next small {
+  display: block;
+  color: var(--ws-wait);
+  font-size: 12px;
+}
+.au-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 12.5px;
+}
+.au-marks {
+  display: flex;
+  gap: 3px;
+}
+.au-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ws-muted);
+}
+.au-mark.m-done,
+.au-mark.m-nothing {
+  color: var(--ws-done);
+}
+.au-mark.m-failed,
+.au-mark.m-no_result {
+  color: var(--ws-fail);
+}
+.au-mark.m-running {
+  color: var(--ws-run);
+}
+.au-mark.m-queued {
+  color: var(--ws-wait);
+}
+.au-mark.m-running svg {
+  animation: au-pulse 1.6s ease-in-out infinite;
+}
+@keyframes au-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .au-mark.m-running svg {
+    animation: none;
+  }
+}
+.au-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.au-badge.mgr {
+  background: var(--ws-mgr-soft);
+  color: color-mix(in srgb, var(--ws-mgr) 80%, var(--ws-ink));
+}
+.au-badge.run {
+  background: var(--ws-run-soft);
+  color: color-mix(in srgb, var(--ws-run) 80%, var(--ws-ink));
+}
+.au-badge.wait {
+  background: var(--ws-wait-soft);
+  color: color-mix(in srgb, var(--ws-wait) 72%, var(--ws-ink));
+}
+.au-badge.fail {
+  background: color-mix(in srgb, var(--ws-fail) 12%, var(--ws-bg));
+  color: color-mix(in srgb, var(--ws-fail) 78%, var(--ws-ink));
+}
+.au-badge.done {
+  background: color-mix(in srgb, var(--ws-done) 12%, var(--ws-bg));
+  color: color-mix(in srgb, var(--ws-done) 70%, var(--ws-ink));
+}
+.au-todo {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 12px 9px 14px;
+  border-top: 1px solid var(--ws-line);
+  font-size: 13.5px;
+}
+.au-todo:first-child {
+  border-top: 0;
+}
+.au-todo b {
+  font-weight: 500;
+}
+.au-todo p {
+  margin: 0;
+  color: var(--ws-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.au-empty {
+  padding: 70px 20px;
+  text-align: center;
+}
+.au-empty h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+.au-empty p {
+  max-width: 400px;
+  margin: 0 auto 16px;
+  color: var(--ws-muted);
+}
+.au-offline {
+  padding: 9px 20px;
+  border-bottom: 1px solid var(--ws-line);
+  background: var(--ws-sunk);
+  font-size: 13px;
+}
+@container (max-width: 640px) {
+  .au-ghead {
+    grid-template-columns: 1fr;
+  }
+  .au-ghead > :not(.au-h) {
+    display: none;
+  }
+  .au-row {
+    grid-template-columns: minmax(0, 1fr) auto 40px;
+    gap: 6px 12px;
+  }
+  .au-row .au-name {
+    grid-column: 1 / 3;
+  }
+  .au-row .au-switch {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+  .au-row .au-next {
+    grid-row: 2;
+    grid-column: 1;
+  }
+  .au-row .au-marks {
+    grid-row: 2;
+    grid-column: 2 / 4;
+    justify-self: end;
+  }
+  .au-row .au-num {
+    display: none;
+  }
+}
+
+/* The panels. */
+.au-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.au-title h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.au-onoff {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+}
+.au-dl {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 14px 0;
+  font-size: 13px;
+}
+.au-dl dt {
+  color: var(--ws-muted);
+}
+.au-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.au-foot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--ws-line);
+}
+.au-foot .ws-btn {
+  padding: 4px 12px;
+  font-size: 12.5px;
+}
+.au-why {
+  flex: 1;
+  min-width: 0;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.au-why.ws-bad {
+  color: var(--ws-fail);
+}
+.au-notice {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--ws-wait) 45%, var(--ws-line-2));
+  border-radius: 10px;
+  background: var(--ws-wait-soft);
+  font-size: 13px;
+}
+.au-notice.bad {
+  border-color: color-mix(in srgb, var(--ws-fail) 40%, var(--ws-line-2));
+  background: color-mix(in srgb, var(--ws-fail) 8%, var(--ws-bg));
+}
+.au-notice p {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.au-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.au-fire {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-top: 1px solid var(--ws-line);
+}
+.au-fire > a:first-child {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 9px;
+  padding: 9px 4px;
+  color: inherit;
+  text-decoration: none;
+}
+.au-fire > a:first-child:hover {
+  background: var(--ws-side);
+}
+.au-fire .au-mark {
+  margin-top: 3px;
+}
+.au-line,
+.au-result {
+  display: block;
+  overflow: hidden;
+  font-size: 13.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.au-result {
+  margin-top: 1px;
+  font-size: 12.5px;
+}
+.au-line.fresh {
+  font-weight: 600;
+}
+.au-facts,
+.au-left {
+  display: block;
+  margin-top: 1px;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+}
+.au-left {
+  color: var(--ws-ink);
+}
+.au-more {
+  margin-top: 10px;
+}
+.au-lead {
+  margin: 12px 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.au-made {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 4px;
+  border: 0;
+  border-top: 1px solid var(--ws-line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  text-decoration: none;
+}
+a.au-made:hover,
+button.au-made:hover {
+  background: var(--ws-side);
+  cursor: pointer;
+}
+.au-made.on {
+  background: var(--ws-sunk);
+}
+.au-made b {
+  display: block;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.au-made small {
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.au-made svg {
+  color: var(--ws-muted);
+}
+.au-how {
+  margin-top: 22px;
+}
+.au-how summary,
+.au-form summary {
+  color: var(--ws-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.au-code {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font:
+    12.5px / 1.55 ui-monospace,
+    Menlo,
+    monospace;
+  overflow-x: auto;
+  white-space: pre;
+}
+.au-code.wrap {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* The form. */
+.au-box {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ws-line);
+}
+.au-box h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.au-f {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  margin-top: 12px;
+}
+.au-lab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+.au-lab label {
+  margin: 0;
+  color: inherit;
+  font: inherit;
+}
+.au-f input,
+.au-f textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13.5px;
+}
+.au-f textarea {
+  resize: vertical;
+}
+.au-f .ws-picker,
+.au-f .ws-picker-btn {
+  width: 100%;
+}
+.au-f .ws-picker-btn {
+  min-height: 34px;
+  justify-content: space-between;
+}
+.au-two,
+.au-three {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 10px;
+}
+.au-three > :first-child {
+  grid-column: 1 / 3;
+}
+.au-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.au-chip {
+  padding: 6px 0;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 7px;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.au-chip:hover {
+  border-color: var(--ws-faint);
+}
+.au-chip[aria-pressed="true"] {
+  border-color: var(--ws-ink);
+  background: var(--ws-ink);
+  color: var(--ws-bg);
+}
+.au-coming {
+  margin: 8px 0 0;
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+.au-coming b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.au-warn {
+  margin: 10px 0 0;
+  color: var(--ws-wait);
+  font-size: 13px;
+}
+.au-box details {
+  margin-top: 14px;
+}
+.au-danger {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ws-line);
+}
+
+/* A file of a start in the centre. */
+.au-art {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+.au-art .ws-head h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.au-back {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--ws-muted);
+}
+.au-back:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.au-artbody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.au-artbody[hidden] {
+  display: none;
+}
+.au-page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+.au-artcol {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 20px;
+}
+.au-artcol.text {
+  max-width: 700px;
+}
+.au-artcol .ws-viewer-img,
+.au-artcol .ws-viewer-video {
+  max-width: 100%;
+  max-height: none;
+}
+.au-cut {
+  margin: 12px 0;
+  color: var(--ws-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* A session an automation started. */
+.au-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.au-tag a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.au-fin {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: min(700px, calc(100% - 40px));
+  margin: 8px auto;
+  padding: 10px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.au-fin p {
+  margin: 2px 0 0;
+  color: var(--ws-muted);
+}
+.au-finline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws.phone .au-f input,
+.ws.phone .au-f textarea {
+  min-height: 42px;
+  font-size: 16px;
+}
+.ws.phone .au-chip {
+  padding: 10px 0;
+}
+.ws.phone .au-foot .ws-btn {
+  padding: 8px 14px;
+}
+.ws.phone .au-art .ws-head {
+  flex-wrap: wrap;
+  padding-block: 8px;
 }
 
 /* A phone, below 760 px (docs/ui.md, "Phone"): one screen at a time. The bar on top opens the left column as a menu
@@ -13502,7 +14328,8 @@ a.tf-pr:hover {
   color: var(--ws-bg, #fff);
 }
 .ck-ic-overridden,
-.ck-ic-outdated {
+.ck-ic-outdated,
+.ck-ic-paused {
   background: color-mix(in srgb, var(--ck-wait) 20%, transparent);
   color: var(--ck-wait);
 }
@@ -13565,7 +14392,8 @@ a.tf-pr:hover {
   background: color-mix(in srgb, var(--ck-run) 14%, transparent);
 }
 .ck-b-overridden,
-.ck-b-outdated {
+.ck-b-outdated,
+.ck-b-paused {
   color: var(--ck-wait);
   background: color-mix(in srgb, var(--ck-wait) 14%, transparent);
 }
@@ -15677,4 +16505,442 @@ span.ct-shot {
 .tf-seriesh .o,
 .tf-givenh .o {
   flex: 1 1 auto;
+}
+
+/* ── The Terminal window of a workspace (TASK-7GGE) ── */
+:root {
+  --term-bg: #111214;
+  --term-fg: #e6e6e6;
+  --term-select: #3a3d45;
+}
+/* The terminal takes the whole height of its window: the screen grows, the tabs and the lines above it do not. */
+.tm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+.tm-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.tm-tab {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+  background: var(--ws-sunk);
+}
+.tm-tab.on {
+  background: var(--ws-hover);
+  box-shadow: inset 0 0 0 1px var(--ws-line-2);
+}
+.tm-tab-name,
+.tm-tab-x {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ws-ink);
+  cursor: pointer;
+}
+.tm-tab-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 10px;
+}
+.tm-tab-x {
+  display: flex;
+  padding: 4px 8px 4px 4px;
+  color: var(--ws-muted);
+}
+.tm-tab-x:hover {
+  color: var(--ws-ink);
+}
+.tm-state {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tm-new {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tm-error {
+  margin: 0;
+  color: var(--ws-fail);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tm-empty {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+.tm-empty p {
+  margin: 0;
+}
+.tm-shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.tm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+/* The keys a phone lacks, under the screen: two rows of six that share the width, nothing hidden past an edge. */
+.tm-keys {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  /* Above the home bar of a phone that has one. */
+  padding-bottom: max(2px, env(safe-area-inset-bottom));
+}
+.tm-key {
+  min-width: 0;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 14px;
+  touch-action: manipulation;
+  user-select: none;
+}
+/* Ctrl takes two cells: the row under the six has one key fewer, and it is the one held. */
+.tm-key.ctrl {
+  grid-column: span 2;
+}
+.tm-key.on {
+  background: var(--ws-ink);
+  color: var(--ws-bg, #111);
+  border-color: var(--ws-ink);
+}
+.tm-screen {
+  flex: 1;
+  min-height: 240px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--term-bg);
+  overflow: hidden;
+}
+
+/* ── The terminal of a workspace (TASK-7GGE): xterm.js 6.0.0's own styles, as its package ships them ── */
+/**
+ * Copyright (c) 2014 The xterm.js authors. All rights reserved.
+ * Copyright (c) 2012-2013, Christopher Jeffrey (MIT License)
+ * https://github.com/chjj/term.js
+ * @license MIT
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ *
+ * Originally forked from (with the author's permission):
+ *   Fabrice Bellard's javascript vt100 for jslinux:
+ *   http://bellard.org/jslinux/
+ *   Copyright (c) 2011 Fabrice Bellard
+ *   The original design remains. The terminal itself
+ *   has been extended to include xterm CSI codes, among
+ *   other features.
+ */
+
+/**
+ *  Default styles for xterm.js
+ */
+
+.xterm {
+  cursor: text;
+  position: relative;
+  user-select: none;
+  -ms-user-select: none;
+  -webkit-user-select: none;
+}
+
+.xterm.focus,
+.xterm:focus {
+  outline: none;
+}
+
+.xterm .xterm-helpers {
+  position: absolute;
+  top: 0;
+  /**
+   * The z-index of the helpers must be higher than the canvases in order for
+   * IMEs to appear on top.
+   */
+  z-index: 5;
+}
+
+.xterm .xterm-helper-textarea {
+  padding: 0;
+  border: 0;
+  margin: 0;
+  /* Move textarea out of the screen to the far left, so that the cursor is not visible */
+  position: absolute;
+  opacity: 0;
+  left: -9999em;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: -5;
+  /** Prevent wrapping so the IME appears against the textarea at the correct position */
+  white-space: nowrap;
+  overflow: hidden;
+  resize: none;
+}
+
+.xterm .composition-view {
+  /* TODO: Composition position got messed up somewhere */
+  background: #000;
+  color: #fff;
+  display: none;
+  position: absolute;
+  white-space: nowrap;
+  z-index: 1;
+}
+
+.xterm .composition-view.active {
+  display: block;
+}
+
+.xterm .xterm-viewport {
+  /* On OS X this is required in order for the scroll bar to appear fully opaque */
+  background-color: #000;
+  overflow-y: scroll;
+  cursor: default;
+  position: absolute;
+  right: 0;
+  left: 0;
+  top: 0;
+  bottom: 0;
+}
+
+.xterm .xterm-screen {
+  position: relative;
+}
+
+.xterm .xterm-screen canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.xterm-char-measure-element {
+  display: inline-block;
+  visibility: hidden;
+  position: absolute;
+  top: 0;
+  left: -9999em;
+  line-height: normal;
+}
+
+.xterm.enable-mouse-events {
+  /* When mouse events are enabled (eg. tmux), revert to the standard pointer cursor */
+  cursor: default;
+}
+
+.xterm.xterm-cursor-pointer,
+.xterm .xterm-cursor-pointer {
+  cursor: pointer;
+}
+
+.xterm.column-select.focus {
+  /* Column selection mode */
+  cursor: crosshair;
+}
+
+.xterm .xterm-accessibility:not(.debug),
+.xterm .xterm-message {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  z-index: 10;
+  color: transparent;
+  pointer-events: none;
+}
+
+.xterm .xterm-accessibility-tree:not(.debug) *::selection {
+  color: transparent;
+}
+
+.xterm .xterm-accessibility-tree {
+  font-family: monospace;
+  user-select: text;
+  white-space: pre;
+}
+
+.xterm .xterm-accessibility-tree > div {
+  transform-origin: left;
+  width: fit-content;
+}
+
+.xterm .live-region {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.xterm-dim {
+  /* Dim should not apply to background, so the opacity of the foreground color is applied
+     * explicitly in the generated class and reset to 1 here */
+  opacity: 1 !important;
+}
+
+.xterm-underline-1 {
+  text-decoration: underline;
+}
+.xterm-underline-2 {
+  text-decoration: double underline;
+}
+.xterm-underline-3 {
+  text-decoration: wavy underline;
+}
+.xterm-underline-4 {
+  text-decoration: dotted underline;
+}
+.xterm-underline-5 {
+  text-decoration: dashed underline;
+}
+
+.xterm-overline {
+  text-decoration: overline;
+}
+
+.xterm-overline.xterm-underline-1 {
+  text-decoration: overline underline;
+}
+.xterm-overline.xterm-underline-2 {
+  text-decoration: overline double underline;
+}
+.xterm-overline.xterm-underline-3 {
+  text-decoration: overline wavy underline;
+}
+.xterm-overline.xterm-underline-4 {
+  text-decoration: overline dotted underline;
+}
+.xterm-overline.xterm-underline-5 {
+  text-decoration: overline dashed underline;
+}
+
+.xterm-strikethrough {
+  text-decoration: line-through;
+}
+
+.xterm-screen .xterm-decoration-container .xterm-decoration {
+  z-index: 6;
+  position: absolute;
+}
+
+.xterm-screen .xterm-decoration-container .xterm-decoration.xterm-decoration-top-layer {
+  z-index: 7;
+}
+
+.xterm-decoration-overview-ruler {
+  z-index: 8;
+  position: absolute;
+  top: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.xterm-decoration-top {
+  z-index: 2;
+  position: relative;
+}
+
+/* Derived from vs/base/browser/ui/scrollbar/media/scrollbar.css */
+
+/* xterm.js customization: Override xterm's cursor style */
+.xterm .xterm-scrollable-element > .scrollbar {
+  cursor: default;
+}
+
+/* Arrows */
+.xterm .xterm-scrollable-element > .scrollbar > .scra {
+  cursor: pointer;
+  font-size: 11px !important;
+}
+
+.xterm .xterm-scrollable-element > .visible {
+  opacity: 1;
+
+  /* Background rule added for IE9 - to allow clicks on dom node */
+  background: rgba(0, 0, 0, 0);
+
+  transition: opacity 100ms linear;
+  /* In front of peek view */
+  z-index: 11;
+}
+.xterm .xterm-scrollable-element > .invisible {
+  opacity: 0;
+  pointer-events: none;
+}
+.xterm .xterm-scrollable-element > .invisible.fade {
+  transition: opacity 800ms linear;
+}
+
+/* Scrollable Content Inset Shadow */
+.xterm .xterm-scrollable-element > .shadow {
+  position: absolute;
+  display: none;
+}
+.xterm .xterm-scrollable-element > .shadow.top {
+  display: block;
+  top: 0;
+  left: 3px;
+  height: 3px;
+  width: 100%;
+  box-shadow: var(--vscode-scrollbar-shadow, #000) 0 6px 6px -6px inset;
+}
+.xterm .xterm-scrollable-element > .shadow.left {
+  display: block;
+  top: 3px;
+  left: 0;
+  height: 100%;
+  width: 3px;
+  box-shadow: var(--vscode-scrollbar-shadow, #000) 6px 0 6px -6px inset;
+}
+.xterm .xterm-scrollable-element > .shadow.top-left-corner {
+  display: block;
+  top: 0;
+  left: 0;
+  height: 3px;
+  width: 3px;
+}
+.xterm .xterm-scrollable-element > .shadow.top.left {
+  box-shadow: var(--vscode-scrollbar-shadow, #000) 6px 0 6px -6px inset;
 }

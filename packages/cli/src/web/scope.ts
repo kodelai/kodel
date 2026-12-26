@@ -25,6 +25,7 @@ export interface ScopeRoute {
 const P = "/v1/projects/{id}";
 const R = `${P}/runs/{run}`;
 const W = `${P}/workers/{wid}`;
+const A = "/v1/automations/{automation}";
 
 export const SCOPE = [
   { method: "GET", path: "/", auth: "none" },
@@ -303,6 +304,11 @@ export const SCOPE = [
   { method: "GET", path: `${P}/workspaces/{ws}/screens`, auth: "device" },
   { method: "POST", path: `${P}/workspaces/{ws}/screens/{plugin}/start`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/screen/{plugin}`, auth: "device" },
+  // A person's shells in a workspace (TASK-7GGE): listed, opened and closed; reached as a WebSocket (`…/io`).
+  { method: "GET", path: `${P}/workspaces/{ws}/terminals`, auth: "device" },
+  { method: "POST", path: `${P}/workspaces/{ws}/terminals`, auth: "device" },
+  { method: "DELETE", path: `${P}/workspaces/{ws}/terminals/{term}`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/terminals/{term}/io`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
   { method: "POST", path: `${P}/workers`, auth: "device" },
   { method: "GET", path: W, auth: "device" },
@@ -361,6 +367,18 @@ export const SCOPE = [
   // manager only proposes, through its own tools.
   { method: "GET", path: "/v1/settings", auth: "device" },
   { method: "POST", path: "/v1/settings", auth: "device" },
+  // The automations of the node (`docs/automations.md`): what an agent nobody watches is told, so a person's only.
+  { method: "GET", path: "/v1/automations", auth: "device" },
+  { method: "POST", path: "/v1/automations", auth: "device" },
+  { method: "GET", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "DELETE", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/enabled", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/run", auth: "device" },
+  { method: "GET", path: "/v1/automations/{automation}/starts/{start}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/starts/{start}/stop", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/starts/{start}/seen", auth: "device" },
+  { method: "GET", path: `${A}/starts/{start}/artifacts/{artifact}/content`, auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
   // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
   { method: "GET", path: "/v1/skills/proposals", auth: "device" },
@@ -400,8 +418,16 @@ export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
   "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
   "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/terminals/{term}/io",
 ]);
-/** The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES` is the voice's. */
+/** The WebSocket of a person's shell in a workspace (`server.ts`, `terminalUpgrade`, TASK-7GGE). */
+export const TERMINAL_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/projects/{id}/workspaces/{ws}/terminals/{term}/io",
+]);
+/**
+ * The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES`, but for the
+ * terminal's, is the voice's.
+ */
 export const SCREEN_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
   "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
@@ -577,6 +603,9 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/mcp-tokens/{token}",
   "DELETE /v1/node/mcp-tokens/{token}",
 ]);
+
+/** The routes of the automations: answered by `web/automations.ts`. */
+export const isAutomationRoute = (key: RouteKey): boolean => key.includes(" /v1/automations");
 
 /** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
 export const SETTINGS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

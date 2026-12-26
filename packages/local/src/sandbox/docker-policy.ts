@@ -236,6 +236,17 @@ export function buildExecArgs(i: {
   cwd: string;
   envFile: string;
   command: string[];
+  /** A terminal of its own in the container (`-t`): a person's shell (TASK-7GGE), whose client runs on a terminal. */
+  tty?: boolean;
 }): string[] {
-  return ["exec", "-i", "-w", i.cwd, "--env-file", i.envFile, i.name, ...i.command];
+  return [
+    "exec",
+    i.tty === true ? "-it" : "-i",
+    "-w",
+    i.cwd,
+    "--env-file",
+    i.envFile,
+    i.name,
+    ...i.command,
+  ];
 }

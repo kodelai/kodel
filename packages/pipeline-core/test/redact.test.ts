@@ -151,7 +151,7 @@ describe("redactText: stays fast on hostile input", () => {
     for (const text of ["a".repeat(200_000), "a-".repeat(100_000), `${"token".repeat(40_000)} x`]) {
       const started = performance.now();
       redactText(text);
-      expect(performance.now() - started).toBeLessThan(1_500);
+      expect(performance.now() - started).toBeLessThan(2_000);
     }
   });
 

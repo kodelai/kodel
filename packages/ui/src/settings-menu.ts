@@ -52,6 +52,7 @@ export type NodeSection =
   | "github"
   | "plugins"
   | "folder"
+  | "ports"
   | "devices"
   | "mcp"
   | "connectors"
@@ -68,6 +69,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "github", label: "GitHub" },
   { id: "plugins", label: "Plugins" },
   { id: "folder", label: "Projects folder" },
+  { id: "ports", label: "Ports" },
   { id: "devices", label: "Devices" },
   { id: "mcp", label: "MCP access" },
   { id: "connectors", label: "Connectors" },
@@ -87,6 +89,7 @@ export const CATALOG_SECTIONS: Readonly<Record<string, string>> = {
   history: "What the history of each run keeps.",
   sandbox: "What the agents of this node may touch on this machine.",
   agents: "How many agents this node runs and where their workspaces are.",
+  ports: "How a port an agent forwards opens in a browser on another device.",
 };
 
 /** The sections of the project's settings that are one form, saved together. */

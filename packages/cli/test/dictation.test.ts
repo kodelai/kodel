@@ -471,6 +471,14 @@ function window(options: {
   const settle = async () => {
     for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 2));
   };
+  /**
+   * Until the condition holds, for a recording that goes through a real route of the node: a fixed wait is too short
+   * under a loaded runner (`bun test --parallel` on two CPUs), where the audio, its file and the engine take longer.
+   */
+  const until = async (ok: () => boolean, ms = 5_000) => {
+    const end = Date.now() + ms;
+    while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+  };
   return {
     control,
     mic,
@@ -478,6 +486,7 @@ function window(options: {
     states,
     speak,
     settle,
+    until,
     draft: () => draft,
     at: (ms: number) => {
       clock = ms;
@@ -667,7 +676,7 @@ describe("from the recording to the field", () => {
     w.control.down();
     await w.settle();
     w.speak(8, 0.2);
-    await w.settle();
+    await w.until(() => !w.control.state().recording && w.draft() !== "");
     expect(w.control.state().recording).toBe(false);
     // Reaching the limit is not a failure: it is a notice, and the text still lands.
     expect(w.control.state().problem).toBeUndefined();

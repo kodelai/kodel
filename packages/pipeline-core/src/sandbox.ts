@@ -46,6 +46,11 @@ export interface SandboxSpawn {
   /** The engine this process is (its own sign-in folder is opened); absent for a command or a check. */
   engine?: string;
   /**
+   * The process runs on a terminal (a person's shell in a workspace, TASK-7GGE): the sandbox keeps it one. `docker`
+   * asks its exec for a terminal of its own (`-t`); the others run the process on the terminal they are given.
+   */
+  tty?: boolean;
+  /**
    * Programs the person configured that this start runs (the Node of a plugin, `KODEL_NODE`, a connector's command):
    * absolute paths, which the sandbox shows read-only where it would hide them (a Node with its install folder). Only a
    * program kodel or the person chose, never a path an agent or a plugin names.

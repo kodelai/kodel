@@ -306,6 +306,18 @@ describe("a session started by hand, through the API", () => {
       { name: "codex" },
     ]);
     expect((await list())[1]?.needs_confirm).toBeUndefined();
+    // the model and the effort the project names are said, for a form that shows what a start runs on
+    f.engines.found = {
+      state: "committed",
+      engines: {
+        claude: { worker: "sdk", model: "opus", effort: "low" },
+        codex: { worker: "sdk" },
+      },
+    };
+    expect((await list()).map((e) => [e.model, e.effort])).toEqual([
+      ["opus", "low"],
+      [undefined, undefined],
+    ]);
     // a file git does not track, or a committed one that cannot be read: every engine asks
     f.engines.found = {
       state: "untracked",

@@ -19,6 +19,12 @@ import type {
   AnswerCheck,
   AskRef,
   AskThread,
+  AutomationDetail,
+  AutomationSpec,
+  AutomationStartDetail,
+  AutomationStartView,
+  AutomationsView,
+  AutomationView,
   AutostartPause,
   BuiltinConnectorBody,
   CallBodyView,
@@ -47,6 +53,7 @@ import type {
   EngineSignInView,
   EngineView,
   ForwardItemView,
+  ForwardVia,
   GateDetail,
   GitHubFlowView,
   GitHubRepo,
@@ -165,6 +172,7 @@ import type {
   WorkspacePlace,
   WorkspaceSetupLogView,
   WorkspaceSetupView,
+  WorkspaceTerminalView,
 } from "./contract";
 import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } from "./events";
 
@@ -374,6 +382,8 @@ export function createNodeClient(options: NodeClientOptions) {
     return data as T;
   }
 
+  const automationApi = (id: string): string => `/v1/automations/${encodeURIComponent(id)}`;
+
   /**
    * A file of a chat the node serves at `path`: its bytes (a picture as its own type, any other file as
    * `application/octet-stream`), or the node's refusal.
@@ -385,7 +395,10 @@ export function createNodeClient(options: NodeClientOptions) {
       headers: authHeaders(),
     });
     const type = res.headers.get("content-type") ?? "";
-    if (res.ok && (type.startsWith("image/") || type.startsWith("application/octet-stream"))) {
+    if (
+      res.ok &&
+      ["image/", "video/", "text/plain", "application/octet-stream"].some((t) => type.startsWith(t))
+    ) {
       return await res.blob();
     }
     let data: { code?: string; message?: string } = {};
@@ -1506,6 +1519,63 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(head === undefined ? {} : { head }),
         ...(outdatedReason === undefined ? {} : { outdated_reason: outdatedReason }),
       }),
+    /** The automations of the node (`docs/automations.md`); `event: automations` says when they change. */
+    automations: () => call<AutomationsView & { ok: true }>("GET", "/v1/automations"),
+    /** One with its history, newest first; `before`: the page after that start. */
+    automation: (id: string, before?: string) =>
+      call<AutomationDetail & { ok: true }>(
+        "GET",
+        `${automationApi(id)}${before === undefined ? "" : `?before=${encodeURIComponent(before)}`}`,
+      ),
+    createAutomation: (spec: AutomationSpec, enabled: boolean) =>
+      call<{ automation: AutomationView }>("POST", "/v1/automations", { spec, enabled }).then(
+        (r) => r.automation,
+      ),
+    /** `rev`: the one the change was made from; `conflict` (409) when it is not the one kept now. */
+    changeAutomation: (id: string, rev: number, spec: AutomationSpec) =>
+      call<{ automation: AutomationView }>("POST", automationApi(id), { rev, spec }).then(
+        (r) => r.automation,
+      ),
+    enableAutomation: (id: string, enabled: boolean) =>
+      call<{ automation: AutomationView }>("POST", `${automationApi(id)}/enabled`, {
+        enabled,
+      }).then((r) => r.automation),
+    deleteAutomation: (id: string) =>
+      call<{ ok: true }>("DELETE", automationApi(id)).then(() => undefined),
+    /** Starts it now; `args` instead of the skill's arguments, for this start only. */
+    runAutomation: (id: string, args?: string) =>
+      call<{ start: AutomationStartView }>(
+        "POST",
+        `${automationApi(id)}/run`,
+        args === undefined ? {} : { arguments: args },
+      ).then((r) => r.start),
+    automationStart: (id: string, start: string) =>
+      call<{ start: AutomationStartDetail }>(
+        "GET",
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}`,
+      ).then((r) => r.start),
+    stopAutomationStart: (id: string, start: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}/stop`,
+        {},
+      ),
+    seenAutomationStart: (id: string, start: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}/seen`,
+        {},
+      ),
+    /** A part of a file kept with a start: at most 8 MiB an answer. */
+    artifactPiece: (
+      id: string,
+      start: string,
+      artifact: string,
+      piece: { version: number; offset: number; bytes: number },
+    ) =>
+      chatFile(
+        `${automationApi(id)}/starts/${encodeURIComponent(start)}/artifacts/${encodeURIComponent(artifact)}/content?version=${piece.version}&offset=${piece.offset}&bytes=${piece.bytes}`,
+      ),
     /** What the analyzer of `project` keeps of its Backlog (TASK-JVAR). */
     analysis: (project: string) =>
       call<{ analysis: AnalysisView }>("GET", `${projectApi(project)}/analysis`).then(
@@ -1910,11 +1980,15 @@ export function createNodeClient(options: NodeClientOptions) {
      * of the node's machine; else only its path is good, behind the desktop's tunnel to the node.
      */
     forwardLink: (id: string, project?: string) =>
-      call<{ url: string; local: boolean }>(
+      call<{ url: string; local: boolean; via?: ForwardVia }>(
         "POST",
         `${projectApi(project)}/forwards/${encodeURIComponent(id)}/link`,
         {},
-      ).then((r) => ({ url: r.url, local: r.local })),
+      ).then((r) => ({
+        url: r.url,
+        local: r.local,
+        ...(r.via === undefined ? {} : { via: r.via }),
+      })),
     /** Closes a forwarded port (a person's act). */
     closeForward: (id: string, project?: string) =>
       call<{ forward: ForwardItemView }>(
@@ -1922,7 +1996,7 @@ export function createNodeClient(options: NodeClientOptions) {
         `${projectApi(project)}/forwards/${encodeURIComponent(id)}/close`,
         {},
       ).then((r) => r.forward),
-    /** Shares a forwarded port with anyone who has the link, shown once (a person's act). */
+    /** Shares a forwarded port with anyone who has the link (a person's act); the same link while it is shared. */
     shareForward: (id: string, project?: string) =>
       call<{ url: string }>(
         "POST",
@@ -1978,6 +2052,37 @@ export function createNodeClient(options: NodeClientOptions) {
         `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens/${encodeURIComponent(plugin)}/start`,
         {},
       ).then(() => undefined),
+    /** A person's shells in a workspace (TASK-7GGE), in the order they were opened. */
+    workspaceTerminals: (ws: string, project?: string) =>
+      call<{ terminals: WorkspaceTerminalView[] }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals`,
+      ).then((r) => r.terminals),
+    /** Opens a shell in the workspace's folder and sandbox; its first size is the window's terminal. */
+    openWorkspaceTerminal: (
+      ws: string,
+      size: { cols: number; rows: number } | undefined,
+      project?: string,
+    ) =>
+      call<{ terminal: WorkspaceTerminalView; sandbox: "none" | "disk" | "docker" }>(
+        "POST",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals`,
+        size === undefined ? {} : { cols: size.cols, rows: size.rows },
+      ),
+    /** Stops a shell and forgets it. */
+    closeWorkspaceTerminal: (ws: string, id: string, project?: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals/${encodeURIComponent(id)}`,
+      ).then(() => undefined),
+    /** The path of a shell's WebSocket, with the window's terminal size for its first screen. */
+    workspaceTerminalPath: (
+      ws: string,
+      id: string,
+      size: { cols: number; rows: number },
+      project?: string,
+    ) =>
+      `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/terminals/${encodeURIComponent(id)}/io?cols=${size.cols}&rows=${size.rows}`,
     workspace: (ws: string, project?: string) =>
       call<{ workspace: WorkspacePlace }>(
         "GET",

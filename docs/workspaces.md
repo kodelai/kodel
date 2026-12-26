@@ -360,19 +360,67 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
   relay of `docker exec` on a unix socket in the state base (`run/fwd/`), which no sandbox opens.
 - An agent's forward is its owner's: a wider `visibility` is not given (on a node of one person `members` is the owner,
   and only a person shares one publicly, which comes later).
-- It is reached at `http://ws-<id>.localhost:<port of the node>`. A browser gets in with a link a person makes,
-  `kodel port link <id>` (a person's command, good once for a minute), exchanged for a cookie of that host only; the
-  node keeps hashes of both. `kodel port ls` lists the forwards, `kodel port close <id>` closes one.
-- The proxy of a forward's host never reaches the node's routes, whatever the path. It does not pass the node's
-  device cookie, its own cookie or `Authorization` to the program, drops `Domain=` and kodel's names from the program's
+- On the node's machine a program outside a docker sandbox listens on that machine, so Open and the agent's link
+  (below) go straight to `http://localhost:<port>` with nothing in between. A program inside a docker sandbox is
+  reached at `http://ws-<id>.localhost:<port of the node>`. A browser gets in with a link
+  a person makes, `kodel port link <id>` or Open in the window (good once for a minute), exchanged for a cookie of that
+  forward only (`kodel_fwd_<first 12 of the id>`); the node keeps hashes of both. `kodel port ls` lists the forwards,
+  `kodel port close <id>` closes one.
+- From a browser on another device (the web window of a remote node) it opens the way the node's setting
+  `node.forwards.remote` says (Settings → Ports, `forwards:` of the registry; TASK-TH8Q):
+  - `off`: it does not; Open says to open it on the node's machine or in the desktop app.
+  - `path` (the default): under the node's own address, `/fwd/<id>/…`, with nothing to set up, as a sandboxed preview.
+    The login link (`/fwd/<id>/login?t=…`) sends the browser to `/fwd/<id>/k/<secret>/`: the secret stands in for the
+    cookie of the page's own requests, since every answer there carries `Content-Security-Policy: sandbox …` without `allow-same-origin`, so the
+    page has an opaque origin, sends no cookie of the node and cannot act as the node's page; its own policies are kept
+    beside it and only add limits. The program gets the path without the prefix; a `Location` of its own is kept
+    inside it. Its `Set-Cookie` goes to a jar the node keeps per browser (in memory), so a server's session works; the
+    page has no `document.cookie`, localStorage, IndexedDB or service worker, and a URL that starts with `/` leaves
+    the port. `Clear-Site-Data` and `Service-Worker-Allowed` never reach the browser, and `Referrer-Policy` is
+    `no-referrer`. The window says this wherever `path` is chosen, and the agent is told it (`open.limits`). The secret
+    alone is no proof: the login also sets a cookie of that browser (`Path=/fwd/<id>/`, `HttpOnly`, `SameSite=Lax`),
+    and a page loaded as a whole without a cookie of any login of the forward (a navigation: typed, pasted, a bookmark,
+    a click on another site, a frame of another page; or a request no browser marks) is sent to the opener, which asks
+    for a paired device. So an address copied to another browser does not open the port, and an older tab of the
+    browser still reloads. The page's own requests, and a form it posts (its origin is `null`), need no cookie. A click
+    on the opener's link from another site brings no device cookie (`SameSite=Strict`): the opener follows it once
+    more from a page of the node's own, which does.
+  - `ports`: each forward at a port of its own from `node.forwards.ports` (ports and ranges split by
+    commas, like `4000-4019,4200`, at most 100 in all; the window shows the field only while `ports` is chosen), `<address of the
+    node>` with that port: a full origin of its own. The node listens on them at its own `--host`; behind Tailscale
+    Serve or a TLS proxy the person serves each port of the range once (`tailscale serve --bg --https=<p>
+    http://127.0.0.1:<p>`). A port is given to a forward when it is first opened from afar, in the node's memory: a
+    port of a forward that closed or died is free again, the one idle longest first; when none is, Open says so
+    (`409 no_free_port`). A port of the pool reaches only its forward's program, whatever the path. Ports share their
+    host's cookies, so the login cookie is one per forward, the program's cookies are kept under a prefix of its
+    forward (`kp<first 8 of the id>_`) both ways, and a value of the node's device cookie that a page set beside the
+    node's own does not log the person out (each value is tried).
+  The setting takes effect at once: the listeners of the pool follow it, and a path stops answering when it is not
+  `path`.
+- `<address of the node>/fwd/<id>` is the link the agent gives the person (`workspace_open_port` answers it as
+  `open.url`, with `open.from_other_devices` and, for `path` and `off`, `open.limits`). It sends a paired browser (its
+  device cookie, which the browser sends only from a page of the node's own site) on to the forward with a fresh login
+  link: on the node's machine its host, `ws-<id>.localhost:<port of the node>` (never the program's own port: the
+  browser would send it the node's cookies, `localhost` being one site whatever the port), else the way of
+  `node.forwards.remote`. Any other browser is told to open
+  it from Kodel. Each use is in the audit.
+- The proxy of a forward never reaches the node's routes, whatever the path. It does not pass the node's device
+  cookie, its own cookie or `Authorization` to the program, drops `Domain=` and kodel's names from the program's
   `Set-Cookie`, and refuses a request whose `Origin` is another host (a neighbouring forward, the node's page). It
   checks that the program still listens at most every 5 seconds; when it is gone the forward is `dead`.
 - A connection upgrade (a WebSocket of the program) goes through the same checks and is then joined byte for byte.
   Bun's `node:http` emits no `upgrade`, so a node run from the sources under Bun does not forward one; the built
   `kodel` runs on Node and does.
-- The Workspace window lists the ports of the workspace (`Ports`, under its repositories): Open makes a one-time link
-  and opens it, Share… gives a link for anyone, shown once, until Stop sharing, and Close… closes it. The same as
-  `kodel port share <id>` and `kodel port unshare <id>`, the person's commands.
+- The Workspace window lists the ports of the workspace (`Ports`, under its repositories; no section when there is
+  none), one line each: a dot (running, or stopped: its program no longer listens, why in its tooltip), its name and
+  port, who opens it (Me / Anyone), and Open, Copy and Close as icons. Open makes a one-time link and opens it (a port
+  opened as a preview says so under it). Anyone shares it with whoever has its link; Me pauses that (neither the link nor
+  a browser that came by it opens the port), and Anyone again lets both in again. Closing the port is
+  what takes the link back for good. Copy copies `<node>/fwd/<id>` (a paired device of the person opens it) or, when
+  shared, the link for anyone: the node keeps that link's token with the forward, in its private state, so it is the
+  same each time it is copied. The same as `kodel port share <id>` and `kodel port unshare <id>`, the person's
+  commands. Where Open and Share lead is the node's to say by who asks: the node's machine, the desktop's client, or
+  another browser (`link` and `share` answer `via`: `host`, `tunnel`, `path` or `ports`).
 - The desktop app opens a port of a node on another machine through a tunnel of its own (`forward_tunnel`): it listens
   on a port of this machine's loopback, and each connection the browser opens there to `ws-<id>.localhost:<port>` is
   carried byte for byte through an upgrade of `GET /v1/projects/{id}/forwards/{forward}/tunnel`, with the device's
@@ -380,9 +428,58 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
   `Authorization`, no `Origin`: never a page), for an open forward of that project, and serves the bytes as a
   connection that knows only that forward: the node's own routes and other forwards are not found through it. The
   browser still logs in with the forward's one-time link. The window never opens a tunnel itself (`routes.rs`).
+- Not yet: a host of its own per forward from a template (`{id}.fwd.example.com`, a wildcard name and certificate):
+  the `host` way with another name.
 
 The relay of an engine's own port in a docker sandbox (`reach`, codex's app-server, opencode's server) still listens on
 a port of the loopback; what is behind it asks for the engine's own token or password, which only the node holds.
+
+## Terminal
+
+A person opens a shell in a workspace from the window (TASK-7GGE): **Terminal** beside Files and History in the
+Workspace window opens one where none runs, and the Terminal window shows the workspace's shells as tabs, with
+**New shell** and × on each.
+
+- **What it is.** A shell is a terminal session of the node (`mode: pty`, named `kt-<8 characters>`, `kodel agent ls`
+  lists it), started in the workspace's folder. It is the person's (`origin: cli`, started by `person` through `web` or
+  `local`), so `kodel agent attach kt-…` connects a terminal of the machine to it too.
+- **Where it runs.** In the workspace's sandbox, exactly as its agents: `docker` runs it in the workspace's container
+  (`docker exec -it`), `disk` under the same profile, `none` as the person's own login shell in their home. In a
+  sandbox the shell is bash, else sh, with the sandbox's own home. On Linux the `disk` sandbox starts its process in a
+  session of its own with no terminal to control (bubblewrap's `--new-session`, against `TIOCSTI`), which would leave a
+  shell without Ctrl+C and job control: there the shell is started under `script`, which gives it a terminal of its own
+  inside the sandbox. The environment is the node's cut to what a command needs, as for a manager's command,
+  with a UTF-8 locale where the node has none (`C.UTF-8` on Linux and in a container, `LC_CTYPE=UTF-8` on macOS).
+- **How long.** It outlives the window: closing the panel, a reload and a restart of the node leave it running, and
+  the window shows its screen again from the holder's ring (the last megabyte of output) and reconnects by itself. It
+  holds the area of its sandbox while it lives (a container lives as long as its last holder). It ends with `exit`, with
+  × (stopped, and its records removed), when its workspace's folder goes (the run ended, the workspace was removed:
+  removing a workspace closes its shells), and after 7 days at most. A workspace has 8 shells open at most, the node 32.
+- **Not in the project's checkout.** No shell opens in the project's own checkout, whatever names it: `main`, or a run
+  or a session that works in it with no copy of its own (`409 not_here`; the Workspace window of the checkout has no
+  Terminal, and the desktop app does not open the path of `main`). It is the person's working copy, which they reach on
+  the node's machine: a shell from another device would commit, switch branches or reset under them, and with the
+  sandbox `none` reach the whole machine. The shells are for the copies of the agents: a workspace, a run's or a
+  session's worktree.
+- **What is kept.** Nothing of it reaches a run's history: the output goes to the window as it is (the person's own
+  terminal, not redacted, as with `kodel agent attach`), and the session's tail file is redacted as every terminal
+  session's. Changes made in the shell are the workspace's changes: a gate shows them with the agent's.
+- **Who.** A paired device or the node's socket, never an MCP token or an agent. A manager does not see the shells:
+  `manager_agents` leaves out every `kt-` session and `manager_agent_log` does not read one. The node's audit has a line
+  for each shell opened, closed or refused, with who and the sandbox; what is typed is never written down.
+- **Off.** `terminal: false` in the registry (Settings › Sandbox › Terminal in workspaces) refuses new shells
+  (`409 terminal_off`), and no window reaches the ones that run until it is on again; they go on running until they
+  are closed or end.
+
+The routes are `GET`, `POST /v1/projects/{id}/workspaces/{ws}/terminals`, `DELETE …/terminals/{term}` and the WebSocket
+`GET …/terminals/{term}/io` (`docs/web.md`). On the WebSocket the window sends the keys as binary messages and a resize
+as `{"t":"resize","cols":…,"rows":…}`; the node sends the terminal's bytes as binary messages and, at the end,
+`{"t":"end","reason":…,"exit_code"?:…}`. The screen takes the whole height of its window and shrinks with it when a
+phone's keyboard opens. On a phone a bar under the screen has the keys its keyboard lacks: Esc, Tab, Ctrl (held for the
+next key typed: Ctrl then `c` is Ctrl+C), the arrows (in the mode the program asked for, as `vim` and `less` do) and
+`| ~ / -`, in two rows that share the width (nothing scrolls); a press leaves the keyboard open. The window renders it with xterm.js (WebGL, which needs no inline style the
+page's policy refuses). The desktop app opens the same WebSocket through Rust (`voice_open`), which takes only this path
+of a shell, with at most `?cols=<n>&rows=<n>` (`terminal_path_ok`).
 
 ## Not yet
 

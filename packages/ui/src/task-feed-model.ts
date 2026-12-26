@@ -1058,6 +1058,14 @@ export function idleAgentStep(run: RunView): RunStep | null {
   return cur?.status === "running" && cur.agentStopped !== undefined ? cur : null;
 }
 
+/**
+ * Whether the pause at `node` waits for the person to fix a plugin's environment (`ENV_*`): no check failed, so there
+ * is nothing to override; Resume, once it is fixed, or a skip goes on (TASK-RDET part 6).
+ */
+export function pausedForEnvironment(run: RunView | undefined, node: string): boolean {
+  return run?.steps.findLast((s) => s.slug === node)?.plugin?.env !== undefined;
+}
+
 /** `Waiting for you · the agent stopped (17:37)`: what an idle agent's step and the run say. */
 export function agentStoppedWords(step: RunStep): string {
   const at = clockOf(step.agentStopped);
