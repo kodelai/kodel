@@ -8,7 +8,9 @@
  * The run is never a parameter: the node binds every call to (plugin, project, run, attempt) when it makes the call,
  * and a method finds the run there. A parameter named `run` is refused like any unknown key.
  */
+
 import { z } from "zod/v3";
+import { withoutTrailing } from "../trailing";
 import {
   checkPermission,
   normalizePath,
@@ -167,7 +169,7 @@ export function runPath(path: string): { path: string } | { problem: string } {
     return { problem: "the path holds a character a file system may ignore" };
   }
   for (const part of n.path.split("/")) {
-    const folded = part.toLowerCase().replace(/[. ]+$/, "");
+    const folded = withoutTrailing(part.toLowerCase(), ". ");
     if (
       (folded !== part.toLowerCase() && NEVER_NAMES.includes(folded)) ||
       /^(git|kodel)~\d+$/.test(part.toLowerCase())

@@ -6,6 +6,7 @@
  * Pure: no I/O. A newer `v` is refused as "needs a newer kodel"; optional fields and categories this kodel does not
  * know are passed over, so a catalog that grows does not break an older node.
  */
+
 import { parse as parseYaml } from "yaml";
 import { z } from "zod/v3";
 import { KodelError } from "../errors";
@@ -13,6 +14,7 @@ import { compareSemver } from "../plugins/grants";
 import { compareKodelVersions } from "../plugins/manifest";
 import { PLUGIN_ID } from "../plugins/manifest-shared";
 import { PLUGIN_CATEGORIES } from "../plugins/manifest-v2";
+import { withoutTrailing } from "../trailing";
 import { sha256Hex } from "./sha256";
 
 export const CATALOG_INDEX_VERSION = 1;
@@ -255,11 +257,7 @@ export function catalogSourceMatches(
   source: { url: string; subdir?: string },
   plugin: Pick<CatalogPlugin, "repository" | "path">,
 ): boolean {
-  const norm = (u: string) =>
-    u
-      .replace(/\.git$/, "")
-      .replace(/\/+$/, "")
-      .toLowerCase();
+  const norm = (u: string) => withoutTrailing(u.replace(/\.git$/, ""), "/").toLowerCase();
   return (
     norm(source.url) === norm(plugin.repository) && (source.subdir ?? "") === (plugin.path ?? "")
   );

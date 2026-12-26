@@ -275,7 +275,7 @@ export function newerKeptCopy(error: unknown, runId: string): KodelError | undef
   if (plugin !== undefined) {
     return new KodelError(
       "UNSUPPORTED_FORMAT",
-      `the pipeline of run ${runId} names a kind of the plugin ${plugin}, which this node does not have (${unknown.replace(/ \(registered: .*\)$/, "")}): the person adds its connector again to read the run (kodel connector add)`,
+      `the pipeline of run ${runId} names a kind of the plugin ${plugin}, which this node does not have (${unknown.split(" (registered: ", 1)[0]}): the person adds its connector again to read the run (kodel connector add)`,
     );
   }
   return new KodelError(

@@ -350,7 +350,7 @@ export function toolLabel(raw: string): string {
   if (!name) return "tool";
   const known = TOOL_WORDS[name];
   if (known) return known;
-  const mcp = /^mcp__(.+?)__(.+)$/i.exec(name);
+  const mcp = mcpParts(name);
   if (mcp) {
     const server = mcp[1] ?? "";
     const tool = server === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : (mcp[2] ?? "");
@@ -597,16 +597,24 @@ export function runChangesOf(detail: GateDetail | undefined): RunChanges | undef
   }
 }
 
+/** The server and the tool of `mcp__<server>__<tool>`: `[name, server, tool]`. */
+function mcpParts(name: string): [string, string, string] | undefined {
+  if (!/^mcp__/i.test(name)) return undefined;
+  const at = name.indexOf("__", 6);
+  if (at < 0 || at + 2 >= name.length) return undefined;
+  return [name, name.slice(5, at), name.slice(at + 2)];
+}
+
 /** A shell line that only decides a gate (`kodel gate approve <run> …`): the window has the buttons for that. */
 const DECISION_HINT =
-  /^(?:(?:node|bun|bunx|npx)\s+)?\S*kodel(?:\.js)?\s+(?:--?[\w-]+(?:[ =]\S+)?\s+)*gate\s+(?:approve|reject)\b/;
+  /^(?:(?:node|bun|bunx|npx)\s+)?\S*kodel(?:\.js)?\s+(?:-[\w-]+(?:=\S+| (?!-)\S+)?\s+)*gate\s+(?:approve|reject)\b/;
 
 const isDecisionHint = (line: string): boolean =>
   DECISION_HINT.test(
     line
       .trim()
       .replace(/^(?:[-*+]\s+|>\s*)/, "")
-      .replace(/^`+|`+$/g, "")
+      .replace(/^`+|(?<!`)`+$/g, "")
       .replace(/^\$\s*/, "")
       .trim(),
   );
@@ -910,7 +918,7 @@ export function openByDefault(
 /** The first and last lines of a long output: a card shows the tail. */
 export function tail(text: string | undefined, max = 30): string {
   if (!text) return "";
-  const all = text.replace(/\s+$/, "").split("\n");
+  const all = text.trimEnd().split("\n");
   return all.length <= max ? all.join("\n") : ["…", ...all.slice(-max)].join("\n");
 }
 
@@ -1023,7 +1031,7 @@ export function toolSummary(tool: string, preview: string): { text: string; raw?
   const body = trimmed.replace(/^[A-Za-z0-9_.:-]+:\s*(?=[{[])/, "");
   if (!/^[{[]/.test(body)) return { text: trimmed };
   const fields = stringFields(body);
-  const mcp = /^mcp__(.+?)__(.+)$/i.exec(tool.trim()) ?? /^(kodel)[.](.+)$/i.exec(tool.trim());
+  const mcp = mcpParts(tool.trim()) ?? /^(kodel)[.](.+)$/i.exec(tool.trim());
   const kodelTool =
     mcp && mcp[1] === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : undefined;
   const known = kodelTool === undefined ? undefined : KODEL_SUMMARY[kodelTool];

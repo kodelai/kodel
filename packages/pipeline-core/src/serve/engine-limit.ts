@@ -69,13 +69,13 @@ export function limitOf(
 
 const UNIT_MS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1_000 };
 const AMOUNT =
-  /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])/gi;
+  /(?<!\d)(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])/gi;
 
 function resetOf(line: string, endedAt: number): number | undefined {
   const epoch = /\|\s*(\d{10})(?!\d)/.exec(line);
   if (epoch?.[1] !== undefined) return Number(epoch[1]) * 1000;
   const inside =
-    /try again in((?:\s*(?:,|and)?\s*\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z]))+)/i.exec(
+    /try again in((?:\s*(?:(?:,|and)\s*)?\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z]))+)/i.exec(
       line,
     );
   if (inside?.[1] !== undefined) {
