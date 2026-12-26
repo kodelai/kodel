@@ -288,6 +288,8 @@ describe("jvar the node's analyzer", () => {
       analyze: (input) =>
         new Promise((resolve) => {
           release = () => resolve({ outcome: "stopped", ms: 1 });
+          // The stop may come before the call is made: an aborted signal fires no event.
+          if (input.signal?.aborted) release();
           input.signal?.addEventListener("abort", () => resolve({ outcome: "stopped", ms: 1 }));
         }),
     });
