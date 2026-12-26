@@ -163,6 +163,14 @@ pub const ROUTES: &[Route] = &[
         "DELETE",
         "/v1/node/plugins/installed/{plugin}/projects/{project}",
     ),
+    // Feedback to the kodel developers (docs/feedback.md).
+    json("GET", "/v1/node/feedback"),
+    json("POST", "/v1/node/feedback"),
+    json("DELETE", "/v1/node/feedback/drafts/{draft}"),
+    json("GET", "/v1/node/feedback/{request}"),
+    json("DELETE", "/v1/node/feedback/{request}"),
+    json("POST", "/v1/node/feedback/{request}/messages"),
+    json("POST", "/v1/node/feedback/{request}/files"),
     json("GET", "/v1/node/plugins/proposals"),
     json("DELETE", "/v1/node/plugins/proposals/{proposal}"),
     json("GET", "/v1/node/plugins/dev"),
@@ -406,6 +414,7 @@ pub const UPLOADS: &[&str] = &[
     "POST /v1/projects/{id}/workers/{wid}/attachments",
     "POST /v1/managers/{manager}/attachments",
     "POST /v1/drafts/{draft}/attachments",
+    "POST /v1/node/feedback/{request}/files",
 ];
 
 /// Whether `method target` is an upload of a file to a chat.

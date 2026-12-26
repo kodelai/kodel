@@ -153,6 +153,29 @@ describe("feedback", () => {
     expect(err).toContain("could not reach the feedback inbox: getaddrinfo ENOTFOUND kodel.ai");
   });
 
+  test("fdbk_an_agent_kodel_started_is_sent_to_the_draft_tool", async () => {
+    const calls: string[] = [];
+    let err = "";
+    const code = await runCli(["feedback", "x", "--yes"], {
+      cwd: "/nonexistent",
+      out: () => {},
+      err: (t) => {
+        err += t;
+      },
+      interactive: false,
+      environment: { KODEL_ENGINE: "1" },
+      confirm: async () => true,
+      select: async () => [],
+      fetch: async (url) => {
+        calls.push(url);
+        return SENT();
+      },
+    });
+    expect(code).not.toBe(0);
+    expect(err).toContain("feedback_propose");
+    expect(calls).toEqual([]);
+  });
+
   test("the inbox cannot be redirected", async () => {
     const r = await cli(["feedback", "x", "--url", "http://evil", "--yes"]);
     expect(r.code).toBe(1);

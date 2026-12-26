@@ -45,6 +45,9 @@ import type {
   DictationSettingsView,
   EngineSignInView,
   EngineView,
+  FeedbackDialogView,
+  FeedbackListView,
+  FeedbackRequestView,
   ForwardItemView,
   ForwardVia,
   GateDetail,
@@ -1269,6 +1272,39 @@ export function createNodeClient(options: NodeClientOptions) {
     /** Done with a proposal: developing it started, or the person dismissed it. */
     dismissPluginProposal: (id: string) =>
       call<{ removed: boolean }>("DELETE", `/v1/node/plugins/proposals/${encodeURIComponent(id)}`),
+    /** The person's requests to the kodel developers and the agents' drafts; `look` asks kodel.ai for news first. */
+    feedback: (look = false) =>
+      call<FeedbackListView>("GET", `/v1/node/feedback${look ? "?look=1" : ""}`),
+    sendFeedback: (body: {
+      type: "bug" | "feature" | "feedback";
+      message: string;
+      draft?: string;
+    }) =>
+      call<{ request: FeedbackRequestView }>("POST", "/v1/node/feedback", body).then(
+        (r) => r.request,
+      ),
+    discardFeedbackDraft: (id: string) =>
+      call<{ removed: boolean }>("DELETE", `/v1/node/feedback/drafts/${encodeURIComponent(id)}`),
+    feedbackDialog: (id: string) =>
+      call<{ dialog: FeedbackDialogView }>(
+        "GET",
+        `/v1/node/feedback/${encodeURIComponent(id)}`,
+      ).then((r) => r.dialog),
+    /** The id of the new message: its files name it. */
+    replyFeedback: (id: string, text: string) =>
+      call<{ message: string }>("POST", `/v1/node/feedback/${encodeURIComponent(id)}/messages`, {
+        text,
+      }).then((r) => r.message),
+    /** A file of the first message, or of the reply `message`. */
+    attachFeedback: (id: string, file: Blob, name: string, message?: string) =>
+      upload(
+        `/v1/node/feedback/${encodeURIComponent(id)}/files${message === undefined ? "" : `?message=${encodeURIComponent(message)}`}`,
+        file,
+        name,
+        {},
+      ),
+    deleteFeedback: (id: string) =>
+      call<{ removed: boolean }>("DELETE", `/v1/node/feedback/${encodeURIComponent(id)}`),
     /** The plugins developed on the node: each with its last version and what changed since. */
     devPlugins: () =>
       call<{ plugins: DevPluginView[] }>("GET", "/v1/node/plugins/dev").then((r) => r.plugins),

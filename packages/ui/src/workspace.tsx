@@ -12,6 +12,7 @@ import { AddProject, BrokenProject } from "./add-project";
 import { useProjectMe } from "./card-gate";
 import { CATALOG_WINDOW_EVENT, CatalogPluginPanel, type CatalogWindowDetail } from "./catalog";
 import { usePlatform } from "./context";
+import { FEEDBACK_WINDOW_EVENT, FeedbackButton, FeedbackPanel } from "./feedback";
 import { FileWindow } from "./file-window";
 import { useTasks } from "./home";
 import { Icon } from "./icons";
@@ -499,6 +500,7 @@ function Left(props: {
         )}
       </div>
       <div class="ws-sidefoot">
+        <FeedbackButton on={`${hashOf(route)}|${data === undefined ? "" : "live"}`} />
         <div class="ws-footer">
           {platform.sideFooter ?? (
             <div class="ws-footer-line">
@@ -836,6 +838,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   "plugin-panel": "Plugin",
   skill: "Skill",
   "skill-proposal": "Skill",
+  feedback: "Feedback",
   screen: "Browser",
 };
 
@@ -899,6 +902,8 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return ref.id === "new"
         ? { kind, title: "New skill", tip: `A new skill of ${project}` }
         : { kind, title: ref.id, tip: `The skill ${ref.id}` };
+    case "feedback":
+      return { kind, title: "My requests", tip: "Feedback to the kodel developers" };
     case "skill-proposal":
       return { kind, title: "Proposal", tip: `The skill proposal ${ref.id}` };
     case "screen": {
@@ -975,6 +980,8 @@ function PanelBody(props: {
       <InstalledPluginPanel key={at.id} id={at.id} />
     ) : at.kind === "skill" ? (
       <SkillPanel key={`${project}:${at.id}`} project={project} id={at.id} />
+    ) : at.kind === "feedback" ? (
+      <FeedbackPanel />
     ) : at.kind === "skill-proposal" ? (
       <SkillProposalPanel key={at.id} id={at.id} />
     ) : at.kind === "screen" && screenRefOf(at.id, project) !== undefined ? (
@@ -1401,6 +1408,13 @@ export function Workspace(props: {
     };
     window.addEventListener(SKILL_WINDOW_EVENT, onSkill);
     return () => window.removeEventListener(SKILL_WINDOW_EVENT, onSkill);
+  }, []);
+
+  // The feedback to the kodel developers, from the left column or a draft's card: one panel, whatever it shows.
+  useEffect(() => {
+    const onFeedback = () => openRef({ kind: "feedback", id: "requests" });
+    window.addEventListener(FEEDBACK_WINDOW_EVENT, onFeedback);
+    return () => window.removeEventListener(FEEDBACK_WINDOW_EVENT, onFeedback);
   }, []);
 
   // A skill an agent proposed opens beside the conversation that showed its card.

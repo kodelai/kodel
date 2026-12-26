@@ -2358,6 +2358,49 @@ export interface DevPluginVersionView {
   manifest_version: string;
 }
 
+/** Feedback an agent drafted (`feedback_propose`, `docs/feedback.md`): it waits for the person to send or discard it. */
+export interface FeedbackDraftView {
+  id: string;
+  type: "bug" | "feature" | "feedback";
+  message: string;
+  by: { role: "manager" | "worker"; run?: string };
+  created_at: string;
+}
+
+/** A request the person sent to the kodel developers from this node, by the node's own id. */
+export interface FeedbackRequestView {
+  id: string;
+  type: "bug" | "feature" | "feedback";
+  title: string;
+  /** `new`, `triaged`, `in_progress`, `done`, `wontfix`, or `gone` when the developers no longer keep it. */
+  status: string;
+  /** Replies of the developers the person has not seen. */
+  unread: number;
+  sent_at: string;
+}
+
+/** What `GET /v1/node/feedback` answers. */
+export interface FeedbackListView {
+  drafts: FeedbackDraftView[];
+  requests: FeedbackRequestView[];
+  /** The details of the system every request is sent with, as words. */
+  sends: string[];
+  /** `false`: kodel.ai could not be asked, so the statuses are those last heard. */
+  reached: boolean;
+}
+
+export interface FeedbackMessageView {
+  author: "user" | "developer";
+  text: string;
+  created_at: string;
+  files: { id: string; name: string; type: string; size: number }[];
+}
+
+/** One request with its dialog, the oldest message first. */
+export interface FeedbackDialogView extends FeedbackRequestView {
+  messages: FeedbackMessageView[];
+}
+
 /** A plugin an agent proposed to develop (`GET /v1/node/plugins/proposals`): it waits for the person. */
 export interface PluginProposalView {
   id: string;
