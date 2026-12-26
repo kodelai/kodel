@@ -8,6 +8,7 @@ import { PENDING_SOURCE_KEY } from "./board-model";
 import { useClient } from "./context";
 import { TrackerPicker } from "./plugins";
 import { githubRepoOf } from "./source-form-model";
+import { usage } from "./usage";
 import { settingsHash } from "./workspace-model";
 
 export function BoardStart(props: { project: string }) {
@@ -49,7 +50,11 @@ export function BoardStart(props: { project: string }) {
               type="button"
               class="ws-src-kind"
               id="ws-board-start-tracker"
-              onClick={() => setStep("trackers")}
+              data-track="tracker_connect"
+              onClick={() => {
+                usage.step("tasks_from", "tracker");
+                setStep("trackers");
+              }}
             >
               <b>Connect a tracker</b>
               <span>Read the tasks you already have: GitHub issues, and more trackers later.</span>
@@ -57,7 +62,9 @@ export function BoardStart(props: { project: string }) {
             <a
               class="ws-src-kind"
               id="ws-board-start-task"
+              data-track="first_task"
               href={`#/task-new/${encodeURIComponent(props.project)}`}
+              onClick={() => usage.step("tasks_from", "first_task")}
             >
               <b>Create your first task</b>
               <span>Kept by kodel itself, in the project. You can connect a tracker any time.</span>

@@ -23,6 +23,7 @@ import { useClient, usePlatform } from "./context";
 import { GitHubSignIn, useGitHubSignIn } from "./github-sign-in";
 import { Icon } from "./icons";
 import { PLAIN_TEXT } from "./prompt";
+import { usage } from "./usage";
 
 type Mode = "choose" | "folder" | "clone";
 
@@ -137,11 +138,13 @@ export function AddProject(props: AddProjectProps) {
   const [unkept, setUnkept] = useState<Unkept | undefined>(undefined);
 
   const opened = (id: string) => {
+    usage.step("project_added", mode === "clone" ? "clone" : "folder");
     if (props.onAdded) props.onAdded(id);
     else location.hash = "#/";
   };
 
   const reset = (to: Mode) => {
+    if (to !== "choose") usage.step("project", to);
     setMode(to);
     setError(undefined);
     setCheck(undefined);
@@ -152,7 +155,9 @@ export function AddProject(props: AddProjectProps) {
     setBusy("Checking the folder…");
     setError(undefined);
     try {
-      setCheck(await api.checkProject(folder.trim()));
+      const checked = await api.checkProject(folder.trim());
+      setCheck(checked);
+      if (checked.problem !== undefined) usage.tracker.errorShown("path_not_usable", "form");
     } catch (e) {
       setCheck(undefined);
       setError(messageOf(e));

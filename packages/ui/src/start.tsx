@@ -120,6 +120,7 @@ export function useStart(
   const link = needs === undefined ? undefined : needsLink(needs, project);
   const sheet = needs ? (
     <Modal
+      usage="task_start_blocked"
       title={`${taskKey} cannot start: ${needsShort(needs)}`}
       onClose={() => setNeeds(undefined)}
       actions={
@@ -250,6 +251,7 @@ export function useOpenSession(
   };
   const sheet = ask ? (
     <Modal
+      usage="session_start"
       title={taskKey === undefined ? "Open a session?" : `Open a session on ${taskKey}?`}
       onClose={() => setAsk(undefined)}
       actions={
@@ -380,6 +382,7 @@ export function useRestart(
   const sheet =
     flow === undefined ? null : (
       <Modal
+        usage="agent_restart"
         title="Restart the agent?"
         onClose={() => setFlow(undefined)}
         actions={

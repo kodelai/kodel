@@ -495,6 +495,7 @@ export function CardActions(props: {
       ) : null}
       {confirm ? (
         <Modal
+          usage="task_start"
           title={`Start ${card.task.key} now?`}
           onClose={() => setConfirm(false)}
           actions={

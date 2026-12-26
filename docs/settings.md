@@ -33,6 +33,10 @@ person does on a screen is a line with a button to it (`kind: "plate"`): the nod
 (`project.plugins.add`), a connector's grant (`project.connectors.grant`), another repository
 (`project.repositories.add`) and an MCP token (`node.mcp.token`).
 
+The answers about usage data (`node.telemetry.runs`, `app.telemetry.activity`; `docs/telemetry.md`) are the person's
+consent: a manager may propose them only in a proposal of their own, its card says what the person agrees to, and an
+accept is their answer, kept with who gave it. The desktop app with its own node has one answer for both.
+
 Left out, on purpose: the pause of a queue (an action with who and when), `storage` and `project_id` (they move the
 history), and the structured blocks `engines`, `serve.start`, `mcp` and `commands`, which stay the file's.
 

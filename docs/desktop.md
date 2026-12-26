@@ -598,6 +598,11 @@ without a screen knowing it runs in the app.
   node's credential, and carries it: the node's messages come on the channel (text, base64 bytes, one `closed` last), the
   window's go with `send` (at most 256 KiB). Eight at most per window; a page that loads again ends them
   (`src/node/voice.rs`, `src/node/voice-socket.ts`).
+- **`telemetry_relay(request)`**: one request to the usage data of this computer (`docs/telemetry.md`), an object of at
+  most 256 KiB, handed to the bundled `kodel telemetry relay` on its standard input: `{do: "status"}`,
+  `{do: "decide", on}` or `{do: "send", batch_id, events}`. `kodel` keeps the answer and the random ID and does the
+  sending, so the app shares the answer of its own node and works before one runs; Rust sends nothing itself. The
+  question stands before the first run's "Where will Kodel run tasks?" and holds nothing back.
 - **`open_external(url)`**: opens the address in the default browser through the system's own opener, given the
   address as one argument with no shell (`/usr/bin/open` on macOS, `xdg-open` on Linux, `rundll32
   url.dll,FileProtocolHandler` on Windows). It opens only an `https:` or `http:` address with a host and no user name

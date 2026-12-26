@@ -37,6 +37,7 @@ import { RestartButton } from "./start";
 import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { AgentTimeline, Entries } from "./timeline";
 import { duration, Modal, Prose, TextBox } from "./ui";
+import { useDialog } from "./usage";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -639,6 +640,7 @@ function CommentSheet(props: {
   };
   return (
     <Modal
+      usage="gate_comment"
       title="Comment"
       onClose={props.onClose}
       actions={
@@ -710,6 +712,7 @@ function CancelSheet(props: {
     const a = state.answer;
     return (
       <Modal
+        usage={undefined}
         title={a.noop ? "Already canceled" : "Run canceled"}
         onClose={props.onClose}
         actions={
@@ -761,6 +764,7 @@ function CancelSheet(props: {
   const confirming = state.step === "confirm";
   return (
     <Modal
+      usage="run_cancel"
       title="Cancel run"
       onClose={props.onClose}
       actions={
@@ -841,6 +845,8 @@ export function RunScreen(props: {
   const setCommenting = (place: string | undefined) =>
     setComment(place === undefined ? undefined : { place });
   const [asking, setAsking] = useState<Asking | undefined>();
+  // One dialog of up to three questions.
+  useDialog(asking === undefined ? undefined : "gate_decide");
   const [busy, setBusy] = useState(false);
   const [chosen, setChosen] = useState<Picked | undefined>();
   const [noting, setNoting] = useState<{ place: string; code: string } | undefined>();
@@ -1190,6 +1196,7 @@ export function RunScreen(props: {
 
       {stopping !== undefined ? (
         <Modal
+          usage="agent_stop"
           title="Stop the agent?"
           onClose={() => setStopping(undefined)}
           actions={
@@ -1225,6 +1232,7 @@ export function RunScreen(props: {
 
       {holding !== undefined ? (
         <Modal
+          usage="run_stop"
           title="Stop the run after its step?"
           onClose={() => setHolding(undefined)}
           actions={
@@ -1632,6 +1640,7 @@ export function RunScreen(props: {
 
       {asking?.step === "reason" ? (
         <Modal
+          usage={undefined}
           title="Reject"
           onClose={() => setAsking(undefined)}
           actions={
@@ -1665,6 +1674,7 @@ export function RunScreen(props: {
 
       {asking?.step === "comments" ? (
         <Modal
+          usage={undefined}
           title="Approve"
           onClose={() => setAsking(undefined)}
           actions={
@@ -1704,6 +1714,7 @@ export function RunScreen(props: {
 
       {asking?.step === "confirm" ? (
         <Modal
+          usage={undefined}
           title={
             asking.decision === "approve"
               ? "Approve"

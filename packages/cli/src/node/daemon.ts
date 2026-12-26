@@ -120,6 +120,8 @@ export interface NodeAutostartView {
     agent?: string;
     line: string;
     command?: string;
+    /** `blocked`: the launcher's code of the reason, when it has one. */
+    code?: string;
   };
 
   /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */

@@ -166,7 +166,12 @@ async function restartLocked(
     unattended: true,
     ...(latest.engine === undefined ? {} : { engine: latest.engine }),
   });
-  if (!check.ok) return refuse("not_ready", check.reason);
+  if (!check.ok) {
+    const refused = refuse("not_ready", check.reason);
+    return check.code === undefined || refused.status !== "refused"
+      ? refused
+      : { ...refused, code: check.code };
+  }
   const located = await run.location();
   const workdir = located === undefined ? deps.root : await run.inProject(located.path);
   const title = found.meta.slug ?? found.state?.slug ?? found.meta.task.split("\n")[0] ?? runId;

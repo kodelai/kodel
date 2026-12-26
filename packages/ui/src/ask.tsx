@@ -85,6 +85,7 @@ export function AskNoteSheet(props: {
   const [note, setNote] = useState("");
   return (
     <Modal
+      usage="ask_agent"
       title="Ask about these lines"
       onClose={props.onClose}
       actions={

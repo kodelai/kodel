@@ -10,4 +10,4 @@ propose its line, and the card has a field for it. A token for an MCP client is 
 MCP access; propose its line and the card shows a button to that screen.
 
 Topics: `isolation`, `sandbox`, `agents`, `tasks`, `pipelines`, `rights`, `history`, `secrets`, `projects`,
-`manager`, `voice`, `mcp-access`, `ports`. Name a setting to the person by its label, not by its id.
+`manager`, `voice`, `mcp-access`, `ports`, `usage-data`. Name a setting to the person by its label, not by its id.

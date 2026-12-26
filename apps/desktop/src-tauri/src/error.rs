@@ -30,6 +30,8 @@ pub const KODEL_NOT_FOUND: &str = "KODEL_NOT_FOUND";
 pub const KODEL_FAILED: &str = "KODEL_FAILED";
 pub const KODEL_TIMEOUT: &str = "KODEL_TIMEOUT";
 pub const KODEL_BAD_OUTPUT: &str = "KODEL_BAD_OUTPUT";
+/// A request to `telemetry_relay` that is no object or is too large.
+pub const TELEMETRY_REQUEST_INVALID: &str = "TELEMETRY_REQUEST_INVALID";
 /// The node's socket cannot be placed (a relative path in the environment, no home folder).
 pub const BAD_NODE_SOCKET: &str = "BAD_NODE_SOCKET";
 /// Nothing listens on the node's socket, or the connection was refused.

@@ -363,6 +363,11 @@ export const SCOPE = [
   { method: "DELETE", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
   // The settings of the node and its projects (TASK-9W9E, `docs/settings.md`): the person's, from the window; a
   // manager only proposes, through its own tools.
+  // Usage data (`docs/telemetry.md`): the person's answer is a setting; here a window reads the state, hands its events
+  // over for kodel's receiver and asks for a deletion under its own id.
+  { method: "GET", path: "/v1/telemetry", auth: "device" },
+  { method: "POST", path: "/v1/telemetry/events", auth: "device" },
+  { method: "POST", path: "/v1/telemetry/delete", auth: "device" },
   { method: "GET", path: "/v1/settings", auth: "device" },
   { method: "POST", path: "/v1/settings", auth: "device" },
   // The automations of the node (`docs/automations.md`): what an agent nobody watches is told, so a person's only.
@@ -606,6 +611,12 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const isAutomationRoute = (key: RouteKey): boolean => key.includes(" /v1/automations");
 
 /** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
+export const TELEMETRY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/telemetry",
+  "POST /v1/telemetry/events",
+  "POST /v1/telemetry/delete",
+]);
+
 export const SETTINGS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/settings",
   "POST /v1/settings",

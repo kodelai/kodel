@@ -115,6 +115,7 @@ function OnOff(props: { automation: AutomationView; data: NodeData }) {
       />
       {asking ? (
         <Modal
+          usage="automation_enable"
           title={`Turn on ${a.name}?`}
           onClose={close}
           actions={
@@ -541,6 +542,7 @@ function RunButton(props: {
       </button>
       {asking ? (
         <Modal
+          usage="automation_run"
           title="Start a second one?"
           onClose={close}
           actions={

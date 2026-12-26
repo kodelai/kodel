@@ -23,6 +23,8 @@ const built = await Bun.build({
   banner: "#!/usr/bin/env node",
   define: {
     __KODEL_COMMIT__: JSON.stringify(commit),
+    // Only the release builds say so (`docs/telemetry.md`): a local build sends no usage data.
+    __KODEL_RELEASE__: JSON.stringify(process.env.KODEL_RELEASE === "1"),
     __KODEL_WEB_APP__: readFileSync(webFile, "utf8"),
   },
 });

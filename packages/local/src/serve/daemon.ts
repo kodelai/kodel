@@ -189,7 +189,9 @@ export interface ServeLauncherPort {
     /** The places in `serve.start` of the rules that start this engine: each must name it as committed. */
     rules?: readonly number[];
     /** `command`: the person's command that lifts the refusal, when one does. */
-  }): Promise<{ ok: true; note?: string } | { ok: false; reason: string; command?: string }>;
+  }): Promise<
+    { ok: true; note?: string } | { ok: false; reason: string; command?: string; code?: string }
+  >;
   /**
    * Starts the agent of a run again where the run stands, in a new conversation (`kodel agent restart`'s way): for a run
    * whose agent ended on its engine's limit, once the limit is over (TASK-NBWQ). Absent where a launcher cannot.
@@ -533,6 +535,8 @@ export interface ServeQueueView {
     agent?: string;
     line: string;
     command?: string;
+    /** `blocked`: the launcher's code of the reason, when it has one. */
+    code?: string;
   };
 }
 
@@ -886,7 +890,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     | {
         at: number;
         key: string;
-        result: { ok: true; note?: string } | { ok: false; reason: string; command?: string };
+        result:
+          | { ok: true; note?: string }
+          | { ok: false; reason: string; command?: string; code?: string };
       }
     | undefined;
   /**
@@ -1013,7 +1019,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const key = JSON.stringify([...engines]);
     const at = now();
     if (preflight === undefined || preflight.key !== key || at - preflight.at >= PREFLIGHT_TTL_MS) {
-      let result: { ok: true; note?: string } | { ok: false; reason: string; command?: string } = {
+      let result:
+        | { ok: true; note?: string }
+        | { ok: false; reason: string; command?: string; code?: string } = {
         ok: true,
       };
       const notes: string[] = [];
@@ -2189,7 +2197,12 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           : memory.dead_in_a_row >= DEAD_IN_A_ROW && plan.blocked !== undefined
             ? { kind: "dead", line: plan.blocked }
             : refusal !== undefined
-              ? { kind: "blocked", line: clean(refusal.reason), ...command }
+              ? {
+                  kind: "blocked",
+                  line: clean(refusal.reason),
+                  ...command,
+                  ...(refusal.code === undefined ? {} : { code: refusal.code }),
+                }
               : undefined;
     return {
       tasks: queue?.members.map((m) => m.key) ?? tasks,

@@ -11,7 +11,16 @@
  */
 
 import { createNodeClient } from "@kodel-ai/node-client";
-import { App, ClientContext, type Platform, PlatformContext, ThemeButton } from "@kodel-ai/ui";
+import {
+  App,
+  ClientContext,
+  type Platform,
+  PlatformContext,
+  ThemeButton,
+  UsageFirstRun,
+  usage,
+  useUsage,
+} from "@kodel-ai/ui";
 import { Channel } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -713,11 +722,43 @@ export function Shell() {
               baseUrl: NODE_ORIGIN,
               auth: { kind: "transport" },
               fetch: watchedFetch(fetchNode, watch),
+              observe: usage.observer,
             }),
             watch,
           ),
     [fetchNode, watch],
   );
+
+  // Usage data: the steps of the first run, and what the window shows while no node does.
+  const onboarding = list?.setup.onboarding === true;
+  const { ask, undecided } = useUsage();
+  // Once the first run is on the screen it is not taken away; the question then waits in the left column.
+  const begun = useRef(false);
+  const asks = ask !== undefined && !begun.current;
+  const wasOnboarding = useRef(false);
+  useEffect(() => {
+    if (!onboarding || undecided) return;
+    wasOnboarding.current = true;
+    usage.firstRun();
+    if (!asks) begun.current = true;
+    usage.tracker.screen(asks ? "app_consent" : "app_first_run");
+  }, [onboarding, asks, undecided]);
+  const choosing = list !== undefined && list.current === "";
+  useEffect(() => {
+    if (onboarding || list === undefined) return;
+    if (choosing) usage.tracker.screen("app_choose_node");
+    else if (ready) {
+      if (wasOnboarding.current) usage.step("node_ready");
+      wasOnboarding.current = false;
+    } else if (node.kind === "connecting" || node.kind === "starting")
+      usage.tracker.screen("app_connecting");
+    else if (shownFor === currentId) {
+      usage.returned();
+      usage.tracker.screen("app_node_down");
+      const code = node.kind === "start_failed" || node.kind === "error" ? node.code : node.kind;
+      usage.tracker.errorShown(code === "unreachable" ? "NODE_UNREACHABLE" : code, "node");
+    }
+  }, [onboarding, choosing, ready, node.kind, shownFor, currentId]);
 
   // A window opened to show a node that it has not been told yet (File → New Window, or its node was forgotten).
   if (list !== undefined && list.current === "") {
@@ -735,6 +776,9 @@ export function Shell() {
 
   // The first run: nothing is set up and no node answers here, so the window asks where tasks run.
   if (list?.setup.onboarding) {
+    // Asked before anything is set up; the answer never holds the first run back (`docs/telemetry.md`).
+    if (undecided) return <div class="ws-solo" data-tauri-drag-region />;
+    if (asks) return <UsageFirstRun drag={MAC} />;
     return (
       <Onboarding
         drag={MAC}

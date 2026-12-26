@@ -16,6 +16,15 @@
       "@kodel-ai/plugin-api": ["./packages/plugin-api/src/index.ts"]
     }
   },
-  "include": ["packages/*/src", "packages/*/test", "plugins", "scripts", "tests"],
+  "include": [
+    "packages/*/src",
+    "packages/*/test",
+    "services/*/src",
+    "services/*/scripts",
+    "services/*/test",
+    "plugins",
+    "scripts",
+    "tests"
+  ],
   "exclude": ["packages/ui/src"]
 }

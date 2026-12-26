@@ -35,7 +35,7 @@ import {
 } from "@kodel-ai/pipeline-core/serve";
 import { type ManualLimits, runPlaces } from "./host-limits";
 import { serveWorkerOf } from "./worker-factory";
-import type { WorkerLauncher } from "./worker-launcher";
+import type { PreflightCode, WorkerLauncher } from "./worker-launcher";
 
 /**
  * What a start by hand reads: the `serve.start` rules of the project config, and the limits at the host (the project's
@@ -159,6 +159,8 @@ export type ManualStartResult =
       status: "refused";
       why: ManualRefusalWhy;
       reason: string;
+      /** `not_ready`: what the agent lacks, when it is one of the known reasons. */
+      code?: PreflightCode;
       counts?: ManualWarning["counts"];
       /** Every warning that fired, `why` being the first. */
       warnings?: ManualWarning[];
@@ -342,7 +344,16 @@ async function assess(
     ...(rule === undefined ? {} : { rules: [rule] }),
     ...(effort === undefined ? {} : { effort }),
   });
-  if (!check.ok) return notReady(check.reason);
+  if (!check.ok) {
+    return {
+      ok: false,
+      result: refuse(
+        "not_ready",
+        check.reason,
+        check.code === undefined ? {} : { code: check.code },
+      ),
+    };
+  }
   return {
     ok: true,
     task,

@@ -34,6 +34,7 @@ import { DICTATION_HUMAN_COMMANDS } from "./dictation-command";
 import { plain } from "./plain";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 import { QUEUE_HUMAN_COMMANDS } from "./queue-command";
+import { TELEMETRY_HUMAN_COMMANDS } from "./telemetry/command";
 import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launcher";
 
 /** The tools the worker may use besides its kodel server. `Bash` whole: `dev.yaml` needs tests, git and gh. */
@@ -103,6 +104,9 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   ...CONNECTOR_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...DICTATION_HUMAN_COMMANDS.map((command) => `${command}*`),
+  ...TELEMETRY_HUMAN_COMMANDS.map((command) => `${command}*`),
+  // The desktop app's way to the same answer.
+  "telemetry relay*",
 ];
 
 /**

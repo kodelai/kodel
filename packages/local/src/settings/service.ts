@@ -165,6 +165,7 @@ const VALUE_ORDER: readonly SettingStore[] = [
   "registry",
   "voice",
   "mcp-access",
+  "telemetry",
 ];
 
 /** The conversation a proposal came from: its chain's first session, else its own session. */
@@ -1007,6 +1008,14 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
           continue;
         }
         items.push({ item, given });
+      }
+      // A consent is asked for on its own: accepted among other changes it would not be one.
+      const consents = items.filter((i) => i.item.def.section === "usage").length;
+      if (consents > 0 && consents < items.length) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          "propose usage data on its own: it is the person's consent, not one line among other settings",
+        );
       }
       const current = await readValues(
         ctx,

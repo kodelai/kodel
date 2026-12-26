@@ -1,0 +1,3 @@
+#!/bin/sh
+# Answers with what it was called with and read, so a test sees both.
+printf '{"args":"%s","input":%s}\n' "$*" "$(cat)"

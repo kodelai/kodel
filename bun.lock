@@ -137,6 +137,13 @@
         "preact": "^10.0.0",
       },
     },
+    "services/telemetry": {
+      "name": "@kodel-ai/telemetry",
+      "version": "0.0.0",
+      "dependencies": {
+        "@kodel-ai/node-client": "workspace:*",
+      },
+    },
   },
   "overrides": {
     "@hono/node-server": "^2.1.6",
@@ -179,6 +186,8 @@
     "@kodel-ai/plugin-api": ["@kodel-ai/plugin-api@workspace:packages/plugin-api"],
 
     "@kodel-ai/run-feed": ["@kodel-ai/run-feed@workspace:packages/run-feed"],
+
+    "@kodel-ai/telemetry": ["@kodel-ai/telemetry@workspace:services/telemetry"],
 
     "@kodel-ai/testkit": ["@kodel-ai/testkit@workspace:packages/testkit"],
 
