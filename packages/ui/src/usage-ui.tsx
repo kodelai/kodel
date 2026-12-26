@@ -324,14 +324,14 @@ export function UsageSettingsSection() {
     });
 
   const shownOf = (line: SwitchLine) => draft[line.id] ?? line.on;
-  const changed = lines.filter((l) => valueOf(l) !== l.on);
+  const changed = lines.filter((l) => shownOf(l) !== l.on);
   const save = async () => {
     setBusy(true);
     setError(undefined);
     try {
       for (const line of changed) {
-        if (line.id === "node") await usage.decideNode(valueOf(line));
-        else await usage.decideApp(valueOf(line));
+        if (line.id === "node") await usage.decideNode(shownOf(line));
+        else await usage.decideApp(shownOf(line));
       }
       setDraft({});
       setSaved(true);
@@ -386,7 +386,7 @@ export function UsageSettingsSection() {
                 type="checkbox"
                 class="ws-switch"
                 aria-label={line.label}
-                checked={valueOf(line)}
+                checked={shownOf(line)}
                 // A switch that is on can be turned off whatever blocks it.
                 disabled={busy || (line.blocked !== undefined && !line.on)}
                 onChange={(e) => {
@@ -395,7 +395,7 @@ export function UsageSettingsSection() {
                 }}
               />
               <span class="ws-src">{line.blocked ?? line.note}</span>
-              {line.on && !valueOf(line) ? (
+              {line.on && !shownOf(line) ? (
                 <span class="uc-warn">Stops sending and deletes what was sent under this ID.</span>
               ) : null}
             </Row>

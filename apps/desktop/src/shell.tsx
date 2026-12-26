@@ -731,14 +731,15 @@ export function Shell() {
 
   // Usage data: the steps of the first run, and what the window shows while no node does.
   const onboarding = list?.setup.onboarding === true;
-  const asks = useUsage().ask !== undefined;
+  const { ask, undecided } = useUsage();
+  const asks = ask !== undefined;
   const wasOnboarding = useRef(false);
   useEffect(() => {
-    if (!onboarding) return;
+    if (!onboarding || undecided) return;
     wasOnboarding.current = true;
     usage.firstRun();
     usage.tracker.screen(asks ? "app_consent" : "app_first_run");
-  }, [onboarding, asks]);
+  }, [onboarding, asks, undecided]);
   const choosing = list !== undefined && list.current === "";
   useEffect(() => {
     if (onboarding || list === undefined) return;
@@ -772,6 +773,7 @@ export function Shell() {
   // The first run: nothing is set up and no node answers here, so the window asks where tasks run.
   if (list?.setup.onboarding) {
     // Asked before anything is set up; the answer never holds the first run back (`docs/telemetry.md`).
+    if (undecided) return <div class="ws-solo" data-tauri-drag-region />;
     if (asks) return <UsageFirstRun drag={MAC} />;
     return (
       <Onboarding

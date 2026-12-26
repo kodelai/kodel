@@ -32,6 +32,9 @@ import {
   type UsageState,
 } from "./usage-model";
 
+/** The first run does not wait longer than this for the app's own `kodel`. */
+const HOST_WAIT_MS = 3_000;
+
 export const USAGE_KEY = "kodel.usage";
 
 /** What the desktop app does through its own `kodel`, node or no node. */
@@ -68,6 +71,7 @@ class Usage {
   private first: boolean | undefined;
   private opened = false;
   private agreed = false;
+  private waiting = false;
   private readonly results = new Set<string>();
   private readonly listeners = new Set<() => void>();
 
@@ -110,7 +114,23 @@ class Usage {
       this.agreed = false;
       this.tell();
     });
-    void this.refresh();
+    if (host === undefined) {
+      void this.refresh();
+      return;
+    }
+    this.waiting = true;
+    const settled = () => {
+      if (!this.waiting) return;
+      this.waiting = false;
+      this.tell();
+    };
+    setTimeout(settled, HOST_WAIT_MS);
+    void this.refresh().then(settled);
+  }
+
+  /** The app has not said yet whether to ask, so the first run waits a moment instead of changing under the hand. */
+  get undecided(): boolean {
+    return this.waiting;
   }
 
   /** The node the window shows now, once it answered. */
