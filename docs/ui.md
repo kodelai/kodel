@@ -51,10 +51,13 @@ Below 760 px the workspace shows one screen at a time, after the Claude app; the
 
 - **The home is the board as a list, with the manager's input under it.** A row is two lines, the title and what it
   waits for, with no buttons: a decision is made where the task is read (its panel, the run's feed), not on the row.
-- **☰ opens the left column as a menu over the whole screen:** the projects, the places, the sessions, the node. The
-  bar on top names what the board shows and adds a task.
-- **A panel covers the screen,** one at a time; the others are in its switcher. ‹ goes back, × closes it. Nothing is
-  dragged or resized. Opening a run's feed from a panel closes the panels: the feed takes the screen.
+- **☰ opens the left column as a menu over the whole screen:** the node first, then the projects, the places, the
+  sessions. The bar on top names what the board shows and adds a task.
+- **A panel covers the screen,** one at a time; the others are in its switcher, named by their kind. ‹ goes back, ×
+  closes it. The top bar's ▤ with the count of the open panels switches the screen between them and the centre:
+  pressed (filled) while they are shown; a press slides them away to the right, still open (kept through a reload),
+  and the next one slides them back as they were, as does anything opened from the centre. Nothing is dragged or resized. Opening a run's
+  feed from a panel closes the panels: the feed takes the screen.
 
 ## Forms
 

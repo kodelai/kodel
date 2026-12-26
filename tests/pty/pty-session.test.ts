@@ -261,6 +261,39 @@ describe("a terminal session on a real PTY", () => {
     },
   );
 
+  ptyTest("tA_bye_reaches_a_slow_reader: a client still reading is not cut off", async () => {
+    const w = newWorld();
+    const { id } = await w
+      .adapter()
+      .start(
+        sh(
+          w,
+          "echo ready; read line; head -c 3000000 /dev/zero | tr '\\0' x; echo; echo LAST-LINE; sleep 1; exit 7",
+        ),
+      );
+    const client = await attach(w, id);
+    await client.sees("ready");
+    client.stream.pause();
+    client.input("\r");
+    await until(
+      () => !alive((w.status(id).child as { pid: number }).pid) || undefined,
+      "the program to end",
+    );
+    // reads for a good two seconds: longer than a peer that takes nothing is given
+    const began = Date.now();
+    client.stream.onData(() => {
+      if (Date.now() - began > 2_000) return;
+      client.stream.pause();
+      setTimeout(() => client.stream.resume(), 100);
+    });
+    client.stream.resume();
+    await client.sees("LAST-LINE");
+    await until(() => client.bye, "the end to be told");
+    expect(Date.now() - began).toBeGreaterThan(1_500);
+    expect(client.bye).toEqual({ reason: "exited", exitCode: 7 });
+    expect(client.output.length).toBeGreaterThan(3_000_000);
+  });
+
   ptyTest("tA_pty_reattach_replay", async () => {
     const w = newWorld();
     const { id } = await w.adapter().start(pty(w, ["cat"]));

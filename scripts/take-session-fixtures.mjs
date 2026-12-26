@@ -328,6 +328,20 @@ const MANAGER_TAIL = [
   },
   { type: "task.completed", task: "a5c2e8f41b09d7a36", status: "completed" },
   { type: "turn.started", turn: 4, origin: "engine" },
+  // A file a plugin of the session showed the person (a browser's screenshot), kept with the chat.
+  {
+    type: "files.shared",
+    turn: 4,
+    from: "browser",
+    files: [
+      {
+        id: "0123456789abcdef0123456789abcdef",
+        name: "page-2026-12-24T03-08-41-525Z.png",
+        mime: "image/png",
+        kind: "image",
+      },
+    ],
+  },
 ];
 
 /** Why the sdk part cannot be taken here (its holder binds a unix socket), or `undefined`. */

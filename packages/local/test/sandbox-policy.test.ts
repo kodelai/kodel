@@ -71,6 +71,28 @@ describe("TASK-M4CA disk policy", () => {
     );
   });
 
+  test("skl1b_the_session_skills_folder_is_closed_to_the_agents_writes", () => {
+    const f = fixture();
+    for (const platform of ["darwin", "linux"] as const) {
+      const policy = buildDiskPolicy({
+        platform,
+        stateBase: f.base,
+        homeDir: f.home,
+        area: f.repo,
+      });
+      const skills = join(policy.privateHome, "kodel-skills");
+      // kodel fills it while the session runs: a link the agent swapped in would take kodel's writes elsewhere.
+      expect(policy.readOnly).toContain(skills);
+      // Neither it nor the home that holds it can be renamed aside and made again by the agent.
+      expect(policy.fixed).toContain(policy.privateHome);
+      if (platform === "darwin") expect(buildSeatbeltProfile(policy)).toContain(quoteSbpl(skills));
+      else
+        expect(buildBwrapArgv(policy, { argv: ["true"], cwd: f.repo }).join(" ")).toContain(
+          `--ro-bind-try ${skills} ${skills}`,
+        );
+    }
+  });
+
   test("yx58_claude_keeps_its_temp_files_in_the_private_tmp_not_in_the_closed_tmp", () => {
     const f = fixture();
     const policy = buildDiskPolicy({
@@ -271,14 +293,15 @@ describe("TASK-M4CA disk policy", () => {
       join(f.repo, ".git", "config"),
       join(f.repo, ".git", "commondir"),
       join(f.repo, ".git", "config.worktree"),
+      join(policy.privateHome, "kodel-skills"),
     ]);
     expect(buildSeatbeltProfile(policy)).toContain(
       `(deny file-write* (subpath ${quoteSbpl(join(f.repo, ".git", "hooks"))})`,
     );
     // The `.git` entry and the area itself stay where they are: nothing can be moved aside with them.
-    expect(policy.fixed).toEqual([join(f.repo, ".git"), f.repo]);
+    expect(policy.fixed).toEqual([join(f.repo, ".git"), f.repo, policy.privateHome]);
     expect(buildSeatbeltProfile(policy)).toContain(
-      `(deny file-write* (literal ${quoteSbpl(join(f.repo, ".git"))}) (literal ${quoteSbpl(f.repo)}))`,
+      `(deny file-write* (literal ${quoteSbpl(join(f.repo, ".git"))}) (literal ${quoteSbpl(f.repo)}) (literal ${quoteSbpl(policy.privateHome)}))`,
     );
   });
 

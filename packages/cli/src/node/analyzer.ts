@@ -15,6 +15,7 @@ import {
   type AnalyzerCallInput,
   type AnalyzerCallResult,
   analysisPromptHash,
+  analysisRecordStamp,
   analysisTaskHash,
   analyzeTask,
   appendLedgerLine,
@@ -33,6 +34,7 @@ import {
   type AnalyzerSettings,
   type AnalyzerSettingsPatch,
   analysisIsFresh,
+  DEFAULT_ANALYZER_SETTINGS,
   type LedgerLine,
 } from "@kodel-ai/pipeline-core/analysis";
 
@@ -71,6 +73,8 @@ export interface AnalyzerProject {
   backlog(): Promise<BacklogTask[] | undefined>;
   /** One task as the agent reads it, with when it last changed; `undefined` when it is gone. */
   task(key: string): Promise<(AnalyzedTask & { updatedAt?: string }) | undefined>;
+  /** The project's own redaction (its rules besides kodel's); absent: kodel's alone, as the runner applied it. */
+  redact?: (text: string) => string;
 }
 
 export interface AnalyzerServiceDeps {
@@ -90,7 +94,8 @@ export interface AnalyzerServiceDeps {
 
 /** Why the analyzer of a project does not read by itself now. */
 export interface AnalyzerStop {
-  kind: "broken" | "cap";
+  /** `held`: a person pressed Stop; `cap`: the calls of 24 hours reached the cap (it lifts as they age out). */
+  kind: "broken" | "cap" | "held";
   why: string;
   at: string;
 }
@@ -125,6 +130,8 @@ export interface AnalysisView {
   running?: string;
   /** The tasks a person asked for, still to be read. */
   queued: string[];
+  /** The tasks it will read by itself next, in order. */
+  due: string[];
   stopped?: AnalyzerStop;
   /** Calls of its own in the last 24 hours, and how many it may make. */
   calls_24h: number;
@@ -132,12 +139,25 @@ export interface AnalysisView {
   /** The mean cost of a call, from the ledger; absent until a call said its cost. */
   usd_per_call?: number;
   tasks_unreadable?: boolean;
+  /** The settings on disk cannot be read: these are the defaults, and a save writes over them. */
+  settings_problem?: string;
+}
+
+/** A project the node does not serve (now): the route answers 404, not 500. */
+export class NoSuchProject extends Error {
+  constructor() {
+    super("no such project");
+  }
 }
 
 export interface AnalysisTaskView {
   record?: AnalysisRecord;
   fresh: boolean;
   other_prompt: boolean;
+  /** Being read now. */
+  running: boolean;
+  /** Waits its turn: asked for, or due by itself. */
+  waiting: boolean;
 }
 
 export type AnalysisRequest = { analyze: "all" | string[] } | { settings: AnalyzerSettingsPatch };
@@ -164,7 +184,10 @@ interface Job {
 interface ProjectState {
   manual: string[];
   broken: number;
+  /** Stopped by a person or by a broken engine: lifted only by a person's request or change of the settings. */
   stopped?: AnalyzerStop;
+  /** The cap was said in the log, until the calls fall under it again. */
+  capSaid?: boolean;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -193,6 +216,8 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
   let current: { job: Job; controller: AbortController; done: Promise<void> } | undefined;
   let closed = false;
   let looking: Promise<void> | undefined;
+  /** The project whose request was read last: the next request read is of another one. */
+  let lastManual: string | undefined;
 
   const projectOf = (id: string) => deps.projects().find((p) => p.id === id);
 
@@ -215,31 +240,39 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
     if (!settings.enabled || state.stopped !== undefined) return [];
     const now = deps.now();
     const ledger = await readLedger(deps.base, folder, iso(now - DAY_MS));
+    // A rolling cap, kept by nobody: it lifts by itself as the calls of 24 hours age out.
     const cap = ANALYZER_CAP_FACTOR * settings.ahead;
-    if (autoCalls(ledger, now) >= cap) {
-      state.stopped = {
-        kind: "cap",
-        why: `${cap} calls of its own in 24 hours`,
-        at: iso(now),
-      };
-      deps.log(`${project.id}: the analyzer stopped: ${state.stopped.why}`);
-      deps.changed?.(project.id);
+    const room = cap - autoCalls(ledger, now);
+    if (room <= 0) {
+      if (state.capSaid !== true) {
+        state.capSaid = true;
+        deps.log(`${project.id}: the analyzer waits: ${cap} calls of its own in 24 hours`);
+        deps.changed?.(project.id);
+      }
       return [];
     }
+    state.capSaid = false;
     const backlog = await project.backlog();
     if (backlog === undefined) return [];
+    // The hour of rest of a task follows a call that worked or that failed for the task, not one the engine failed:
+    // that one is over once the engine works.
     const lastCall = new Map<string, number>();
     for (const line of ledger) {
-      if (line.trigger === "auto") lastCall.set(line.key, Date.parse(line.at));
+      if (line.trigger === "auto" && (line.outcome === "done" || line.failure === "task")) {
+        lastCall.set(line.key, Date.parse(line.at));
+      }
     }
+    const going = current?.job.project === project.id ? current.job.key : undefined;
+    const asked = new Set(state.manual);
     const jobs: Job[] = [];
     for (const item of backlog.slice(0, settings.ahead)) {
+      // The task being read writes its own record; one a person asked for is read as theirs.
+      if (item.key === going || asked.has(item.key)) continue;
       // Looked at even in its hour of rest, so the window says a changed task's text is stale.
       const needs = await needsCall(project, folder, item, now);
       if ((lastCall.get(item.key) ?? 0) > now - ANALYZER_COOLDOWN_MS) continue;
-      if (needs) {
-        jobs.push({ project: project.id, key: item.key, trigger: "auto" });
-      }
+      if (needs) jobs.push({ project: project.id, key: item.key, trigger: "auto" });
+      if (jobs.length >= room) break;
     }
     return jobs;
   }
@@ -273,7 +306,8 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
         ...(seen === undefined ? {} : { seen_updated_at: seen }),
       });
       if (record.status === "done" && record.task_hash === hash) return false;
-      if (failedLately) return false;
+      // A task that failed is held a day, unless what the agent reads of it changed since.
+      if (failedLately && record.seen_task_hash === hash) return false;
     }
     return true;
   }
@@ -286,7 +320,12 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
     const task = await project.task(job.key);
     if (task === undefined) return;
     const hash = analysisTaskHash(task);
-    const result = await analyze({
+    if (job.trigger === "auto") {
+      // The list of due tasks is a minute old: a task analyzed since (a person asked for it) is not paid for twice.
+      const now = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, job.key);
+      if (now?.status === "done" && now.task_hash === hash) return;
+    }
+    const raw = await analyze({
       stateBase: deps.base,
       repo: project.root,
       settings,
@@ -295,19 +334,42 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
       ...(deps.sandbox === undefined ? {} : { sandbox: deps.sandbox }),
       signal,
     });
-    if (result.outcome === "stopped") return;
+    const redact = project.redact ?? ((text: string) => text);
+    const result: typeof raw =
+      raw.outcome === "done"
+        ? { ...raw, text: redact(raw.text) }
+        : raw.outcome === "failed"
+          ? { ...raw, problem: redact(raw.problem) }
+          : raw;
     const now = deps.now();
     const at = iso(now);
     const state = stateOf(job.project);
-    const was = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, job.key);
-    // As the Backlog says it (milliseconds made ISO), so the next look compares like with like.
-    const changedMs = task.updatedAt === undefined ? Number.NaN : Date.parse(task.updatedAt);
-    const seen = Number.isNaN(changedMs) ? {} : { seen_updated_at: iso(changedMs) };
     const who = {
       engine: settings.engine,
       ...(settings.model === undefined ? {} : { model: settings.model }),
       ...(settings.effort === undefined ? {} : { effort: settings.effort }),
     };
+    // The ledger first: a call is counted toward the cap and the rest of its task even when the record cannot be
+    // written, and a call stopped halfway is counted too (it was paid for).
+    await appendLedgerLine(deps.base, folder, {
+      v: 1,
+      at,
+      source: ANALYSIS_SOURCE,
+      key: job.key,
+      trigger: job.trigger,
+      outcome: result.outcome,
+      ...(result.outcome === "failed" ? { failure: result.failure } : {}),
+      ...who,
+      ms: result.ms,
+      ...(result.outcome !== "stopped" && result.usage !== undefined
+        ? { usage: result.usage }
+        : {}),
+    });
+    if (result.outcome === "stopped") return;
+    const was = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, job.key);
+    // As the Backlog says it (milliseconds made ISO), so the next look compares like with like.
+    const changedMs = task.updatedAt === undefined ? Number.NaN : Date.parse(task.updatedAt);
+    const seen = Number.isNaN(changedMs) ? {} : { seen_updated_at: iso(changedMs) };
     if (result.outcome === "done") {
       state.broken = 0;
       await writeAnalysisRecord(deps.base, folder, {
@@ -357,40 +419,47 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
         }
       }
     }
-    await appendLedgerLine(deps.base, folder, {
-      v: 1,
-      at,
-      source: ANALYSIS_SOURCE,
-      key: job.key,
-      trigger: job.trigger,
-      outcome: result.outcome,
-      ...(result.outcome === "failed" ? { failure: result.failure } : {}),
-      ...who,
-      ms: result.ms,
-      ...(result.usage === undefined ? {} : { usage: result.usage }),
-    });
   }
 
   /** Starts the next job when none is going. */
   function pump(): void {
     if (closed || current !== undefined) return;
-    // What a person asked for goes first, project by project.
+    // What a person asked for goes first, one task of each project in turn.
     let job: Job | undefined;
-    for (const [id, state] of states) {
-      const key = state.manual.shift();
+    const order = [...states.keys()];
+    const from =
+      lastManual === undefined ? 0 : (order.indexOf(lastManual) + 1) % Math.max(order.length, 1);
+    for (let i = 0; i < order.length && job === undefined; i++) {
+      const id = order[(from + i) % order.length] as string;
+      const key = states.get(id)?.manual.shift();
       if (key !== undefined) {
         job = { project: id, key, trigger: "manual" };
-        break;
+        lastManual = id;
       }
     }
-    // A project whose analyzer stopped keeps no job of its own.
-    due = due.filter((j) => states.get(j.project)?.stopped === undefined);
+    // A project whose analyzer stopped keeps no job of its own, and a task a person asked for is theirs.
+    due = due.filter(
+      (j) =>
+        states.get(j.project)?.stopped === undefined &&
+        !(states.get(j.project)?.manual.includes(j.key) ?? false) &&
+        !(job !== undefined && job.project === j.project && job.key === j.key),
+    );
     job ??= due.shift();
     if (job === undefined) return;
     const controller = new AbortController();
     const taken = job;
     const done = runJob(taken, controller.signal)
       .catch((error: unknown) => {
+        // Counted as a broken call: what cannot be written must not be tried again every minute.
+        const state = stateOf(taken.project);
+        state.broken += 1;
+        if (state.broken >= ANALYZER_BROKEN_IN_A_ROW && state.stopped === undefined) {
+          state.stopped = {
+            kind: "broken",
+            why: "its records cannot be written",
+            at: iso(deps.now()),
+          };
+        }
         deps.log(
           `${taken.project}: the analysis of ${taken.key} failed: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -432,11 +501,36 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
   const timer = setInterval(() => void tick(), deps.tickMs ?? ANALYZER_TICK_MS);
   timer.unref?.();
 
+  /** The records the window was shown, by project and key, with the stamp of their file: read again only when written. */
+  const shown = new Map<string, { stamp: string; record: AnalysisRecord }>();
+  async function recordFor(
+    id: string,
+    folder: string,
+    key: string,
+  ): Promise<AnalysisRecord | undefined> {
+    const stamp = await analysisRecordStamp(deps.base, folder, ANALYSIS_SOURCE, key);
+    const at = `${id}\0${key}`;
+    if (stamp === undefined) {
+      shown.delete(at);
+      return undefined;
+    }
+    const hit = shown.get(at);
+    if (hit !== undefined && hit.stamp === stamp) return hit.record;
+    const record = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, key);
+    if (record === undefined) shown.delete(at);
+    else shown.set(at, { stamp, record });
+    return record;
+  }
+
   async function view(id: string): Promise<AnalysisView> {
     const project = projectOf(id);
-    if (project === undefined) throw new Error("no such project");
+    if (project === undefined) throw new NoSuchProject();
     const folder = await project.folder();
-    const settings = await readAnalyzerSettings(deps.base, folder);
+    let settingsProblem: string | undefined;
+    const settings = await readAnalyzerSettings(deps.base, folder).catch((error: unknown) => {
+      settingsProblem = error instanceof Error ? error.message : String(error);
+      return { ...DEFAULT_ANALYZER_SETTINGS };
+    });
     const state = stateOf(id);
     const now = deps.now();
     const ledger = await readLedger(deps.base, folder, iso(now - DAY_MS));
@@ -448,7 +542,7 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
     let none = 0;
     for (const [index, item] of (backlog ?? []).entries()) {
       const window = index < settings.ahead;
-      const record = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, item.key);
+      const record = await recordFor(id, folder, item.key);
       if (record === undefined) {
         none += 1;
         marks.push({ key: item.key, status: "none", window });
@@ -496,7 +590,18 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
       marks,
       ...(current?.job.project === id ? { running: current.job.key } : {}),
       queued: [...state.manual],
-      ...(state.stopped === undefined ? {} : { stopped: state.stopped }),
+      due: due.filter((j) => j.project === id).map((j) => j.key),
+      ...(state.stopped !== undefined
+        ? { stopped: state.stopped }
+        : settings.enabled && autoCalls(ledger, now) >= ANALYZER_CAP_FACTOR * settings.ahead
+          ? {
+              stopped: {
+                kind: "cap" as const,
+                why: `${ANALYZER_CAP_FACTOR * settings.ahead} calls of its own in 24 hours; it goes on as they age out`,
+                at: iso(now),
+              },
+            }
+          : {}),
       calls_24h: autoCalls(ledger, now),
       cap: ANALYZER_CAP_FACTOR * settings.ahead,
       ...(priced.length === 0
@@ -508,6 +613,7 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
               ) / 1e4,
           }),
       ...(backlog === undefined ? { tasks_unreadable: true } : {}),
+      ...(settingsProblem === undefined ? {} : { settings_problem: settingsProblem }),
     };
   }
 
@@ -515,7 +621,7 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
     view,
     async task(id, key) {
       const project = projectOf(id);
-      if (project === undefined) throw new Error("no such project");
+      if (project === undefined) throw new NoSuchProject();
       const folder = await project.folder();
       const record = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, key);
       const settings = await readAnalyzerSettings(deps.base, folder);
@@ -525,11 +631,14 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
         other_prompt:
           record?.prompt_hash !== undefined &&
           record.prompt_hash !== analysisPromptHash(settings.prompt),
+        running: current?.job.project === id && current.job.key === key,
+        waiting:
+          stateOf(id).manual.includes(key) || due.some((j) => j.project === id && j.key === key),
       };
     },
     async request(id, request, by) {
       const project = projectOf(id);
-      if (project === undefined) throw new Error("no such project");
+      if (project === undefined) throw new NoSuchProject();
       const state = stateOf(id);
       if ("settings" in request) {
         await setAnalyzerSettings(
@@ -548,7 +657,28 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
       }
       let keys: string[];
       if (request.analyze === "all") {
-        keys = ((await project.backlog()) ?? []).map((t) => t.key);
+        // Every task of the Backlog that has no fresh text; one that is analyzed is asked for by its key.
+        const folder = await project.folder();
+        keys = [];
+        for (const t of (await project.backlog()) ?? []) {
+          const record = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, t.key);
+          if (record === undefined || !analysisIsFresh(record)) {
+            keys.push(t.key);
+            continue;
+          }
+          const seen = t.changedAt === undefined ? undefined : iso(t.changedAt);
+          if (seen === undefined || record.seen_updated_at === seen) continue;
+          // Changed in its tracker (a label, a comment): read again only if what the agent reads of it changed.
+          const task = await project.task(t.key);
+          if (task === undefined) continue;
+          const hash = analysisTaskHash(task);
+          await writeAnalysisRecord(deps.base, folder, {
+            ...record,
+            seen_task_hash: hash,
+            seen_updated_at: seen,
+          });
+          if (hash !== record.task_hash) keys.push(t.key);
+        }
       } else {
         // A task outside the Backlog too (one in the Queue, say): the call reads it if it is there.
         keys = request.analyze;
@@ -565,6 +695,8 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
     },
     async stop(id) {
       const state = stateOf(id);
+      // Held until the person asks again or changes the settings: else the next look would start it again.
+      state.stopped = { kind: "held", why: "a person stopped it", at: iso(deps.now()) };
       state.manual = [];
       due = due.filter((j) => j.project !== id);
       if (current?.job.project === id) {

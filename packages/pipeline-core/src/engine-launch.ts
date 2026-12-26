@@ -6,7 +6,7 @@
  * Never twice: one open record per run (`RunState.engineSession`) is written before `start()`, and an
  * outcome that cannot be proven fails the attempt as "unknown", which only a person's `resume` passes.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { Feedback, GateComments } from "./run";
 import type { SessionErrorCode, SessionStatus } from "./session";
 

@@ -8,7 +8,7 @@
 import type { AnswerCheck, DecisionOutcome, QuestionAnswerInput } from "@kodel-ai/node-client";
 import {
   completeAnswers,
-  type DecidedVia,
+  type Decider,
   type Decision,
   type RunState,
   type Visit,
@@ -24,7 +24,7 @@ export interface AnswerRun {
     question: string;
     reply?: string;
     answers: { question: string; option?: string; other?: string }[];
-    source?: DecidedVia;
+    source?: Decider;
   }): Promise<Decision>;
 }
 
@@ -34,7 +34,7 @@ export interface AnswerSource {
 
 /** An answer as the page sends it; `source` is set by the node's local socket, never by the page. */
 export interface AnswerRequest extends QuestionAnswerInput {
-  source?: DecidedVia;
+  source?: Decider;
 }
 
 export interface AnswerTools {

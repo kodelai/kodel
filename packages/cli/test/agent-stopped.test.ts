@@ -250,14 +250,14 @@ describe("agent stopped: the run's feed", () => {
     ],
     edges: [],
   };
-  const feed = (now: number, events: SessionEvent[]) =>
+  const feed = (now: number, events: SessionEvent[], node: Record<string, unknown> = {}) =>
     buildRunFeed({
       runId: RUN,
       project: "p",
       state,
       journal: [...journal, record("step_served", 3, ENTERED + 500, { node: "plan", attempt: 2 })],
       spec: spec as never,
-      next: { node: {} } as unknown as NextStep,
+      next: { node } as unknown as NextStep,
       records: [
         {
           record: { id: "a_000000001_fake", name: `kw-${RUN}`, started: NOW - 120_000, live: true },
@@ -281,6 +281,18 @@ describe("agent stopped: the run's feed", () => {
     );
     // Within the grace the step still runs.
     expect(idleAgentStep(feed(NOW - 20_000, events))).toBeNull();
+  });
+
+  test("psjr_no_stop_is_marked_while_a_change_of_the_pipeline_waits", () => {
+    const events = [
+      turn("turn.started", 1, ENTERED + 1_000),
+      turn("turn.completed", 1, NOW - 30_000),
+    ];
+    const change = { changes: [], redo: [], standing: "", apply: "kodel pipeline changes apply" };
+    expect(idleAgentStep(feed(NOW, events, { pipeline_change: change }))).toBeNull();
+    // A refused change holds nothing: the agent did stop.
+    const refused = feed(NOW, events, { pipeline_change: { ...change, refused: "no" } });
+    expect(idleAgentStep(refused)?.slug).toBe("plan");
   });
 });
 
@@ -313,5 +325,75 @@ describe("agent stopped: what the watch reads of a session", () => {
     // An inbox row of it is worded as waiting, not as an agent that does not move.
     expect(inboxKindOf("worker_not_moving", "agent_stopped")).toMatchObject({ tone: "waiting" });
     expect(inboxKindOf("worker_not_moving", "since_decision").label).toBe("Agent not moving");
+  });
+});
+
+// ── TASK-S8RK: an intervention in any branch of a fork ───────────────────────
+
+describe("s8rk_ agent stopped: not while a person intervenes in any branch", () => {
+  // The answer hands out "plan"; the person intervenes in "review", another branch of the fork.
+  const forked = {
+    ...state,
+    active: [
+      { node: "plan", attempt: 2, phase: "agent" },
+      {
+        node: "review",
+        attempt: 1,
+        phase: "agent",
+        intervention: { reason: "fix the typo", at: ENTERED },
+      },
+    ],
+  } as unknown as RunState;
+  const events = [
+    turn("turn.started", 1, ENTERED + 1_000),
+    turn("turn.completed", 1, NOW - 30_000),
+  ];
+
+  test("s8rk_the_list_of_runs_marks_no_stop_while_intervening", async () => {
+    const node = { node: { slug: "plan" } } as unknown as NextStep;
+    const src = source(node);
+    const forkSource: SessionSource = {
+      ...src,
+      runSummaries: async () =>
+        (await src.runSummaries()).map((s) => ({ ...s, state: forked })) as never,
+    };
+    const { sessions } = await loadSessions(forkSource, NOW, agents(NOW - 30_000));
+    expect(sessions[0]?.agentStopped).toBeUndefined();
+    expect(sessions[0]?.intervention).toMatchObject({ node: "review", reason: "fix the typo" });
+  });
+
+  test("s8rk_the_feed_marks_no_stop_while_intervening", () => {
+    const run = buildRunFeed({
+      runId: RUN,
+      project: "p",
+      state: forked,
+      journal: [...journal, record("step_served", 3, ENTERED + 500, { node: "plan", attempt: 2 })],
+      spec: {
+        version: "1",
+        name: "dev",
+        entry: "plan",
+        nodes: [
+          {
+            slug: "plan",
+            kind: "agent",
+            max_consecutive_failures: 3,
+            max_attempts: 10,
+            on_fail: "failed",
+            checks: [],
+            params: { prompt: "Plan it." },
+          },
+        ],
+        edges: [],
+      } as never,
+      next: { node: { slug: "plan" } } as unknown as NextStep,
+      records: [
+        {
+          record: { id: "a_000000001_fake", name: `kw-${RUN}`, started: NOW - 120_000, live: true },
+          events,
+        },
+      ],
+      now: NOW,
+    }).answer.run;
+    expect(idleAgentStep(run)).toBeNull();
   });
 });

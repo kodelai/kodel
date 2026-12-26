@@ -14,7 +14,7 @@ import { copyFile, lstat, mkdir, open, readdir, readFile, rename, rm } from "nod
 import { join } from "node:path";
 import { proposalNameProblem } from "@kodel-ai/pipeline-core";
 import type { PipelineStore } from "@kodel-ai/pipeline-core/node";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { withDirLock } from "./dir-lock";
 import { nodeProjectOfFolder } from "./node-roots";
 import { nodeHome, type ProjectHome, projectHome, readProjectSettings } from "./project-settings";

@@ -45,6 +45,31 @@ const refusal = (fn: () => unknown): KodelError => {
   throw new Error("expected a refusal");
 };
 
+describe("e2e_f20 the start of a run that met an earlier run's work", () => {
+  test("e2e_f20_run_started_keeps_earlier_work_and_earlier_merged_through_the_codec", () => {
+    const base = "a".repeat(40);
+    for (const event of [
+      { workdirNote: "goes on with the work of an earlier run", earlierWork: true },
+      { workdirNote: "main already holds it (merged)", earlierMerged: true },
+    ]) {
+      const result = decide(
+        spec,
+        undefined,
+        { type: "start", runId: "r_x", task: "t", specHash: "h", baseCommit: base, ...event },
+        1_000,
+      );
+      if (!result.ok) throw result.error;
+      const record = result.journal.find((r) => r.event === "run_started");
+      if (record === undefined) throw new Error("no run_started");
+      const raw = JSON.parse(JSON.stringify(encodeJournalRecord(record)));
+      expect(raw.workdir_note).toBe(event.workdirNote);
+      expect(raw.earlier_work).toBe(event.earlierWork);
+      expect(raw.earlier_merged).toBe(event.earlierMerged);
+      expect(encodeJournalRecord(decodeJournalRecord(raw))).toEqual(raw);
+    }
+  });
+});
+
 describe("review_v3 the state of a run", () => {
   test("review_v3_a_state_written_by_the_engine_reads_back_equal", () => {
     const { state, raw } = started();

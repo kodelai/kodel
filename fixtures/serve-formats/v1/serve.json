@@ -14,7 +14,7 @@
   "counts": {
     "workers": 0,
     "max_workers": 1,
-    "runs": 0,
-    "max_runs": 1
+    "waiting": 0,
+    "max_open": 1
   }
 }

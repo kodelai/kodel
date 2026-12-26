@@ -407,7 +407,8 @@ describe("projects from the window (AC-14)", () => {
         "without `--url`",
         "`POST /v1/pair/code`",
         "`kodel project add|rm|pause|resume`",
-        "`POST /v1/projects/<project>/settings`",
+        "`POST /v1/projects/<project>/task-sources`",
+        "`POST /v1/projects/<project>/serve-start`",
         "`GET /v1/projects/<project>/settings`",
         "It never touches the project's config or",
       ],
@@ -438,7 +439,7 @@ describe("projects from the window (AC-14)", () => {
       "docs/mcp-roles.md": ["are changed only by the person"],
       "docs/decisions.md": ["are changed only by the person, never by an agent's tool"],
       "AGENTS.md": [
-        "Eight calls of the node's API are the person's commands",
+        "Nine calls of the node's API are the person's commands",
         "never use a device's credential",
         "Never pause or resume a queue yourself",
         "the socket and these calls are not for the agent",

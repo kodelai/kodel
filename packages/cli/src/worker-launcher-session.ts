@@ -3,9 +3,10 @@
  * (`agent-profiles.ts`), started the way the profile's `worker:` key says (in a terminal of its own, or
  * as a print process), held by a kodel session record named `kw-<run>` (`kw-<run>-d<seq>` after a
  * decision). Nothing switches between the two by itself: where the chosen one cannot run the start is
- * refused. The records are read
- * through this binary as a child (`kodel agent ls --json`, `kodel agent logs`), because the adapter's
- * `list()` is synchronous and asks the process table; starting and stopping go through the adapter.
+ * refused. The records of one run are read in this process (the adapter's `listNamedFrom`, TASK-PGNM);
+ * the records of several runs and the logs through this binary as a child (`kodel agent ls --json`,
+ * `kodel agent logs`), because the adapter's `list()` is synchronous and asks the process table;
+ * starting and stopping go through the adapter.
  * Everything with a side effect is injected, so the tests run it with fakes.
  */
 
@@ -18,6 +19,7 @@ import {
   engineSignedIn,
   engineStartEnv,
   OPENCODE_EFFORT_NEEDS_MODEL,
+  privateHomeFor,
   ruleEngineProblem,
   terminalEffort,
   type UnattendedEngines,
@@ -29,6 +31,7 @@ import type {
   Effort,
   SandboxSettings,
   SessionAdapter,
+  SessionAttachment,
   SessionListEntry,
   SessionState,
   SessionWorker,
@@ -37,7 +40,9 @@ import type {
   StopVia,
 } from "@kodel-ai/pipeline-core";
 import {
+  AUTOMATION_TOOLS,
   agentProblem,
+  BUILD_TEXT_PATTERN,
   effortProblem,
   isLocalSessionId,
   type RedactRule,
@@ -45,6 +50,8 @@ import {
   SessionError,
   stoppedByPerson,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
+import { agentToolName } from "@kodel-ai/pipeline-core/plugins";
 import { ENDED_BY_SIGNAL, HOST_DRIVES_NOTE } from "@kodel-ai/pipeline-core/serve";
 import { stateLabel } from "./agent-commands";
 import {
@@ -63,6 +70,7 @@ import { type Exec, type WorkerRecord, workerWatchArgv, workerWatchEnv } from ".
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
 import { sessionIdleStopMs } from "./session-idle";
+import { projectSkills } from "./skills";
 import {
   type AskInput,
   type ContinueSessionInput,
@@ -161,7 +169,7 @@ export interface SessionLauncherDeps {
    * block), and then nothing is spawned: a worker whose server would not start has no kodel tool.
    */
   servedTools: readonly string[] | (() => Promise<readonly string[]>);
-  /** The connectors' tools of the project (`<connector>__<tool>`), approved and granted (TASK-YX58). */
+  /** The tools of the project's plugins and connectors (`<plugin>__<tool>`, `mcp_<id>__<tool>`), approved and granted (TASK-YX58). */
   connectorTools?: () => Promise<readonly string[]>;
   /** Finds a program on PATH. */
   which: (name: string) => Promise<string | undefined>;
@@ -234,6 +242,7 @@ function parseAgent(raw: unknown): SessionListEntry["agent"] {
     ...(typeof agent.resumes === "string" ? { resumes: agent.resumes } : {}),
     ...(agent.driver === "host" ? { driver: "host" as const } : {}),
     ...(typeof agent.effort === "string" ? { effort: agent.effort as Effort } : {}),
+    ...(agent.automation === undefined ? {} : { automation: agent.automation as AutomationRef }),
   };
 }
 
@@ -261,6 +270,9 @@ export function parseEntry(raw: unknown): SessionListEntry | undefined {
   if (raw.status.childAlive === true) status.childAlive = true;
   if (typeof raw.status.since === "number") status.since = raw.status.since;
   if (typeof raw.status.lastOutputAt === "number") status.lastOutputAt = raw.status.lastOutputAt;
+  if (typeof raw.status.build === "string" && BUILD_TEXT_PATTERN.test(raw.status.build)) {
+    status.build = raw.status.build;
+  }
   if (
     raw.status.group === "unread" ||
     raw.status.group === "stranger" ||
@@ -411,6 +423,7 @@ export function workerStatusOf(
       ? { hostDriven: true as const }
       : {}),
     ...(!unknown && entry.agent?.effort !== undefined ? { effort: entry.agent.effort } : {}),
+    ...(unknown || entry.status.build === undefined ? {} : { build: entry.status.build }),
   };
 }
 
@@ -470,11 +483,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   const defaultOwn = profile;
   const ptyProbe = deps.ptyProbe ?? probePty;
   const stateDir = deps.environment.KODEL_STATE_DIR;
+  const node = deps.environment.KODEL_NODE;
   const server = {
     exec: deps.self.exec,
     args: deps.self.args,
     root: deps.root,
     ...(stateDir === undefined || stateDir === "" ? {} : { stateDir }),
+    ...(node === undefined || node === "" ? {} : { node }),
   };
   const served = async (): Promise<readonly string[]> =>
     typeof deps.servedTools === "function" ? deps.servedTools() : deps.servedTools;
@@ -531,10 +546,27 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     return parsed.map(parseEntry).filter((e): e is SessionListEntry => e !== undefined);
   };
 
+  /**
+   * The records of one run, read in this process when the adapter can list by a name's beginning: only that run's
+   * few records are judged (the process table at most once, and only for a holder that is gone), where a child would
+   * start a whole kodel to list every session. Read as the child's output is, so the answer is the same.
+   */
+  const listOfRun = (runId: string): Promise<SessionListEntry[]> | undefined => {
+    const adapter: SessionAdapter & {
+      listNamedFrom?: (prefix: string) => Promise<SessionListEntry[]>;
+    } = deps.adapter;
+    if (typeof adapter.listNamedFrom !== "function") return undefined;
+    return adapter
+      .listNamedFrom(workerNameOf(runId))
+      .then((rows) => rows.map(parseEntry).filter((e): e is SessionListEntry => e !== undefined));
+  };
+
   const statuses = async (runIds: readonly string[]): Promise<Map<string, WorkerStatus>> => {
     const wanted = new Set(runIds);
     const byRun = new Map<string, SessionListEntry[]>();
-    for (const entry of await listAll()) {
+    const [only] = wanted;
+    const ofRun = wanted.size === 1 && only !== undefined ? listOfRun(only) : undefined;
+    for (const entry of await (ofRun ?? listAll())) {
       const run = entry.name === undefined ? undefined : workerRunOf(entry.name)?.runId;
       if (run === undefined || !wanted.has(run)) continue;
       byRun.set(run, [...(byRun.get(run) ?? []), entry]);
@@ -650,6 +682,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     personFirst?: boolean;
     /** What the feed shows of that first message, when the prompt wraps the person's words. */
     personText?: string;
+    /** The person's files of that first message (a continued conversation), given as they are with any message. */
+    files?: SessionAttachment[];
     worker?: SessionWorker;
     /** The finished session whose name this one takes (a continued conversation). */
     takeName?: string;
@@ -657,15 +691,16 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     driver?: "host";
     /** How hard it reasons: given in every mechanism and kept in its record (PSCR-C1). */
     effort?: Effort;
+    /** The start of an automation it works: in its server's command and in its record. */
+    automation?: AutomationRef;
   }) => {
     const { profile: p, mechanism, settings, conversation, effort } = input;
     // The connectors' tools the project's server may serve (TASK-YX58): the server lists only those of the run's
     // steps and checks every call; an engine with an allow list must still name them.
     const connectorNames = (await deps.connectorTools?.().catch(() => [])) ?? [];
+    const more = [...connectorNames, ...(input.automation === undefined ? [] : AUTOMATION_TOOLS)];
     const allowed =
-      connectorNames.length === 0
-        ? input.allowed
-        : [...new Set([...input.allowed, ...p.allowlist(connectorNames)])];
+      more.length === 0 ? input.allowed : [...new Set([...input.allowed, ...p.allowlist(more)])];
     const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
     const effortRefused = startEffortProblem(p, mechanism, settings, effort);
@@ -692,7 +727,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       : manual !== undefined
         ? {
             ...partsOf(p, mechanism),
-            mcpConfig: p.mcpConfig({ ...server, manual, ...(sdk ? { decideInWindow: true } : {}) }),
+            mcpConfig: p.mcpConfig({
+              ...server,
+              manual,
+              ...(sdk ? { decideInWindow: true } : {}),
+              ...(input.automation === undefined ? {} : { automation: input.automation }),
+            }),
           }
         : partsOf(p, mechanism, runServer);
     const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
@@ -720,12 +760,17 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
     const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
-    // A workspace the node made keeps the sandbox of its template (TASK-WS).
+    // A workspace the node made keeps the blocks of its setup (TASK-WS, TASK-8K3T); the mode is the node's.
     const sandbox =
       nodeSandbox === undefined
         ? undefined
-        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox);
+        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox, deps.environment);
     const boxed = sandbox !== undefined && sandbox.mode !== "none";
+    // A session with no run gets the project's skills its engine's way (`docs/skills.md`, "Sessions"); a run's agent
+    // gets its step's skills with each step instead. The folder is in the session's private home, which its sandbox
+    // opens, and is filled again at every start.
+    const skills =
+      sdk && input.runId === undefined ? await sessionSkills(deps, input, p.name) : undefined;
     if (boxed && !sdk) {
       throw new Error(
         `the agent's command was not started: the sandbox (executor.sandbox.mode: ${sandbox.mode}) runs sdk agents only, and this start asks for a ${mechanism} one; set the engine's worker to sdk, or the sandbox mode to none`,
@@ -776,8 +821,22 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                     : { session: id }),
                 ...(input.personFirst === true ? { person_first: true } : {}),
                 ...(input.personText === undefined ? {} : { personText: input.personText }),
+                ...(input.files === undefined || input.files.length === 0
+                  ? {}
+                  : { files: input.files }),
                 // kodel's server runs in the holder, outside the engine and its sandbox (TASK-M4CA).
                 mcp: workerMcpServerOf(mcpConfig),
+                ...(skills === undefined ? {} : { skills }),
+                // A session started by hand has a chat: what its plugins show the person is kept with it.
+                ...(input.runId === undefined &&
+                /^kx-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.name)
+                  ? {
+                      agent_files: {
+                        root: join(deps.stateBase, "chat-files"),
+                        wid: input.name.slice(3),
+                      },
+                    }
+                  : {}),
                 // A session with no run waits for a person: idle, it frees its process, and a message continues it.
                 ...(input.runId === undefined
                   ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }
@@ -813,6 +872,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
           ...(hostDrives ? { driver: "host" as const } : {}),
           ...(effort === undefined ? {} : { effort }),
+          ...(input.automation === undefined ? {} : { automation: input.automation }),
         },
       },
       input.takeName === undefined ? undefined : { takeName: input.takeName },
@@ -1040,8 +1100,10 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       name: workerSessionNameOf(input.wid),
       workdir: input.workdir,
       prompt: input.text,
+      ...(input.files === undefined ? {} : { files: input.files }),
       mechanism,
-      settings: input.settings,
+      settings:
+        input.model === undefined ? input.settings : { ...input.settings, model: input.model },
       allowed,
       conversation:
         p.namesConversation === true
@@ -1051,7 +1113,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       personFirst: true,
       worker: input.worker,
-      ...effortFrom(undefined, input.settings),
+      ...effortFrom(input.effort, input.settings),
+      ...(input.automation === undefined ? {} : { automation: input.automation }),
     });
   };
 
@@ -1083,6 +1146,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       name: workerSessionNameOf(input.wid),
       workdir: input.workdir,
       prompt: input.text,
+      ...(input.shown === undefined ? {} : { personText: input.shown }),
+      ...(input.files === undefined ? {} : { files: input.files }),
       mechanism: "sdk",
       settings:
         input.model === undefined ? found.settings : { ...found.settings, model: input.model },
@@ -1094,6 +1159,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       worker: input.worker,
       takeName: input.previous.id,
       ...effortFrom(input.effort, found.settings),
+      ...(input.automation === undefined ? {} : { automation: input.automation }),
     });
   };
 
@@ -1140,13 +1206,42 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
       return refuse(`${program} was not found on PATH`);
     }
-    const tooOld = await sdkVersionProblem(profile, mechanism, program, deps.exec);
+    // Nobody waits on an unattended start's answer to a probe made a moment ago (the node's readiness has just
+    // asked the same): it is taken as it was. A start a person watches asks again.
+    const probeWith = input.unattended === true ? keptProbes(deps.exec) : deps.exec;
+    const [tooOld, auth] = await Promise.all([
+      sdkVersionProblem(profile, mechanism, program, probeWith),
+      profile.authProbe(probeWith, deps.clock, deps.probeTimeoutMs),
+    ]);
     if (tooOld !== undefined) return refuse(tooOld);
-    const auth = await profile.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
     if (auth.known && !auth.loggedIn) {
       return refuse(
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
       );
+    }
+    // An agent in the sandbox signs in with what the person gave it there (`kodel agent login`): without it the start
+    // would make a run and leave it with no agent, so no run is made at all.
+    const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    if (
+      nodeSandbox !== undefined &&
+      nodeSandbox.mode !== "none" &&
+      mechanism === "sdk" &&
+      profile.name !== "opencode"
+    ) {
+      const env = {
+        ...profile.env(deps.environment),
+        ...engineStartEnv(deps.stateBase, profile.name),
+      };
+      if (!engineSignedIn(deps.stateBase, profile.name, env)) {
+        // The command goes as a field of its own: the window copies that, never a piece of the sentence.
+        return {
+          ok: false,
+          reason: `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
+          ...(/^[a-z0-9-]+$/.test(profile.name)
+            ? { command: `kodel agent login ${profile.name}` }
+            : {}),
+        };
+      }
     }
     if (!input.taskLink && input.noTask !== true) {
       return refuse("tasks.on_run.mode is disabled, or the tracker cannot attach runs");
@@ -1272,6 +1367,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       const latest = await latestOf(runId);
       return (await deps.adapter.tail(latest.id, bytes, "both")).text;
     },
+    async feed(runId, id) {
+      const latest = await latestOf(runId);
+      if (latest.id !== id || latest.mode !== "sdk" || deps.adapter.feed === undefined) {
+        return undefined;
+      }
+      return deps.adapter.feed(id, 0);
+    },
     async stop(runId, via) {
       // Read again, not from the cache: a resume by the daemon may have made a newer record since.
       const latest = (await statuses([runId])).get(runId);
@@ -1345,6 +1447,39 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   };
 }
 
+/** How long an answer of an engine's own probe (`--version`, its sign-in status) is shared (`keptProbes`). */
+export const PROBE_KEPT_MS = 10_000;
+
+const probeAnswers = new WeakMap<Exec, Map<string, { at: number; answer: ReturnType<Exec> }>>();
+
+/**
+ * `exec` for the engines' read-only probes, with an answer shared for `PROBE_KEPT_MS` by every caller that runs the
+ * same command through the same `exec` (TASK-PGNM): the node's readiness asks each engine once for the machine and
+ * again in every project's preflight. A call with its own environment or folder, an answer that failed, came late
+ * or did not exit 0, is never shared. `now` is for a test of it alone: the callers that share answers all read the real clock.
+ */
+export function keptProbes(exec: Exec, now: () => number = Date.now): Exec {
+  return (file, args, options) => {
+    if (options.env !== undefined || options.cwd !== undefined) return exec(file, args, options);
+    const kept = probeAnswers.get(exec) ?? new Map();
+    probeAnswers.set(exec, kept);
+    const key = JSON.stringify([file, args]);
+    const found = kept.get(key);
+    if (found !== undefined && now() - found.at < PROBE_KEPT_MS) return found.answer;
+    const answer = exec(file, args, options);
+    const entry = { at: now(), answer };
+    kept.set(key, entry);
+    const forget = () => {
+      if (kept.get(key) === entry) kept.delete(key);
+    };
+    // Only a clean answer is shared: a refusal (not signed in, an error) is asked again, so a fix is seen at once.
+    answer.then((result) => {
+      if (result.code !== 0) forget();
+    }, forget);
+    return answer;
+  };
+}
+
 /**
  * Why the engine is too old for a worker of `worker: sdk`, or nothing: its `--version` is older than the profile's
  * `sdkMinVersion`. A version it does not print, or that cannot be read, lets the start go on.
@@ -1362,4 +1497,32 @@ export async function sdkVersionProblem(
     printed === undefined ? undefined : /\d+\.\d+(?:\.\d+)?/.exec(printed.stdout)?.[0];
   if (version === undefined || versionOlder(version, min.version) !== true) return undefined;
   return `${profile.name} ${version} is older than ${min.version}, which a background agent (worker: sdk) needs: run \`${min.update}\` on the node`;
+}
+
+/** The skills of a worker session with no run: the worker's catalog of the project, in the session's own folder. */
+async function sessionSkills(
+  deps: { root: string; stateBase: string; environment: Record<string, string | undefined> },
+  input: { workdir: string; name: string },
+  engine: string,
+): Promise<{ dir: string; personal: boolean; record?: string } | undefined> {
+  const skills = projectSkills({ root: deps.root, env: deps.environment });
+  if (skills === undefined) return undefined;
+  try {
+    const { dir, record } = await skills.writeSessionCatalog(
+      privateHomeFor(deps.stateBase, input.workdir),
+      input.name,
+      "worker",
+      (plugin, tool) => agentToolName(engine, plugin, tool),
+      false,
+      engine,
+    );
+    return {
+      dir,
+      personal: (await skills.settings()).personal,
+      ...(record === undefined ? {} : { record }),
+    };
+  } catch {
+    // A session starts without kodel's skills rather than not at all; its own engine's are still there.
+    return undefined;
+  }
 }

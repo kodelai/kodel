@@ -176,6 +176,7 @@ export function statusOf(entries: readonly SessionListEntry[]): ServeWorkerView 
     started: Number.parseInt(entry.id.slice(2, 11), 36),
     ...(entry.status.since === undefined ? {} : { since: entry.status.since }),
     ...(entry.status.lastOutputAt === undefined ? {} : { lastOutputAt: entry.status.lastOutputAt }),
+    ...(entry.status.build === undefined ? {} : { build: entry.status.build }),
     resumed: [],
     resumes: 0,
   };

@@ -4,9 +4,17 @@
  * node's manager server (`kodel mcp --role manager --node --session-required`), and every tool it can call is
  * named in the allow list (`mcp__kodel__<tool>`). The program that runs it is the same `claude` of the worker.
  */
+
 import { type Effort, MANAGER_NODE_RULES } from "@kodel-ai/pipeline-core";
+import { type AutomationRef, automationRefText } from "@kodel-ai/pipeline-core/automations";
 import type { ProfileWorkerArgv } from "./agent-profiles";
-import { sdkWorkerArgv, WORKER_DENIED, workerArgvProblem } from "./claude-worker";
+import {
+  KODEL_SERVER_RULE,
+  kodelAllowlist,
+  sdkWorkerArgv,
+  WORKER_DENIED,
+  workerArgvProblem,
+} from "./claude-worker";
 
 /** The built-in tools of claude, denied as a second layer beside `--tools ""`. */
 export const MANAGER_DENIED_BUILTINS = [
@@ -30,6 +38,8 @@ export interface ManagerMcpInput {
   args: readonly string[];
   /** `KODEL_STATE_DIR` of the node, and the non-secret variables the agents it starts need (PATH, proxies). */
   env: Record<string, string>;
+  /** The start of an automation the session works. */
+  automation?: AutomationRef;
 }
 
 /** The `--mcp-config` JSON: one server, this binary, the node's manager role, no root and no token. */
@@ -38,7 +48,17 @@ export function claudeManagerMcpConfig(input: ManagerMcpInput): string {
     mcpServers: {
       kodel: {
         command: input.exec,
-        args: [...input.args, "mcp", "--role", "manager", "--node", "--session-required"],
+        args: [
+          ...input.args,
+          "mcp",
+          "--role",
+          "manager",
+          "--node",
+          "--session-required",
+          ...(input.automation === undefined
+            ? []
+            : ["--automation", automationRefText(input.automation)]),
+        ],
         ...(Object.keys(input.env).length === 0 ? {} : { env: input.env }),
       },
     },
@@ -46,8 +66,7 @@ export function claudeManagerMcpConfig(input: ManagerMcpInput): string {
 }
 
 /** `mcp__kodel__<tool>` for each tool the node's manager server serves; no plain tool. */
-export const managerAllowlist = (served: readonly string[]): string[] =>
-  served.map((name) => `mcp__kodel__${name}`);
+export const managerAllowlist = (served: readonly string[]): string[] => kodelAllowlist(served);
 
 export const managerDenylist = (): string[] => [...WORKER_DENIED, ...MANAGER_DENIED_BUILTINS];
 
@@ -97,7 +116,12 @@ export function claudeManagerArgvProblem(
   if (rest[mode + 1] !== "dontAsk") return "a manager runs with --permission-mode dontAsk";
   const allowed = rest[rest.indexOf("--allowedTools") + 1] ?? "";
   const names = allowed.split(",").filter((name) => name !== "");
-  const bad = names.find((name) => !expected.served.some((tool) => name === `mcp__kodel__${tool}`));
+  const whole = expected.served.some((tool) => tool.endsWith("__*"));
+  const bad = names.find(
+    (name) =>
+      !(whole && name === KODEL_SERVER_RULE) &&
+      !expected.served.some((tool) => name === `mcp__kodel__${tool}`),
+  );
   if (bad !== undefined) return `${bad} is not a tool of the node's manager server`;
   return undefined;
 }

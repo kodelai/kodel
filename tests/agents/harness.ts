@@ -1172,7 +1172,15 @@ export async function decideGate(
 ): Promise<boolean> {
   const run = await humanHost(sandbox).open(runId);
   if (run === undefined) throw new Error(`no run ${runId}`);
-  const result = await run.decideHuman(node, decision, reason);
+  const waiting = (await run.state()).active.find((v) => v.node === node && v.phase === "human");
+  const result = await run.decideHuman(
+    { node, attempt: waiting?.attempt ?? 0 },
+    decision,
+    reason,
+    undefined,
+    undefined,
+    { via: "cli" },
+  );
   await run.waitForRest(60_000);
   return result.ok;
 }

@@ -48,7 +48,7 @@ const PR = {
 describe("the code surface of a manifest", () => {
   test("ghcode_manifest_code_surface_is_built", () => {
     expect(BUILT_SURFACES).toContain("code");
-    const m = parseManifest(manifest({ code: { hosts: ["github.com"] }, credentials: ["github"] }));
+    const m = parseManifest(manifest({ code: { hosts: ["github.com"] } }));
     expect(m.code).toEqual({ hosts: ["github.com"] });
     expect(m.tasks).toBeUndefined();
   });
@@ -65,7 +65,7 @@ describe("the code surface of a manifest", () => {
     const unknown = refusal(() =>
       parseManifest(manifest({ code: { hosts: ["a.b"], merge: true } })),
     );
-    expect(unknown.message).toContain("code.merge is not a key of the code surface");
+    expect(unknown.details?.issues).toContain("code.merge is not a key of code");
   });
 
   test("ghcode_trust_summary_names_the_code_hosts", () => {

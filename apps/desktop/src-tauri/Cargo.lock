@@ -2358,6 +2358,7 @@ name = "kodel-desktop"
 version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
+ "base64 0.23.1",
  "dbus",
  "dbus-secret-service",
  "dbus-secret-service-keyring-store",

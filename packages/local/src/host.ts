@@ -6,6 +6,7 @@
  * caller gets the next answer and asks again later. If the process dies, a later `tick` finds the
  * work without a heartbeat and restarts it; the state on disk is all that is needed for that.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -23,6 +24,7 @@ import {
   type AttachmentWriteInput,
   type AttachmentWritten,
   attachmentAnswer,
+  attachmentCap,
   attachmentHistory,
   attachmentInfoOf,
   attachmentLimitProblem,
@@ -36,18 +38,21 @@ import {
   type ChangesRef,
   type CheckHandler,
   type CheckVerdict,
+  type CodeCheckVerdict,
   CURRENT_RECORD_VERSION,
+  type CurrentCheckHash,
   cannotHoldError,
   cannotHoldMessage,
   canonicalPipeline,
   capabilitiesOf,
   checkIdOf,
+  checkIndexOf,
   cleanExecutorText,
   clientOf,
   countLines,
   DEFAULT_AGENTS,
   DEFAULT_COMMAND_TIMEOUT_S,
-  type DecidedVia,
+  type Decider,
   type Decision,
   type DecisionToWrite,
   decide,
@@ -61,13 +66,19 @@ import {
   type EngineOptions,
   type EngineOutcome,
   type EngineResolver,
+  type EngineSessionRecord,
+  type ErrorCode,
   type ExecutorRecord,
   effectsOf,
+  endAction,
   engineOutcome,
   evaluateAttachment,
   type FindingReply,
   foldSessionName,
   type GateAttachments,
+  type GateRef,
+  type GateTurnUsage,
+  gateTurnInFlight,
   type HistoryConfig,
   hasEngineSteps,
   hasModelSteps,
@@ -89,17 +100,33 @@ import {
   type NextStep,
   type NextStepOptions,
   type NextStepRequest,
+  type NodeHandler,
   nextStep,
+  type OpenPullRequest,
+  type OutdatedMark,
   type OutputRef,
+  type OverridePin,
   onlyForeignInVisit,
+  openAgentSteps,
+  outdatedMarkOf,
+  outdatedResults,
+  overridePinOf,
+  overrideReason,
+  overrideTargets,
   type PendingChange,
+  type PinnedSkill,
   type PipelineChange,
   type PipelineSpec,
   type PortForward,
+  type PortOpening,
   type ProcessSandbox,
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  planOverride,
+  planSkip,
+  planSkipMark,
+  policyAllows,
   proposalNameProblem,
   type Question,
   type QuestionAnswer,
@@ -108,7 +135,10 @@ import {
   type RedactRule,
   type RefusedFollowUp,
   type Registry,
+  type RerunProgress,
+  type ResultRef,
   type ResultReport,
+  type RichText,
   type RunEvent,
   type RunFacts,
   type RunHostEffect,
@@ -122,19 +152,35 @@ import {
   redactText,
   renderContextOf,
   renderDeep,
+  renderSkillText,
+  renderTemplate,
   requestedModelOf,
+  rerunnableCheck,
+  rerunnableNode,
+  rerunProgress,
   resolveMode,
   runSlug,
   type ServedSurface,
   type SessionAdapter,
   SessionError,
   type SessionStatus,
+  SKILL_FILE,
+  type SkipDependents,
   type SnapshotKey,
   START_ERROR_OUTCOME,
+  STEP_SKILLS_INSTRUCTION,
   type StartWorkspace,
   type StepResult,
   type SubagentsDeclaration,
+  skillPathProblem,
+  skillsOfStep,
+  skipDependents,
+  skipReason,
+  skipTargets,
+  stableJson,
+  staleOverride,
   standingOf,
+  stepSkillsFromPinned,
   summarizeRun,
   type TakeOutcome,
   type TaskSourcePolicy,
@@ -150,6 +196,17 @@ import {
   type WorkspaceRecord,
   withAttachmentKinds,
 } from "@kodel-ai/pipeline-core";
+import {
+  agentToolName,
+  type CallEffects,
+  isAction,
+  journaledPullRequests,
+  PLUGIN_STEP_CHECK,
+  pluginNoteKept,
+  pluginOfKind,
+  pluginText,
+  withPluginKinds,
+} from "@kodel-ai/pipeline-core/plugins";
 import { type AgentLogRun, AgentLogWriter } from "./agent-log";
 import type { AgentLogTickers } from "./agent-log-ticker";
 import {
@@ -159,6 +216,7 @@ import {
   readWorkdirFile,
   typeProblem,
 } from "./attachments";
+import { tokenRemote } from "./code-runner";
 import { type CommandOptions, type CommandResult, runCommand } from "./command";
 import { loadAgentHints, loadConfig, type WorktreeConfig } from "./config";
 import { configEngineResolver, launchHash, literalRules } from "./engines";
@@ -175,12 +233,14 @@ import {
   closeForward,
   type ForwardRecord,
   ForwardRefused,
+  forwardOpening,
   forwardTarget,
   listForwards,
   openForward,
 } from "./forwards";
 import {
   checkTreeId,
+  type Deadline,
   DeadlineError,
   deadlineIn,
   type FileStat,
@@ -191,6 +251,7 @@ import {
   repoPrefix,
   type Snapshotter,
 } from "./git";
+import { githubToken } from "./github-credential";
 import {
   type AgentLogEntry,
   type AgentReport,
@@ -202,7 +263,28 @@ import { MultiSnapshotter } from "./multi-snapshotter";
 import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
+import type { RunRepoBinding } from "./plugins/run-access";
+import { callRun, type RunBinding } from "./plugins/run-access";
+import { type LocalSkills, skillMainText } from "./skills";
+
+/** A plugin's status of a step is written at most once in this long (TASK-RDET part 4). */
+const STATUS_EVERY_MS = 5_000;
+
+import { withBaseBranch } from "./plugins/run-context";
+import { runReposOf } from "./plugins/run-host";
+import {
+  failureText,
+  type Prepared,
+  preparedOf,
+  prepareStep,
+  runPluginCheck,
+  runStepChecks,
+  type StepRunnerDeps,
+} from "./plugins/step-runner";
+import type { PluginSteps } from "./plugins/steps";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
+import { canonicalRoot } from "./project-locate";
+import { projectRemote } from "./project-remote";
 import {
   addRepositoryToWorkspace,
   clonesOf,
@@ -211,6 +293,8 @@ import {
 } from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
+import { RebasedSnapshotter } from "./rebased-snapshotter";
+import { registryPasswords } from "./registry-credentials";
 import {
   builtinReviewerCommand,
   copyOfTree,
@@ -238,9 +322,10 @@ import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served"
 import { suppliedIn, withheldIn } from "./session-env";
 import { RunStartCache } from "./session-finder";
 import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
-import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
+import { artifactFileName, chainJournal, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
+import { readUpstream, upstreamFor } from "./upstream";
 import { UsageWriter } from "./usage";
 import { mirrorOf, REPO_NAME } from "./workspace-clones";
 import { workspaceHead, workspaceHeads } from "./workspace-heads";
@@ -368,6 +453,33 @@ export function pullRequestsOf(
   return out;
 }
 
+/**
+ * The pull requests a run's journal last saw open or in draft, as its plugins' tools answered them (a code-host step
+ * such as `github.pr`): the work of the run is not in its base until they merge.
+ */
+export function openPullRequestsOf(journal: readonly JournalRecord[]): OpenPullRequest[] {
+  const plugins = new Set<string>();
+  for (const r of journal) {
+    if (r.event === "plugin_call" && typeof r.plugin === "string") plugins.add(r.plugin);
+  }
+  return [...plugins]
+    .flatMap((plugin) => journaledPullRequests(journal, plugin))
+    .filter((card) => card.state === "open" || card.state === "draft")
+    .map((card) => ({ host: card.host, repo: card.repo, number: card.number, url: card.url }));
+}
+
+/** The run was tied to a task before it ended: a `task_link` note precedes its end. */
+export function endTied(journal: readonly JournalRecord[]): boolean {
+  const end = journal.findLastIndex((r) => r.event === "run_finished");
+  return end > 0 && journal.slice(0, end).some((r) => r.event === "task_link");
+}
+
+/** The end of the run was noted for its task (by the run, or by the node's merge watch): a `task_link` follows it. */
+export function endNoted(journal: readonly JournalRecord[]): boolean {
+  const end = journal.findLastIndex((r) => r.event === "run_finished");
+  return end >= 0 && journal.slice(end + 1).some((r) => r.event === "task_link");
+}
+
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
 export interface RunCodeTools {
   failedLogs(
@@ -375,6 +487,16 @@ export interface RunCodeTools {
     sha: string,
   ): Promise<{ name: string; url?: string; log: string }[]>;
   rerunFailed(ctx: RunHostContext, sha: string): Promise<{ rerun: number }>;
+  /**
+   * The engine's checks of the code host (`pr_current`, `ci_green`): read only, never a push. `baseBranch` is the run's
+   * base (`{{run.base_branch}}`), the base `pr_current` expects when its params name none. Absent: no such checks here.
+   */
+  checkCode?(
+    kind: "pr_current" | "ci_green",
+    ctx: RunHostContext,
+    params: Record<string, unknown>,
+    baseBranch: string | undefined,
+  ): Promise<CodeCheckVerdict>;
 }
 
 /** How many times an agent may run the failed checks of one head commit of its run again. */
@@ -396,6 +518,11 @@ const ADD_REPO_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
 export interface HostOptions {
   /** The working directory commands run in; usually the repository root. */
   root: string;
+  /**
+   * The skills of the project (`docs/skills.md`): a new run pins what its steps may be given, and every answer of a
+   * step hands them out from the store. Without it no run pins or gives a skill.
+   */
+  skills?: LocalSkills;
   /** Where runs are kept; defaults to `<root>/.kodel`. */
   storeRoot?: string;
   /**
@@ -436,6 +563,11 @@ export interface HostOptions {
   /** Makes and checks the directories runs work in; by default git worktrees of `root`. */
   workdirs?: WorkdirProvider;
   checkRunners?: Record<string, CheckRunner>;
+  /**
+   * The plugins given to the project with kinds of steps and checks (part 7 of the plugin api): their hooks and
+   * checks run here. Absent: a pipeline cannot name such a kind (the registry has none).
+   */
+  pluginSteps?: PluginSteps;
   /** How often running engine work sends a heartbeat; 0 turns the timer off (tests). */
   heartbeatMs?: number;
   /** How long the end of a step waits for the lock on copying the agent's log; 5 s by default (tests). */
@@ -491,8 +623,15 @@ export interface HostOptions {
    * engine work never runs there, and a decision's snapshots stay within their bound).
    */
   lockHooks?: { entered?(runId: string): void; left?(runId: string): void };
+  /**
+   * Where this host says what it could not do and nobody else will hear of (a line, no newline): the end of a run
+   * that could not be noted for its task, say. Absent: nowhere. The MCP server gives its stderr.
+   */
+  warn?: (line: string) => void;
   /** How long one snapshot taken under the lock may take; `SNAPSHOT_DEADLINE_MS` by default. */
   snapshotDeadlineMs?: number;
+  /** How long a tree taken outside the lock may take (checks, commands, gate decisions); `WORK_SNAPSHOT_DEADLINE_MS` by default. */
+  workSnapshotDeadlineMs?: number;
   /** How long all the snapshots of one decision may take together; `DISPATCH_DEADLINE_MS` by default. */
   dispatchDeadlineMs?: number;
   /** The bound of the git facts read when a run ends (`RUN_FACTS_DEADLINE_MS`); tests make it short. */
@@ -665,6 +804,8 @@ export const processOwnerId = (): string => `${hostname()}:${process.pid}`;
 export function servedPart(
   step: AgentStep,
   change?: PipelineChange,
+  /** For the record of what was shown: the skills by version, without their texts (the store has them). */
+  record = false,
 ): AgentStep & { pipeline_change?: PipelineChange } {
   const out: AgentStep & { pipeline_change?: PipelineChange } = {
     slug: step.slug,
@@ -680,6 +821,13 @@ export function servedPart(
   if (step.execution !== undefined) out.execution = { instruction: step.execution.instruction };
   if (step.outcomes !== undefined) out.outcomes = step.outcomes;
   if (step.workdir !== undefined) out.workdir = step.workdir;
+  // What skills the step was given, by version: the texts are in the store under these hashes.
+  if (step.skills !== undefined) {
+    out.skills = record ? step.skills.map(({ text: _text, ...rest }) => rest) : step.skills;
+    if (!record && step.skills_instruction !== undefined) {
+      out.skills_instruction = step.skills_instruction;
+    }
+  }
   return out;
 }
 
@@ -722,6 +870,119 @@ const DEADLINE_BACKOFF = 2;
  * abandoned (60 s). A snapshot that does not fit is recorded as missing, never waited for.
  */
 export const SNAPSHOT_DEADLINE_MS = 10_000;
+
+/**
+ * Whether the results of a run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). `unknown`
+ * holds the results that cannot be judged; `reason` says why the tree itself could not be taken, when it could not.
+ */
+/** What a skip of a step at a pause would do (`LocalRun.skipCheck`), shown before the person confirms. */
+export type SkipCheck =
+  | {
+      ok: true;
+      node: string;
+      /** The steps the run's pauses let a person skip now. */
+      targets: string[];
+      dependents: SkipDependents;
+      /** The reason of the pause the skip lifts. */
+      pause: string;
+      /** The label the step is routed by. */
+      label: string;
+      /** The step its edge leads to. */
+      next: string;
+      /** The attempt the skip closes; absent for a step not entered yet. */
+      attempt?: number;
+    }
+  | {
+      ok: false;
+      node: string;
+      targets: string[];
+      dependents: SkipDependents;
+      error: { code: string; message: string };
+    };
+
+/** What a mark to skip a step in advance would do (`LocalRun.skipMarkCheck`), shown before the person confirms. */
+export type SkipMarkCheck =
+  | {
+      ok: true;
+      node: string;
+      /** The steps marked to be skipped now. */
+      marked: string[];
+      dependents: SkipDependents;
+      /** The label the step is routed by when it is skipped. */
+      label: string;
+      /** The step its edge leads to. */
+      next: string;
+      /** The step is marked already: a mark again changes nothing. */
+      already: boolean;
+    }
+  | {
+      ok: false;
+      node: string;
+      marked: string[];
+      dependents: SkipDependents;
+      error: { code: string; message: string };
+    };
+
+export type RunFreshness =
+  | { state: "no_repo" }
+  | {
+      state: "fresh" | "outdated" | "unknown";
+      tree?: string;
+      reason?: string;
+      /** The look itself failed (`lookFreshness`): nothing is known, and an approval needs the person's reason. */
+      failed?: true;
+      outdated: ResultRef[];
+      unknown: ResultRef[];
+      /** Results a person overrode (TASK-S8RK, step 4): neither outdated nor unknown to an approval. */
+      overridden?: ResultRef[];
+    };
+
+/** What an override of a check would do (`LocalRun.overrideCheck`, TASK-S8RK step 4), shown before the person confirms. */
+export type OverrideCheck =
+  | {
+      ok: true;
+      check: string;
+      node: string;
+      /** The attempt of the step whose result is overridden. */
+      attempt: number;
+      at: "pause" | "gate";
+      /** At a pause: its reason. At a gate: the gate. */
+      pause?: string;
+      gate?: string;
+      /** What the person is shown, given back with the override: a run that moved on since refuses it. */
+      pin: OverridePin;
+      /** The checks the run's pauses let a person override now. */
+      targets: string[];
+    }
+  | { ok: false; check: string; targets: string[]; error: { code: string; message: string } };
+
+/**
+ * What a gate decision records of the results that were outdated (TASK-S8RK, step 2): the tree they were judged
+ * against, the marks of the outdated ones, and whether that could be told. `freshness` absent: there is no repository,
+ * so there is nothing to record.
+ */
+export interface GateFreshnessSeen {
+  tree?: string;
+  outdated: OutdatedMark[];
+  freshness?: "known" | "unknown";
+}
+
+/** The part of `LocalRun.freshness()` a decision records. */
+export function freshnessSeen(found: RunFreshness): GateFreshnessSeen {
+  if (found.state === "no_repo") return { outdated: [] };
+  return {
+    ...(found.tree === undefined ? {} : { tree: found.tree }),
+    outdated: found.outdated.map(outdatedMarkOf),
+    freshness: found.state === "unknown" ? "unknown" : "known",
+  };
+}
+
+/**
+ * The tree a check or a command runs on, the one a gate is decided on, and the one freshness is judged against
+ * (TASK-S8RK) are taken by the process that does the work, outside the run's lock, so they have a limit of their own:
+ * a large repository does not fit `SNAPSHOT_DEADLINE_MS`. One that does not fit is "could not be told", never waited for.
+ */
+export const WORK_SNAPSHOT_DEADLINE_MS = 60_000;
 export const DISPATCH_DEADLINE_MS = 20_000;
 /** How long the git facts of a run's end (HEAD, the commits) may take; they are read under the lock. */
 export const RUN_FACTS_DEADLINE_MS = 10_000;
@@ -730,15 +991,26 @@ export const RUN_FACTS_DEADLINE_MS = 10_000;
  * `work`, unless `ms` pass first: then what `late` makes is thrown. The work is not stopped (the git
  * calls under it carry deadlines of their own); the caller only stops waiting for it.
  */
-async function within<T>(work: Promise<T>, ms: number, late: () => Error): Promise<T> {
+async function within<T>(
+  work: Promise<T>,
+  ms: number,
+  late: () => Error,
+  signal?: AbortSignal,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(late()), Math.max(ms, 0));
+    if (signal === undefined) return;
+    onAbort = () => reject(new Error("the work was stopped"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
     return await Promise.race([work, timeout]);
   } finally {
     clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -874,6 +1146,15 @@ export function localRegistry(): Registry {
   return withAttachmentKinds(defaultRegistry());
 }
 
+/** The node kinds a registry has beyond the built-in ones (a plugin's kinds of steps). */
+export function extraNodesOf(registry: Registry): NodeHandler[] {
+  const builtin = defaultRegistry();
+  return registry
+    .nodeKinds()
+    .filter((kind) => builtin.node(kind) === undefined)
+    .flatMap((kind) => registry.node(kind) ?? []);
+}
+
 /** The check kinds a registry has beyond the built-in ones: what a kept pipeline is read with besides. */
 export function extraChecksOf(registry: Registry): CheckHandler[] {
   const builtin = defaultRegistry();
@@ -882,6 +1163,22 @@ export function extraChecksOf(registry: Registry): CheckHandler[] {
     .filter((kind) => builtin.check(kind) === undefined)
     .flatMap((kind) => registry.check(kind) ?? []);
 }
+
+/** Redaction that also cuts known secret values (a registry's password) wherever they appear. */
+const withKnownSecrets =
+  (redact: (text: string) => string, secrets: readonly string[]) =>
+  (text: string): string => {
+    let out = redact(text);
+    for (const secret of secrets)
+      if (secret.length >= 4) out = out.split(secret).join("[REDACTED]");
+    return out;
+  };
+
+/** How long a start waits for another start of the same task that prepares its workspace (TASK-8K3T). */
+const START_PREPARE_WAIT_MS = 3 * 60 * 60_000;
+
+/** How long the canonical root of the project is taken as found (`LocalHost.checkoutRoot`). */
+const CHECKOUT_ROOT_MS = 10_000;
 
 export class LocalHost {
   readonly store: FileStore;
@@ -907,6 +1204,20 @@ export class LocalHost {
    * the answers of a completion or a take are worked out without it, and must not flip the mode.
    */
   readonly declaredSubagents = new Map<string, SubagentsDeclaration>();
+  private checkout: { root: Promise<string>; at: number } | undefined;
+
+  /**
+   * The canonical root of the project, kept for a moment: every answer of every run needs it, and finding it runs git
+   * up to three times (a look of `kodel monitor` over many open runs spent nearly all its time there).
+   */
+  checkoutRoot(): Promise<string> {
+    const at = performance.now();
+    if (this.checkout === undefined || at - this.checkout.at > CHECKOUT_ROOT_MS) {
+      const { root, environment } = this.options;
+      this.checkout = { root: canonicalRoot(root, environment ?? process.env), at };
+    }
+    return this.checkout.root;
+  }
   readonly usage: UsageWriter;
   readonly toolCalls: ToolCallsWriter;
   /** What the writers of this host found about where a run begins in a log: searched once, not once per writer. */
@@ -955,6 +1266,30 @@ export class LocalHost {
     });
   }
 
+  /**
+   * Why a new run of a pipeline cannot start: it names a step or a check of a plugin the node knows but that is not
+   * given to the project now. Its kinds are known so that the runs kept with them stay readable; a new run waits.
+   */
+  pluginRefusal(spec: PipelineSpec): KodelError | undefined {
+    const steps = this.options.pluginSteps;
+    if (steps?.withheld === undefined) return undefined;
+    for (const node of spec.nodes) {
+      for (const kind of [node.kind, ...node.checks.map((c) => c.kind)]) {
+        const plugin = pluginOfKind(kind);
+        const why = plugin === undefined ? undefined : steps.withheld(plugin);
+        if (plugin !== undefined && why !== undefined) {
+          return new KodelError(
+            "PLUGIN_UNTRUSTED",
+            `the pipeline ${spec.name} names ${kind} (step ${node.slug}) of the plugin ${plugin}, which is not given to this project: ${why}`,
+            undefined,
+            { plugin },
+          );
+        }
+      }
+    }
+    return undefined;
+  }
+
   /** The adapter an engine step starts or reads its session with; `undefined` when this host has none. */
   engineAdapter(extra: RedactRule[] = []): SessionAdapter | undefined {
     const make = this.options.engineSessions;
@@ -971,11 +1306,17 @@ export class LocalHost {
   ) {
     this.rules = options.rules ?? [];
     const storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
-    const registry = options.engine?.registry ?? localRegistry();
+    const registry =
+      options.engine?.registry ??
+      withPluginKinds(
+        localRegistry(),
+        options.pluginSteps?.kinds ?? options.pluginSteps?.manifests ?? [],
+      );
     this.store = new FileStore({
       root: storeRoot,
       rules: this.rules,
       extraChecks: extraChecksOf(registry),
+      extraNodes: extraNodesOf(registry),
       ...(options.storage === undefined ? {} : { place: options.storage }),
       taskMoves: projectTaskMoves(options.root, options.environment ?? process.env),
     });
@@ -1019,6 +1360,9 @@ export class LocalHost {
     const steps = options.engine?.engineSteps;
     this.engine = {
       fingerprint: hashSource,
+      // A node serves one person, who holds every role of its pipelines (F2): a host with people of their own
+      // roles (a team server) puts them on each event instead.
+      personRoles: "all",
       ...options.engine,
       registry,
       // The host that starts a session waits for it; the visit names it, so another process joins
@@ -1141,6 +1485,8 @@ export class LocalHost {
       pipelineCopy?: { path: string; text: string };
       /** The key of the task the run is for, already resolved by the tracker. */
       taskKey?: string;
+      /** That task's title as the tracker has it: kept with the run, the words it is shown with (F22). */
+      taskTitle?: string;
       /** The task's labels and type, which choose the template of a new workspace (TASK-WS). */
       taskFacts?: { labels?: string[]; type?: string };
       /** The task's own workspace (`task`, the default for a run of a task) or a new one (`new`). */
@@ -1153,6 +1499,8 @@ export class LocalHost {
       surface?: ServedSurface;
       /** How the run is started, as the path of the call sets it; written to `run_started` as it is, bounded and redacted. */
       origin?: RunOrigin;
+      /** The skills the run may give, pinned by the caller (`RunState.skills`). */
+      skills?: PinnedSkill[];
     } = {},
   ): Promise<{ run: LocalRun; reused: boolean; terminal: boolean; workdir?: Workdir }> {
     const registry = this.engine.registry ?? defaultRegistry();
@@ -1207,43 +1555,85 @@ export class LocalHost {
     }
     const slug = runSlug(options.title, redactedTask);
     // Before the start lock and before any folder: a run the host cannot carry is never made.
-    const refusal = this.engineRefusal(this.spec);
+    await this.options.pluginSteps?.refresh?.();
+    // Before the run's agent has a worktree (it shares `.git/config` with the main checkout): the project's identity,
+    // and with it the origin the node goes on using (`pinOrigin`), is made now when no node made it at `project add`.
+    await this.recordStamp().catch(() => undefined);
+    const refusal = this.engineRefusal(this.spec) ?? this.pluginRefusal(this.spec);
     if (refusal) throw refusal;
-    const started = await this.store.withStartLock(async () => {
-      const existing = await this.store.findActive(this.spec.name, redactedTask);
-      if (existing) {
-        return { run: new LocalRun(this, existing.meta.runId), reused: true, terminal: false };
-      }
-      if (options.restart !== true) {
-        const latest = await this.store.findLatest(this.spec.name, redactedTask);
-        if (latest) {
-          return { run: new LocalRun(this, latest.meta.runId), reused: false, terminal: true };
+    // Under the start lock: the checks, the run's id and a mark that this task is being started. The workspace is
+    // prepared outside it (TASK-8K3T: a pull or the commands of a setup take far longer than the lock may be held),
+    // and the run is made under it again.
+    const attempt = () =>
+      this.store.withStartLock(async () => {
+        const existing = await this.store.findActive(this.spec.name, redactedTask);
+        if (existing) {
+          return {
+            done: { run: new LocalRun(this, existing.meta.runId), reused: true, terminal: false },
+          };
         }
-      }
+        if (options.restart !== true) {
+          const latest = await this.store.findLatest(this.spec.name, redactedTask);
+          if (latest) {
+            return {
+              done: { run: new LocalRun(this, latest.meta.runId), reused: false, terminal: true },
+            };
+          }
+        }
 
-      await requireGit();
-      const now = this.clock();
-      // The folder is taken now, so an id a clone has already taken is never used twice.
-      const runId = await this.store.reserveRunId(now);
-      // Of the text the pipeline was read from, when it is known: that is what a copy is checked
-      // against, and it does not change when the parser learns a new field.
-      const specHash = this.specHash;
-      // The directory first, then the run: a failure after this point takes the directory away
-      // again, so no half-made run is left behind.
-      const provider =
-        this.options.workdirs ??
-        (options.worktree
-          ? new GitWorktreeProvider(this.options.root, options.worktree, {
-              stateBase: this.nodeStateBase(),
-              ...(await this.projectClones()),
-              ...(await this.projectBaseBranch()),
-              env: {
-                KODEL_SANDBOX: process.env.KODEL_SANDBOX,
-                ...(this.options.environment ?? process.env),
-              },
-              redact: (text) => redactText(text, this.rules),
-            })
-          : undefined);
+        await requireGit();
+        const now = this.clock();
+        // The folder is taken now, so an id a clone has already taken is never used twice.
+        const runId = await this.store.reserveRunId(now);
+        // Of the text the pipeline was read from, when it is known: that is what a copy is checked
+        // against, and it does not change when the parser learns a new field.
+        const specHash = this.specHash;
+        // The directory first, then the run: a failure after this point takes the directory away
+        // again, so no half-made run is left behind.
+        const provider =
+          this.options.workdirs ??
+          (options.worktree
+            ? new GitWorktreeProvider(this.options.root, options.worktree, {
+                stateBase: this.nodeStateBase(),
+                ...(await this.projectClones()),
+                ...(await this.projectBaseBranch()),
+                env: {
+                  KODEL_SANDBOX: process.env.KODEL_SANDBOX,
+                  ...(this.options.environment ?? process.env),
+                },
+                // The node's registry passwords too (TASK-8K3T): this process may be a worker's.
+                redact: withKnownSecrets(
+                  (text) => redactText(text, this.rules),
+                  await registryPasswords(this.nodeStateBase()),
+                ),
+              })
+            : undefined);
+        if (!(await this.store.markPreparing(this.spec.name, redactedTask, runId))) {
+          // Another start of this task is preparing its workspace: this one waits for it and then finds its run.
+          await this.store.removeRun(runId).catch(() => undefined);
+          return { wait: true as const };
+        }
+        return { go: { now, runId, specHash, provider } };
+      });
+    let first = await attempt();
+    const waitedFrom = Date.now();
+    while (first.wait === true) {
+      if (Date.now() - waitedFrom > START_PREPARE_WAIT_MS) {
+        throw new KodelError(
+          "STATE_LOCKED",
+          "another start of this task has been preparing its workspace for too long: try again later",
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      first = await attempt();
+    }
+    let started: { run: LocalRun; reused: boolean; terminal: boolean; workdir?: Workdir };
+    if (first.done !== undefined) {
+      started = first.done;
+    } else {
+      const go = first.go;
+      if (go === undefined) throw new Error("unreachable: a start neither done nor begun");
+      const { now, runId, specHash, provider } = go;
       let workdir: Workdir | undefined;
       try {
         // The template of a new workspace: chosen by the task and the pipeline; a project of the node only.
@@ -1262,90 +1652,111 @@ export class LocalHost {
           ...(options.taskKey === undefined ? {} : { task: options.taskKey }),
           ...(template === undefined ? {} : { template }),
           ...(placement === "task"
-            ? { reuse: { busy: (record) => this.workspaceBusy(record) } }
+            ? {
+                reuse: {
+                  busy: (record) => this.workspaceBusy(record),
+                  merged: (work) => this.earlierWorkMerged(work),
+                },
+              }
             : {}),
         });
       } catch (error) {
         await this.store.removeRun(runId).catch(() => undefined);
+        await this.store.clearPreparing(this.spec.name, redactedTask, runId);
         throw error;
       }
-      try {
-        // The copy is part of the start: if it cannot be made the directory is taken away again.
-        if (workdir && options.pipelineCopy) {
-          const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
-          await mkdir(dirname(target), { recursive: true });
-          const copy = options.pipelineCopy;
-          await this.withPipelineFileLock(this.spec.name, () =>
-            this.store.replaceFile(target, copy.text),
-          );
+      started = await this.store.withStartLock(async () => {
+        try {
+          // The copy is part of the start: if it cannot be made the directory is taken away again.
+          if (workdir && options.pipelineCopy) {
+            const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
+            await mkdir(dirname(target), { recursive: true });
+            const copy = options.pipelineCopy;
+            await this.withPipelineFileLock(this.spec.name, () =>
+              this.store.replaceFile(target, copy.text),
+            );
+          }
+          const meta: RunMeta = {
+            v: META_VERSION,
+            runId,
+            pipeline: this.spec.name,
+            task: redactedTask,
+            slug,
+            ...(options.taskKey === undefined || options.taskTitle === undefined
+              ? {}
+              : { taskTitle: normalizeTask(options.taskTitle, this.rules).slice(0, 200) }),
+            specHash,
+            createdAt: now,
+            ...(workdir ? { workdir: workdir.path } : {}),
+            // The branch only when kodel made it: it is what the hint at the end offers to delete.
+            ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
+          };
+          await this.store.createRun(meta);
+          if (this.options.source !== undefined)
+            await this.store.writeSpec(runId, specHash, this.options.source);
+          const run = new LocalRun(this, runId);
+          const recordsExecutor = history?.executor.enabled === true;
+          const executor = recordsExecutor
+            ? await observeExecutor(options.caller, {
+                root: this.options.root,
+                ...(this.options.storage === undefined
+                  ? {}
+                  : { indexPath: this.options.storage.sessionsPath }),
+                dirs: [...(workdir ? [workdir.path] : []), this.options.root],
+                rules: this.rules,
+                // A new run starts in the current format.
+                withRole: capabilitiesOf(CURRENT_RECORD_VERSION).executorRole,
+                ...(this.options.environment === undefined
+                  ? {}
+                  : { env: this.options.environment }),
+              })
+            : undefined;
+          // None without a repository or before the first commit.
+          const baseCommit = workdir
+            ? (workdir.base ?? (await readHead(workdir.path)))
+            : await readHead(this.options.root);
+          const baseBranch = workdir?.baseBranch;
+          const result = await run.apply({
+            type: "start",
+            runId,
+            task: redactedTask,
+            slug,
+            specHash,
+            ...(workdir ? { workdir: workdir.path } : {}),
+            ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
+            ...(this.options.pipelineFile === undefined
+              ? {}
+              : { pipelineFile: this.options.pipelineFile }),
+            ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
+            ...(driverEngine === undefined ? {} : { driverEngine }),
+            ...(history === undefined ? {} : { history }),
+            ...(executor === undefined
+              ? {}
+              : {
+                  executor,
+                  engine: engineRecord(this.options.build ?? UNKNOWN_BUILD, options.surface),
+                }),
+            ...(options.origin === undefined ? {} : { origin: options.origin }),
+            ...(baseCommit === undefined ? {} : { baseCommit }),
+            ...(baseBranch === undefined ? {} : { baseBranch }),
+            ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
+            ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
+            ...(workdir?.earlierMerged === true ? { earlierMerged: true } : {}),
+            ...(options.skills === undefined || options.skills.length === 0
+              ? {}
+              : { skills: options.skills }),
+          });
+          if (!result.ok) throw result.error;
+          return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
+        } catch (error) {
+          await this.store.removeRun(runId).catch(() => undefined);
+          if (workdir) await provider?.discard(workdir).catch(() => undefined);
+          throw error;
+        } finally {
+          await this.store.clearPreparing(this.spec.name, redactedTask, runId);
         }
-        const meta: RunMeta = {
-          v: META_VERSION,
-          runId,
-          pipeline: this.spec.name,
-          task: redactedTask,
-          slug,
-          specHash,
-          createdAt: now,
-          ...(workdir ? { workdir: workdir.path } : {}),
-          // The branch only when kodel made it: it is what the hint at the end offers to delete.
-          ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
-        };
-        await this.store.createRun(meta);
-        if (this.options.source !== undefined)
-          await this.store.writeSpec(runId, specHash, this.options.source);
-        const run = new LocalRun(this, runId);
-        const recordsExecutor = history?.executor.enabled === true;
-        const executor = recordsExecutor
-          ? await observeExecutor(options.caller, {
-              root: this.options.root,
-              ...(this.options.storage === undefined
-                ? {}
-                : { indexPath: this.options.storage.sessionsPath }),
-              dirs: [...(workdir ? [workdir.path] : []), this.options.root],
-              rules: this.rules,
-              // A new run starts in the current format.
-              withRole: capabilitiesOf(CURRENT_RECORD_VERSION).executorRole,
-              ...(this.options.environment === undefined ? {} : { env: this.options.environment }),
-            })
-          : undefined;
-        // None without a repository or before the first commit.
-        const baseCommit = workdir
-          ? (workdir.base ?? (await readHead(workdir.path)))
-          : await readHead(this.options.root);
-        const baseBranch = workdir?.baseBranch;
-        const result = await run.apply({
-          type: "start",
-          runId,
-          task: redactedTask,
-          slug,
-          specHash,
-          ...(workdir ? { workdir: workdir.path } : {}),
-          ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
-          ...(this.options.pipelineFile === undefined
-            ? {}
-            : { pipelineFile: this.options.pipelineFile }),
-          ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
-          ...(driverEngine === undefined ? {} : { driverEngine }),
-          ...(history === undefined ? {} : { history }),
-          ...(executor === undefined
-            ? {}
-            : {
-                executor,
-                engine: engineRecord(this.options.build ?? UNKNOWN_BUILD, options.surface),
-              }),
-          ...(options.origin === undefined ? {} : { origin: options.origin }),
-          ...(baseCommit === undefined ? {} : { baseCommit }),
-          ...(baseBranch === undefined ? {} : { baseBranch }),
-        });
-        if (!result.ok) throw result.error;
-        return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
-      } catch (error) {
-        await this.store.removeRun(runId).catch(() => undefined);
-        if (workdir) await provider?.discard(workdir).catch(() => undefined);
-        throw error;
-      }
-    });
+      });
+    }
     // Where the files stood when the run began, so a person at a gate can be shown what changed.
     // Taken once the run exists and the start lock is let go (it reads the whole working tree), and
     // only if a check did not already take it. It may fail without failing the start; what is then
@@ -1436,6 +1847,37 @@ export class LocalHost {
     const [only, ...more] = identity?.repositories ?? [];
     if (only === undefined || more.length > 0 || only.primary !== true) return {};
     return { baseBranch: only.default_branch };
+  }
+
+  /**
+   * Whether the base branch, as the remote has it, already holds an earlier run's work in a task's workspace: read in
+   * a repository of the node's own (`upstream.ts`), never against a ref of the workspace's. `undefined` when the
+   * remote cannot be read: the workspace is then reused, as before.
+   */
+  private async earlierWorkMerged(work: {
+    path: string;
+    base: string;
+    baseBranch: string;
+    head: string;
+    timeoutMs: number;
+  }): Promise<boolean | undefined> {
+    const env = this.options.environment ?? process.env;
+    const url = await projectRemote(this.options.root, env).catch(() => undefined);
+    if (url === undefined) return undefined;
+    const token = tokenRemote(url)
+      ? ((await this.options.pluginSteps?.credential?.("github")) ??
+        (await githubToken(this.nodeStateBase()).catch(() => undefined)))
+      : undefined;
+    const upstream = await readUpstream({
+      cwd: work.path,
+      base: work.base,
+      baseBranch: work.baseBranch,
+      head: work.head,
+      url,
+      ...(token === undefined ? {} : { token }),
+      timeoutMs: work.timeoutMs,
+    }).catch(() => undefined);
+    return upstream?.merged;
   }
 
   /** Whether a run that has not ended works in a workspace (TASK-WS): it is then not the task's to reuse. */
@@ -1548,6 +1990,24 @@ export interface PendingFound {
   spec: PipelineSpec;
 }
 
+/**
+ * The reads one load of a run's card shares (`LocalRun.shareReads`, TASK-PGNM): the files are taken once for the
+ * changes since the start, since the gate and the freshness of the results, and the state and the journal are read
+ * once. It holds only while the load runs (`open`): a timer or a job started inside it sees nothing of it later.
+ */
+interface SharedReads {
+  runId: string;
+  open: boolean;
+  state?: Promise<RunState>;
+  journal?: Promise<JournalRecord[]>;
+  location?: Promise<{ path: string; branch?: string } | undefined>;
+  cwd?: Promise<string>;
+  /** The tree of the files as they are now, by the folder a snapshotter takes them in. */
+  trees: Map<string, Promise<string>>;
+}
+
+const sharedReads = new AsyncLocalStorage<SharedReads>();
+
 export class LocalRun {
   /** The loop of the core this run is driven by: the same for every host. */
   readonly loop: RunLoop;
@@ -1561,6 +2021,11 @@ export class LocalRun {
   private readonly retryStarts = new Map<string, Extract<Effect, { type: "run_engine_step" }>>();
   /** The jobs that record the patch of the run after it ended (also in `pending`). */
   private readonly endJobs = new Set<Promise<void>>();
+  /**
+   * The tie of the run's end to its task (`tieEnd`): the tracker, then the `task_link` note the merge watch reads. A
+   * process that leaves (`settleEndJobs`) waits for it, or the note is lost after the tracker was told (F29).
+   */
+  private readonly tieJobs = new Set<Promise<void>>();
   /** The job that records the patch of the run gave up (the files changed, the state could not be read). */
   private endPatchGaveUp = false;
 
@@ -1590,7 +2055,7 @@ export class LocalRun {
         // slow call, and not awaited: nobody who ends a run waits for a whole-tree snapshot.
         afterApply: async (decision) => {
           this.startEndJob(decision);
-          await this.tieEnd(decision);
+          await this.tieEndTracked(decision);
         },
         beforeTick: () => this.engineTick(),
         followUpRefused: (refused) => {
@@ -1651,6 +2116,13 @@ export class LocalRun {
    * the hint at the end) comes from `meta.json`.
    */
   async location(): Promise<{ path: string; branch?: string } | undefined> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readLocation();
+    shared.location ??= this.readLocation();
+    return shared.location;
+  }
+
+  private async readLocation(): Promise<{ path: string; branch?: string } | undefined> {
     const raw = await this.host.store.readStateRaw(this.runId);
     if (raw && (await this.host.integrity.trusts(this.runId, raw.hash)) === false) {
       throw new KodelError(
@@ -1675,6 +2147,13 @@ export class LocalRun {
    * `WORKDIR_INVALID`), never replaced by the root.
    */
   private async cwd(): Promise<string> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readCwd();
+    shared.cwd ??= this.readCwd();
+    return shared.cwd;
+  }
+
+  private async readCwd(): Promise<string> {
     const where = await this.location();
     if (!where) return this.host.options.root;
     await this.host.verifyWorkdir(where.path);
@@ -1697,13 +2176,124 @@ export class LocalRun {
     const stateBase = this.host.nodeStateBase();
     const record = workspaceOfFolder(stateBase, cwd);
     if (record?.isolation === "clone") return new MultiSnapshotter(stateBase, record);
-    return new GitSnapshotter(cwd);
+    return this.rebased(new GitSnapshotter(cwd), cwd);
+  }
+
+  /**
+   * The run's changes leave out what its base branch changed after the run began, once the agent brought the run's
+   * branch up to date with it (`rebased-snapshotter.ts`): read against the base as the remote has it, never against a
+   * ref of the run's repository.
+   */
+  private async rebased(inner: Snapshotter, cwd: string): Promise<Snapshotter> {
+    const state = await this.state();
+    const baseBranch = state.baseBranch;
+    const journal = await this.readJournal().catch(() => []);
+    const started = journal.find((r) => r.event === "run_started");
+    const base = started?.base_commit;
+    // A run that goes on with an earlier run's work asks the remote each time: that work may have been merged since.
+    const always = started?.earlier_work === true;
+    if (baseBranch === undefined || typeof base !== "string") return inner;
+    const env = this.host.options.environment ?? process.env;
+    const root = this.host.options.root;
+    const credential = this.host.options.pluginSteps?.credential;
+    const stateBase = this.host.nodeStateBase();
+    return new RebasedSnapshotter(inner, async () => {
+      const head = await readHead(cwd);
+      if (head === undefined || head === base) return undefined;
+      const url = await projectRemote(root, env);
+      if (url === undefined) return undefined;
+      const token = tokenRemote(url)
+        ? ((await credential?.("github")) ?? (await githubToken(stateBase).catch(() => undefined)))
+        : undefined;
+      const upstream = await upstreamFor({
+        cwd,
+        base,
+        baseBranch,
+        head,
+        url,
+        ...(token === undefined ? {} : { token }),
+        now: () => this.host.clock(),
+        always,
+      });
+      return upstream === undefined
+        ? undefined
+        : {
+            base,
+            fork: upstream.fork,
+            raw: upstream.raw,
+            tip: upstream.tip,
+            inBase: upstream.inBase,
+          };
+    });
   }
 
   async state(): Promise<RunState> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readState();
+    shared.state ??= this.readState();
+    // A copy for each reader: one that changed what it was given would change it for the others.
+    return structuredClone(await shared.state);
+  }
+
+  private async readState(): Promise<RunState> {
     const state = await this.host.store.readState(this.runId);
     if (!state) throw new Error(`run ${this.runId} has no state`);
     return state;
+  }
+
+  /**
+   * Runs `read` as one load of what the run's card shows (TASK-PGNM): inside it the files are taken once and the
+   * state, the journal and the run's folder are read once, whoever asks. Only reads belong in it: what it shares is
+   * what the run was when the load began, and it is forgotten when `read` ends.
+   */
+  async shareReads<T>(read: () => Promise<T>): Promise<T> {
+    if (this.shared() !== undefined) return read();
+    const shared: SharedReads = { runId: this.runId, open: true, trees: new Map() };
+    try {
+      return await sharedReads.run(shared, read);
+    } finally {
+      shared.open = false;
+    }
+  }
+
+  private shared(): SharedReads | undefined {
+    const shared = sharedReads.getStore();
+    return shared?.open === true && shared.runId === this.runId ? shared : undefined;
+  }
+
+  /** The journal as it is on disk, read once in a load that shares its reads. */
+  private readJournal(): Promise<JournalRecord[]> {
+    const shared = this.shared();
+    if (shared === undefined) return this.host.store.readJournal(this.runId);
+    shared.journal ??= this.host.store.readJournal(this.runId);
+    return shared.journal.then((records) => [...records]);
+  }
+
+  /**
+   * The files as they are now. In a load that shares its reads they are taken once, under the limit of the caller
+   * that takes them first (`currentTree` has one, `changesSince` none); a take that failed (its limit passed) is not
+   * shared, so a later caller takes the files under its own.
+   */
+  private takeTree(snapshotter: Snapshotter, deadline?: Deadline): Promise<string> {
+    const shared = this.shared();
+    if (shared === undefined) return snapshotter.snapshot(deadline);
+    const trees = shared.trees;
+    let tree = trees.get(snapshotter.root);
+    if (tree === undefined) {
+      const taken = snapshotter.snapshot(deadline);
+      tree = taken;
+      taken.catch(() => {
+        if (trees.get(snapshotter.root) === taken) trees.delete(snapshotter.root);
+      });
+      trees.set(snapshotter.root, taken);
+    }
+    return tree;
+  }
+
+  /** What changed in the files since `baseline`: `changesSince`, on the tree the load shares when it shares one. */
+  private async changesNow(snapshotter: Snapshotter, baseline: string): Promise<ChangeSet> {
+    if (this.shared() === undefined) return snapshotter.changesSince(baseline);
+    return snapshotter.changes(baseline, await this.takeTree(snapshotter));
   }
 
   /**
@@ -1718,7 +2308,8 @@ export class LocalRun {
     const forced = options.agentHints?.wait;
     // The steps of a fork held at once are the person's setting at the host, not the repository's: settings that
     // cannot be read leave the default, as a bad config does.
-    const { limits } = await readAgentLimits(options.root, options.environment ?? process.env);
+    const env = options.environment ?? process.env;
+    const { limits } = await readAgentLimits(options.root, env, await this.host.checkoutRoot());
     try {
       const config = await loadConfig(storeRoot);
       return {
@@ -1770,7 +2361,7 @@ export class LocalRun {
 
   /** The run's journal, as it is on disk; read-only. */
   journal(): Promise<JournalRecord[]> {
-    return this.host.store.readJournal(this.runId);
+    return this.readJournal();
   }
 
   private readonly versions = new Map<string, PipelineSpec>();
@@ -1935,6 +2526,137 @@ export class LocalRun {
     const known = new Set(out.map((v) => v.hash));
     const orphans = (await this.host.store.listSpecs(this.runId)).filter((h) => !known.has(h));
     return { versions: out, orphans };
+  }
+
+  /**
+   * What a window shows of the change that waits besides the engine's own view of it (`pendingChange`): the
+   * words of the agent's proposal, the pipeline as the run stands on it, and the run's own pipeline file: whether
+   * it was also edited by hand, and its hash, which a decision sends back so that a file changed since is not
+   * written over.
+   */
+  async changeContext(found: PendingFound): Promise<{
+    summary?: string;
+    pipeline: string;
+    total: number;
+    baseYaml: string;
+    fileEdited: boolean;
+    fileHash?: string;
+  }> {
+    const state = await this.state();
+    const baseYaml = (await this.host.store.readSpec(this.runId, state.specHash)) ?? "";
+    let summary: string | undefined;
+    if (found.info.source === "proposal") {
+      for (const record of await this.host.store.readJournal(this.runId)) {
+        if (
+          record.event === "pipeline_change_proposed" &&
+          record.withdrawn !== true &&
+          record.hash === found.hash &&
+          typeof record.summary === "string"
+        ) {
+          summary = record.summary;
+        }
+      }
+    }
+    let fileHash: string | undefined;
+    const where = await this.watched(state);
+    if (where) {
+      try {
+        fileHash = hashSource(await readFile(where.path, "utf8"));
+      } catch {
+        fileHash = undefined;
+      }
+    }
+    const fileEdited =
+      found.info.source === "proposal" && (await this.pendingChange(state, "file")) !== undefined;
+    return {
+      ...(summary === undefined ? {} : { summary }),
+      pipeline: found.spec.name,
+      total: found.spec.nodes.length,
+      baseYaml,
+      fileEdited,
+      ...(fileHash === undefined ? {} : { fileHash }),
+    };
+  }
+
+  /**
+   * A person accepts or drops the change they were shown. Only what was shown is touched: the source, the
+   * hash of the change and, for an accept, where the run stood and the hash of the pipeline file must still
+   * be the ones the person looked at, or nothing is written (`modified`): a proposal taken back, a file edited
+   * again, or a run that moved on would otherwise be decided without being seen.
+   */
+  async decideChange(input: {
+    action: "accept" | "discard";
+    source: "file" | "proposal";
+    hash: string;
+    standing?: string;
+    fileHash?: string;
+    reason?: string;
+    decider?: Decider;
+  }): Promise<
+    | { ok: true; effects: string[] }
+    | {
+        ok: false;
+        code: "not_found" | "modified" | "refused";
+        message: string;
+        /** The engine's own code, when it was the engine that refused. */
+        engineCode?: string;
+      }
+  > {
+    const state = await this.state();
+    const found = await this.pendingChange(state, input.source);
+    if (!found) {
+      return (await this.pendingChange(state)) === undefined
+        ? { ok: false, code: "not_found", message: "No change of this run's pipeline waits." }
+        : {
+            ok: false,
+            code: "modified",
+            message: "The change is not the one that was shown; look at it again.",
+          };
+    }
+    if (found.hash !== input.hash) {
+      return {
+        ok: false,
+        code: "modified",
+        message: "The change was modified after it was shown; look at it again.",
+      };
+    }
+    if (input.action === "discard") {
+      if (input.source === "proposal") await this.discardProposal();
+      else await this.restoreFile();
+      return { ok: true, effects: [] };
+    }
+    if (found.info.refused !== undefined) {
+      return { ok: false, code: "refused", message: found.info.refused };
+    }
+    if (input.source === "proposal") {
+      // The accept writes the proposal over the run's pipeline file: a file edited since it was shown is
+      // not written over, and a hand edit that was never shown needs the hash the person was given.
+      const context = await this.changeContext(found);
+      if (context.fileHash !== undefined && input.fileHash !== context.fileHash) {
+        return {
+          ok: false,
+          code: "modified",
+          message: "The pipeline file changed after the change was shown; look at it again.",
+        };
+      }
+    }
+    const done = await this.acceptChange({
+      source: input.source,
+      text: found.text,
+      // The engine refuses once the run stands elsewhere than where the person saw it.
+      standing: input.standing ?? found.info.standing,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+      ...(input.decider === undefined ? {} : { decider: input.decider }),
+    });
+    if (!done.ok) {
+      return {
+        ok: false,
+        code: done.error.message.includes("moved on") ? "modified" : "refused",
+        message: done.error.message,
+        engineCode: done.error.code,
+      };
+    }
+    return { ok: true, effects: found.info.effects.map((effect) => effect.node) };
   }
 
   /**
@@ -2182,6 +2904,8 @@ export class LocalRun {
     text: string;
     reason?: string;
     byAgent?: AgentDecision;
+    /** The person who accepted it, as the door they came through says (the window, the terminal). */
+    decider?: Decider;
     /** The `standing` of the change as it was shown; the engine refuses once the run has moved on. */
     standing?: string;
   }): Promise<Decision> {
@@ -2226,6 +2950,7 @@ export class LocalRun {
       before,
       ...(input.reason === undefined ? {} : { reason: input.reason }),
       ...(input.byAgent === undefined ? {} : { byAgent: input.byAgent }),
+      ...(input.decider === undefined ? {} : { decider: input.decider }),
       ...(input.standing === undefined ? {} : { standing: input.standing }),
     });
     if (decision.ok) await this.host.store.removeProposal(this.runId).catch(() => undefined);
@@ -2686,11 +3411,16 @@ export class LocalRun {
         throw error;
       }
       state = raw?.state;
+      // A person who accepts the run as it is (`trust`: `kodel ack`) accepts its journal as it is too.
+      if (raw && trust) {
+        await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
+      }
       if (raw && !trust) {
         const trusted = await integrity.trusts(this.runId, raw.hash);
         if (trusted === undefined) {
-          // First time this machine sees the run (a fresh clone, say): take it as it is.
+          // First time this machine sees the run (a fresh clone, say): take it as it is, its journal too.
           await integrity.set(this.runId, raw.hash);
+          await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
         } else if (!trusted) {
           const error = new KodelError(
             "STATE_MODIFIED_EXTERNALLY",
@@ -2731,7 +3461,15 @@ export class LocalRun {
       integrity.stage(this.runId, next),
     );
     await integrity.set(this.runId, hash);
-    await store.appendJournal(this.runId, encoded.journal);
+    // The journal's chain, staged before the lines go and set after, as the state's hash is: what an agent's approval
+    // judges the results by is held against it (D-21).
+    const chainName = `${this.runId}.journal`;
+    let chain: string | undefined;
+    await store.appendJournal(this.runId, encoded.journal, async (text) => {
+      chain = chainJournal(await this.journalChainBefore(), text);
+      await integrity.stage(chainName, chain);
+    });
+    if (chain !== undefined) await integrity.set(chainName, chain);
     if (["completed", "failed", "canceled"].includes(decision.state.status)) {
       this.host.options.agentLogTickers?.stop(this.runId);
       this.host.agentLog.forget(this.runId);
@@ -2747,6 +3485,7 @@ export class LocalRun {
   private executor(): EffectExecutor {
     return {
       snapshot: (keys) => this.snapshotKeys(keys),
+      tree: (_request, context) => this.treeForWork(context.signal),
       command: (effect, context) => this.runNodeCommand(effect, context.signal),
       check: (effect, context) => this.checkFacts(effect, context.signal),
       host: (effect, context) => this.runHostWork(effect, context.signal),
@@ -2769,27 +3508,56 @@ export class LocalRun {
 
   /**
    * The run has just ended: tell its task, and note in the journal what came of it. The note is an
-   * ordinary event on a finished run, so the state is sealed again with it. If the process dies
-   * between the end of the run and the note, the task stays as it was. This never fails the run.
+   * ordinary event on a finished run, so the state is sealed again with it. A process that leaves waits for
+   * it (`tieJobs`); one that dies first loses the note, and the node's merge watch takes the pull requests
+   * from the journal instead (F29). This never fails the run.
    */
+  private tieEndTracked(decision: Decision): Promise<void> {
+    const job = this.tieEnd(decision);
+    this.tieJobs.add(job);
+    void job.finally(() => this.tieJobs.delete(job));
+    return job;
+  }
+
   private async tieEnd(decision: Decision): Promise<void> {
     if (!decision.ok || decision.noop) return;
     const key = decision.state.taskKey;
     const status = decision.state.status;
     if (key === undefined || !isRunEnd(status)) return;
     if (!decision.journal.some((r) => r.event === "run_finished")) return;
+    // The tracker is not the run's business, so the run goes on; but a note that is lost is said, never hidden.
+    const lost = (error: unknown) => {
+      try {
+        this.host.options.warn?.(
+          `the end of run ${this.runId} was not noted for task ${key}: ${this.changesErrorText(error)}`,
+        );
+      } catch {
+        // A log that cannot be written is no reason to fail the end of the run.
+      }
+    };
     try {
       const link = await this.host.taskLink();
-      if (!link) return;
-      const out = await link.end(key, this.runId, status);
-      await this.apply({
+      const journal = await this.host.store.readJournal(this.runId);
+      if (!link) {
+        // A run tied to its task whose tracker cannot be opened now: the end is lost, and said so.
+        if (endTied(journal)) lost("the task tracker could not be opened");
+        return;
+      }
+      if (endNoted(journal)) return;
+      const open = status === "completed" ? openPullRequestsOf(journal) : [];
+      const out = await link.end(key, this.runId, status, open);
+      // The merge watch settled the run while the tracker was being told (a note that came late): not noted twice.
+      if (endNoted(await this.host.store.readJournal(this.runId))) return;
+      const noted = await this.apply({
         type: "task_note",
         what: out.what,
         task: key,
         ...(out.note === undefined ? {} : { note: out.note }),
+        ...(out.what === "awaits_merge" ? { prs: open } : {}),
       });
-    } catch {
-      // The tracker is not the run's business: what could not be noted is only lost from the journal.
+      if (!noted.ok) lost(noted.error);
+    } catch (error) {
+      lost(error);
     }
   }
 
@@ -2856,13 +3624,36 @@ export class LocalRun {
       const snapshotter = await this.snapshotter();
       if (!(await snapshotter.isRepo())) return;
       if ((await store.readSnapshots(this.runId)).run !== undefined) return; // a check took it
-      await store.writeSnapshot(this.runId, "run", await snapshotter.snapshot());
+      await this.writeRunBaseline(snapshotter, await snapshotter.snapshot());
     } catch (error) {
       // Kept in snapshots.json and shown at the gate, like the failure of any other snapshot.
       await store
         .writeSnapshot(this.runId, "run!", this.changesErrorText(error))
         .catch(() => undefined);
     }
+  }
+
+  /**
+   * Keep the baseline of the whole run. A run that goes on with the work of an earlier run of its task (in the task's
+   * workspace) counts its changes from the commit that work began at, so that work is not "nothing changed": its
+   * baseline is that commit's files, and the files as they were at the start are kept as `start`.
+   */
+  private async writeRunBaseline(snapshotter: Snapshotter, tree: string): Promise<void> {
+    const { store } = this.host;
+    const journal = await store.readJournal(this.runId).catch(() => []);
+    const started = journal.find((r) => r.event === "run_started");
+    const base = started?.base_commit;
+    if (
+      started?.earlier_work === true &&
+      typeof base === "string" &&
+      snapshotter.snapshotOfCommit
+    ) {
+      const work = await snapshotter.snapshotOfCommit(base);
+      await store.writeSnapshot(this.runId, "start", tree);
+      await store.writeSnapshot(this.runId, "run", work);
+      return;
+    }
+    await store.writeSnapshot(this.runId, "run", tree);
   }
 
   /**
@@ -2887,7 +3678,7 @@ export class LocalRun {
       };
     }
     try {
-      const files = await (await this.snapshotter()).changesSince(tree);
+      const files = await this.changesNow(await this.snapshotter(), tree);
       const shared = await this.otherBranchesActiveSince(state, node, visit.attempt);
       return { kind: "changes", files, ...(shared ? { note: SHARED_TREE_NOTE } : {}) };
     } catch (error) {
@@ -2896,6 +3687,271 @@ export class LocalRun {
         reason: scrubHome(describeError(error), this.host.options.storage),
       };
     }
+  }
+
+  /**
+   * The working tree as it is now, taken outside the run's lock with its own limit (TASK-S8RK). `no_repo`: the run's
+   * folder is not in a repository, so there is nothing to tell; `unknown`: git failed or did not fit the limit.
+   */
+  async currentTree(
+    ms: number = this.host.options.workSnapshotDeadlineMs ?? WORK_SNAPSHOT_DEADLINE_MS,
+    signal?: AbortSignal,
+  ): Promise<
+    { kind: "tree"; tree: string } | { kind: "no_repo" } | { kind: "unknown"; reason: string }
+  > {
+    try {
+      const snapshotter = await this.snapshotter();
+      const late = () => new Error(`taking the files took longer than ${Math.round(ms / 1000)} s`);
+      if (!(await within(snapshotter.isRepo(ms), ms, late, signal))) return { kind: "no_repo" };
+      const tree = checkTreeId(
+        await within(this.takeTree(snapshotter, deadlineIn(ms)), ms, late, signal),
+        "the snapshot",
+      );
+      return { kind: "tree", tree };
+    } catch (error) {
+      // A run changed outside kodel is the engine's refusal, not a tree that could not be taken: it is said as it is.
+      if (error instanceof KodelError && error.code === "STATE_MODIFIED_EXTERNALLY") throw error;
+      return {
+        kind: "unknown",
+        reason: scrubHome(describeError(error), this.host.options.storage),
+      };
+    }
+  }
+
+  /**
+   * The tree a check bound to it, or a command, runs on or leaves (`EffectExecutor.tree`), taken when it is asked
+   * for. The tree of the hand-in is not reused for the first check: in a fork other branches write to the same files,
+   * and an agent may go on editing after it handed in, so it may not be the tree the check runs on.
+   */
+  private async treeForWork(signal?: AbortSignal): Promise<string | null | undefined> {
+    const taken = await this.currentTree(undefined, signal);
+    return taken.kind === "tree" ? taken.tree : taken.kind === "no_repo" ? undefined : null;
+  }
+
+  /**
+   * Whether the results of the run still stand on the files as they are now (TASK-S8RK, D-13, D-14): `fresh`,
+   * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
+   */
+  async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
+    const [now, read, hashes, mark] = await Promise.all([
+      this.currentTree(),
+      options.verified ? this.verifiedJournal() : this.readJournal(),
+      this.checkHashes().catch(() => undefined),
+      this.rerunnableMarker(),
+    ]);
+    if (read === undefined) {
+      // `verified`: the journal is not the one kodel wrote (a line forged, say), so nothing in it is judged.
+      return {
+        state: "unknown",
+        reason: "the run's journal is not as kodel wrote it (changed outside kodel)",
+        outdated: [],
+        unknown: [],
+      };
+    }
+    const journal = read;
+    let lost: { kind: "unknown"; reason: string } | undefined;
+    if (now.kind === "no_repo") {
+      // A run that once stood on a tree and now finds no repository has not left git: git fails (a `.git` moved
+      // away, say). Taken for "no repository" it would hide every outdated result and let an agent approve past
+      // them (D-21), so it is "cannot be told" instead.
+      if (!(await this.stoodOnTree(journal))) return { state: "no_repo" };
+      lost = { kind: "unknown", reason: "the folder is no longer seen as a git repository" };
+    }
+    const unseen = now.kind === "unknown" ? now : lost;
+    if (unseen !== undefined) {
+      // The attachments are judged without a tree; the rest cannot be. A re-run that failed is listed as it is: it
+      // does not stand on any tree.
+      const found = this.markRerunnable(outdatedResults(journal, "", hashes), mark);
+      const outdated = found.outdated.filter((r) => r.bound === "attachment" || r.failed === true);
+      return {
+        state: outdated.length > 0 ? "outdated" : "unknown",
+        reason: unseen.reason,
+        outdated,
+        unknown: [
+          ...found.unknown,
+          ...[...found.fresh, ...found.outdated].filter(
+            (r) => r.bound === "tree" && r.failed !== true,
+          ),
+        ],
+      };
+    }
+    const tree = now.kind === "tree" ? now.tree : "";
+    const found = this.markRerunnable(outdatedResults(journal, tree, hashes), mark);
+    return {
+      state:
+        found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
+      tree,
+      outdated: found.outdated,
+      unknown: found.unknown,
+      ...(found.overridden === undefined ? {} : { overridden: found.overridden }),
+    };
+  }
+
+  /**
+   * The `params_hash` each check has in the pipeline the run is on now (D-20), as the engine fingerprints it: a result
+   * of another definition is outdated, and an override of it void.
+   */
+  private async checkHashes(): Promise<CurrentCheckHash> {
+    const spec = await this.currentSpec();
+    const fingerprint = this.host.engine.fingerprint ?? hashSource;
+    return (node, checkId) => {
+      const found = spec.nodes.find((n) => n.slug === node);
+      const index = found === undefined ? undefined : checkIndexOf(found, checkId);
+      const check = index === undefined ? undefined : found?.checks[index];
+      return check === undefined ? undefined : fingerprint(stableJson(check.params));
+    };
+  }
+
+  /** Which results may run again at a gate, by the traits of their kinds in the run's pipeline (D-15). */
+  private async rerunnableMarker(): Promise<(r: ResultRef) => boolean> {
+    try {
+      const spec = await this.currentSpec();
+      const registry = this.registry;
+      return (r) => {
+        const node = spec.nodes.find((n) => n.slug === r.node);
+        if (node === undefined) return false;
+        if (r.index === undefined) return rerunnableNode(registry, node.kind);
+        const check = node.checks[r.index];
+        return check !== undefined && rerunnableCheck(registry, check.kind);
+      };
+    } catch {
+      return () => false;
+    }
+  }
+
+  private markRerunnable(
+    found: ReturnType<typeof outdatedResults>,
+    rerunnable: (r: ResultRef) => boolean,
+  ): ReturnType<typeof outdatedResults> {
+    const mark = (r: ResultRef): ResultRef => (rerunnable(r) ? { ...r, rerunnable: true } : r);
+    return {
+      outdated: found.outdated.map(mark),
+      unknown: found.unknown.map(mark),
+      fresh: found.fresh.map(mark),
+      ...(found.overridden === undefined ? {} : { overridden: found.overridden }),
+    };
+  }
+
+  /**
+   * The latest re-run at the gate the run waits at (TASK-S8RK, step 3), or none: what it ran or runs, and how each
+   * item came out. `node` names the gate when more than one waits.
+   */
+  async rerunProgress(node?: string): Promise<RerunProgress | undefined> {
+    const [state, journal] = await Promise.all([this.state(), this.readJournal()]);
+    const gate = state.active.find(
+      (v) => v.phase === "human" && (node === undefined || v.node === node),
+    );
+    if (gate === undefined) return undefined;
+    return rerunProgress(journal, gate.node, gate.attempt, gate.rerun?.next);
+  }
+
+  /**
+   * Whether the run ever stood on a tree: the files were taken when it began, or a result or a hand-in recorded one.
+   */
+  private async stoodOnTree(journal: readonly JournalRecord[]): Promise<boolean> {
+    const found = outdatedResults(journal, "");
+    if ([...found.fresh, ...found.outdated, ...found.unknown].some((r) => r.bound === "tree"))
+      return true;
+    if (journal.some((r) => isTreeId(r.tree))) return true;
+    const snapshots = await this.host.store.readSnapshots(this.runId).catch(() => ({}));
+    return Object.keys(snapshots).length > 0;
+  }
+
+  /**
+   * The journal, read with its chain from the same bytes, when the chain is the trusted one (TASK-S8RK, D-21);
+   * `undefined` when it is not. A run this machine holds no chain for (it sees the run for the first time: a node that
+   * opens a run another kodel started, a fresh clone) is taken as it is, as its state is on first sight, unless its
+   * state is already known to have been changed outside kodel.
+   */
+  private async verifiedJournal(): Promise<JournalRecord[] | undefined> {
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const { records, chain } = await store.readJournalChained(this.runId);
+    const trusted = await integrity.trusts(name, chain);
+    if (trusted !== undefined) return trusted ? records : undefined;
+    const raw = await store.readStateRaw(this.runId);
+    if (raw === undefined || (await integrity.trusts(this.runId, raw.hash)) === false) {
+      return undefined;
+    }
+    await integrity.set(name, chain);
+    return records;
+  }
+
+  /**
+   * The journal's chain before the lines a commit appends: the trusted one, or, when a crash left a staged one that the
+   * file holds, that; on a run this machine has no chain for yet, the file's own.
+   */
+  private async journalChainBefore(): Promise<string> {
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const committed = await integrity.get(name);
+    if (committed === undefined) return store.journalChain(this.runId);
+    const staged = await integrity.pending(name);
+    if (staged === undefined || staged === committed) return committed;
+    return (await store.journalChain(this.runId)) === staged ? staged : committed;
+  }
+
+  /**
+   * The tree of the commit the run's worktree is at, as a snapshot would take it (TASK-S8RK, step 2): a gate whose
+   * files differ from it holds an edit that is not in the commit an approval names. `undefined`: no commit, or it
+   * could not be read.
+   */
+  async headTree(): Promise<string | undefined> {
+    try {
+      const head = await this.head();
+      if (head === undefined) return undefined;
+      const snapshotter = await this.snapshotter();
+      if (snapshotter.snapshotOfCommit === undefined) return undefined;
+      return checkTreeId(await snapshotter.snapshotOfCommit(head), "the commit's tree");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The branches of the run at work now (an agent's or a command's work phase), but the one named. */
+  async branchesAtWork(but: string): Promise<{ node: string; attempt: number }[]> {
+    const state = await this.state();
+    return state.active
+      .filter((v) => v.node !== but && (v.phase === "agent" || v.phase === "engine"))
+      .map((v) => ({ node: v.node, attempt: v.attempt }));
+  }
+
+  /**
+   * Records that the person's message at a waiting gate goes to the agent (`gate_turn_started`, TASK-S8RK, step 2):
+   * until the turn's `gate_turn`, a decision at the gate knows the agent is still at work on it.
+   */
+  async startGateTurn(node: string, attempt: number): Promise<Decision> {
+    return this.apply({ type: "gate_turn_started", node, attempt });
+  }
+
+  /** Whether the agent is still at work on the person's message at the gate (`gateTurnInFlight`). */
+  async gateTurnBusy(node: string, attempt: number): Promise<boolean> {
+    const journal = await this.host.store.readJournal(this.runId);
+    return gateTurnInFlight(journal, node, attempt, this.host.clock());
+  }
+
+  /**
+   * Records the end of the agent's turn at a gate on a person's question (`gate_turn`, TASK-S8RK, step 2): the tree
+   * before it, the tree now, what it cost, and the branches that were at work when it began. A turn that ends after
+   * the gate was decided is recorded `late`.
+   */
+  async recordGateTurn(input: {
+    node: string;
+    attempt: number;
+    treeBefore: string | null;
+    usage?: GateTurnUsage;
+    busyBefore?: { node: string; attempt: number }[];
+  }): Promise<Decision> {
+    const after = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
+    return this.apply({
+      type: "gate_turn",
+      node: input.node,
+      attempt: input.attempt,
+      treeBefore: input.treeBefore,
+      treeAfter: after.kind === "tree" ? after.tree : null,
+      ...(input.usage === undefined ? {} : { usage: input.usage }),
+      ...(input.busyBefore === undefined ? {} : { busyBefore: input.busyBefore }),
+    });
   }
 
   /**
@@ -2959,7 +4015,7 @@ export class LocalRun {
     attempt: number,
   ): Promise<boolean> {
     if (writingElsewhere(state, node)) return true;
-    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const journal = await this.readJournal().catch(() => []);
     const reached = journal.find(
       (r) => r.event === "gate_waiting" && r.node === node && r.attempt === attempt,
     );
@@ -3029,7 +4085,7 @@ export class LocalRun {
   }
 
   /** A human accepts the files as they are now; this is journaled as a manual edit. */
-  acknowledge(note?: string, source?: DecidedVia): Promise<Decision> {
+  acknowledge(note?: string, source?: Decider): Promise<Decision> {
     return this.apply(
       {
         type: "acknowledge",
@@ -3076,11 +4132,27 @@ export class LocalRun {
       // Kept in snapshots.json and shown at the gate: git's text is history, so it is redacted.
       failure = this.changesErrorText(error);
     }
-    for (const { key, gate } of keys) {
+    // The run's baseline first: a step's own baseline taken before the run changed anything is the run's (a run that
+    // goes on with earlier work counts it in its first step too).
+    const ordered = [...keys].sort((a, b) => Number(b.key === "run") - Number(a.key === "run"));
+    for (const { key, gate } of ordered) {
       // A gate in a directory without git keeps nothing: it says so (`no_repo`), not "unavailable".
       if (gate && repo === false) continue;
-      if (tree !== undefined) {
-        await store.writeSnapshot(this.runId, key, tree).catch(() => undefined);
+      if (tree !== undefined && key === "run" && !gate) {
+        try {
+          await this.writeRunBaseline(await this.snapshotter(), tree);
+        } catch (error) {
+          await store
+            .writeSnapshot(this.runId, "run!", this.changesErrorText(error))
+            .catch(() => undefined);
+        }
+      } else if (tree !== undefined) {
+        const kept =
+          !gate && (key.startsWith("visit:") || key.startsWith("attempt:"))
+            ? await store.readSnapshots(this.runId).catch(() => ({}) as Record<string, string>)
+            : undefined;
+        const asRun = kept?.start === tree && kept.run !== undefined ? kept.run : tree;
+        await store.writeSnapshot(this.runId, key, asRun).catch(() => undefined);
       } else if (failure !== undefined) {
         await store.writeSnapshot(this.runId, `${key}!`, failure).catch(() => undefined);
       }
@@ -3130,7 +4202,7 @@ export class LocalRun {
   private async afterWritten(decisions: Decision[]): Promise<void> {
     for (const decision of decisions) {
       this.startEndJob(decision);
-      await this.tieEnd(decision);
+      await this.tieEndTracked(decision);
     }
   }
 
@@ -3492,6 +4564,23 @@ export class LocalRun {
   }
 
   /**
+   * The run as a plugin's `ctx.run` reaches it (part 6 of the plugin api): where it works (the area of its sandbox), its
+   * task, and its working copies (the top of each repository, its branch and the commit the run began at).
+   */
+  async pluginRun(): Promise<{ cwd: string; task?: string; repos: RunRepoBinding[] }> {
+    const ctx = await this.hostContext(AbortSignal.timeout(60_000));
+    return {
+      cwd: ctx.cwd,
+      ...(ctx.task === undefined ? {} : { task: ctx.task }),
+      repos: await runReposOf(
+        ctx,
+        this.host.options.root,
+        this.host.options.environment ?? process.env,
+      ),
+    };
+  }
+
+  /**
    * The repositories of the run's workspace of clones (TASK-WS), by the node's record and the project's catalog: what a
    * code-host step publishes, each from the node's mirror. Nothing for a run in one repository.
    */
@@ -3688,7 +4777,10 @@ export class LocalRun {
   }
 
   /** Opens a port of the run's workspace for its owner (`workspace_open_port`, TASK-WS). */
-  async openPort(input: { port: number; label?: string }): Promise<PortForward> {
+  async openPort(input: {
+    port: number;
+    label?: string;
+  }): Promise<PortForward & { opening: PortOpening }> {
     if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65_535) {
       throw new KodelError("INVALID_ARGUMENTS", "`port` is a TCP port, 1 to 65535");
     }
@@ -3696,7 +4788,7 @@ export class LocalRun {
     const label =
       input.label === undefined ? undefined : redactText(input.label, this.host.rules).slice(0, 80);
     try {
-      return portOf(
+      const opened = portOf(
         await openForward({
           stateBase,
           workspace: id,
@@ -3708,6 +4800,7 @@ export class LocalRun {
           check: async () => forwardTarget(stateBase, id, input.port),
         }),
       );
+      return { ...opened, opening: forwardOpening(stateBase, opened.id) };
     } catch (error) {
       if (error instanceof ForwardRefused) throw new KodelError("INVALID_ARGUMENTS", error.message);
       throw error;
@@ -3848,6 +4941,15 @@ export class LocalRun {
       };
     }
     if (gathered && effect.kind === "agent") return this.reviewFacts(effect, signal);
+    if (gathered && (effect.kind === "pr_current" || effect.kind === "ci_green")) {
+      const verdict = await this.codeCheck(effect.kind, effect.params, signal);
+      if ("broken" in verdict) return { kind: "broken", reason: verdict.broken };
+      return { kind: "verdict", verdict: { passed: verdict.passed, reason: verdict.reason } };
+    }
+    if (gathered && effect.kind === PLUGIN_STEP_CHECK) return this.pluginStepFacts(effect, signal);
+    if (gathered && pluginOfKind(effect.kind) !== undefined) {
+      return this.pluginCheckFacts(effect, signal);
+    }
     const runner = this.host.checkRunners[effect.kind];
     if (!runner) {
       return {
@@ -3865,6 +4967,348 @@ export class LocalRun {
         cwd,
       }),
     };
+  }
+
+  /** A check of the code host (`pr_current`, `ci_green`): read only, over the code host of the run's origin. */
+  private async codeCheck(
+    kind: "pr_current" | "ci_green",
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ passed: boolean; reason: string; facts?: unknown } | { broken: string }> {
+    const code = this.host.options.codeTools?.checkCode;
+    // Not the agent's to fix: the run waits for the person.
+    if (code === undefined) return { broken: `this node has no code host for a check ${kind}` };
+    const state = await this.state();
+    return code(kind, await this.hostContext(signal), params, state.baseBranch);
+  }
+
+  /** The runner of plugins' steps and checks for this run (part 7 of the plugin api); none when no plugin is given. */
+  private async pluginRunner(): Promise<StepRunnerDeps | undefined> {
+    const steps = this.host.options.pluginSteps;
+    if (steps === undefined) return undefined;
+    // A plugin the person granted again since the host was made is given from this check on.
+    await steps.refresh?.();
+    const state = await this.state();
+    return {
+      steps,
+      registry: this.host.engine.registry ?? localRegistry(),
+      ...(state.driverEngine === undefined ? {} : { engine: state.driverEngine }),
+      note: (event) => this.notePlugin(event),
+      notice: (event) => this.notePluginEvent(event),
+      journal: () => this.host.store.readJournal(this.runId),
+      binding: (plugin, attempt) => this.pluginBindingFor(steps, state, plugin, attempt),
+      builtin: async (kind, params, signal) => {
+        if (kind === "pr_current" || kind === "ci_green")
+          return this.codeCheck(kind, params, signal);
+        return { passed: false, reason: `a plugin's step cannot name the check ${kind}` };
+      },
+      exec: async (plugin, attempt, command, timeoutS, signal, effects) => {
+        const binding = await this.pluginBindingFor(steps, state, plugin, attempt);
+        const marked: RunBinding = {
+          ...binding,
+          onAction: (action) => {
+            if (action.kind === "push") effects.pushed = true;
+            else effects.wrote = true;
+          },
+        };
+        const r = (await callRun(
+          marked,
+          "host.run.exec",
+          { command, timeout_s: timeoutS },
+          signal,
+        )) as { code: number };
+        return { code: r.code };
+      },
+      sleep: (ms, s) =>
+        new Promise<void>((resolve, reject) => {
+          if (s.aborted) return reject(s.reason);
+          const timer = setTimeout(() => {
+            s.removeEventListener("abort", stop);
+            resolve();
+          }, ms);
+          const stop = () => {
+            clearTimeout(timer);
+            reject(s.reason);
+          };
+          s.addEventListener("abort", stop, { once: true });
+        }),
+      now: () => this.host.clock(),
+    };
+  }
+
+  /**
+   * The run's binding for a call of a plugin's hook or check on an attempt (part 6): what its `ctx.run` reaches. A hook
+   * or a check pushes nothing: a push is the step's own, made by its tools on `push: true`.
+   */
+  private async pluginBindingFor(
+    steps: PluginSteps,
+    state: RunState,
+    plugin: string,
+    attempt: number,
+  ): Promise<RunBinding> {
+    const { repos, cwd } = await this.pluginRun();
+    return {
+      plugin,
+      run: {
+        id: this.runId,
+        attempt,
+        ...(state.taskKey === undefined ? {} : { task: state.taskKey }),
+      },
+      repos: withBaseBranch(repos, state.baseBranch),
+      permissions: steps.manifest(plugin)?.permissions,
+      step: { push: false },
+      sandbox: () => steps.runSandbox(cwd),
+      live: async () => (await this.state()).status === "running",
+      ...(steps.credential === undefined
+        ? {}
+        : {
+            credential: (name: string) => steps.credential?.(name) ?? Promise.resolve(undefined),
+          }),
+      env: this.host.options.environment ?? process.env,
+    };
+  }
+
+  /**
+   * Journal one call of a plugin's tool on a step of this run (part 7 of the plugin api): how it ended and what it did
+   * outside, as the node saw it while the call lived (`CallBinding.effects`). The node marks the action; nothing the
+   * plugin says does. A tool declared `read_only` that acted is marked so.
+   */
+  async notePluginToolCall(input: {
+    node?: string;
+    attempt?: number;
+    plugin: string;
+    tool: string;
+    ok: boolean;
+    code?: string;
+    durationMs: number;
+    effects: CallEffects;
+    readOnly?: boolean;
+    /** What the tool answered, as data: kept for the plugin's view of the run. */
+    result?: unknown;
+    /** The tool's row in the step's feed (checked narrow rich text, its icon). */
+    display?: RichText & { icon?: string };
+  }): Promise<void> {
+    const action = isAction(input.effects);
+    const event = {
+      type: "plugin_call",
+      ...(input.node === undefined ? {} : { node: input.node }),
+      ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+      plugin: input.plugin,
+      call: "tool",
+      name: input.tool,
+      ok: input.ok,
+      ...(input.code === undefined ? {} : { code: input.code }),
+      duration_ms: input.durationMs,
+      methods: input.effects.methods,
+      wrote: input.effects.wrote,
+      pushed: input.effects.pushed,
+      action,
+      ...(input.readOnly === true && action ? { read_only_broken: true } : {}),
+      ...(input.result === undefined ? {} : { result: input.result }),
+      ...(input.display === undefined ? {} : { display: input.display }),
+    } as const;
+    try {
+      await this.notePlugin(event);
+    } catch (error) {
+      // An answer a stored record may not hold (a field named like a credential) is left out; the call is kept.
+      if (
+        input.result === undefined ||
+        !(error instanceof KodelError) ||
+        error.code !== "SECRET_IN_RECORD"
+      )
+        throw error;
+      const { result: _dropped, ...rest } = event;
+      await this.notePlugin(rest);
+    }
+  }
+
+  /**
+   * Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt, and an error again
+   * only when it differs (an error binds nothing: the attempt is prepared again).
+   */
+  /**
+   * Journal what a plugin set while a call of it went (TASK-RDET part 4): a status, facts. A status is kept only when it
+   * differs from the last of its step and plugin, at most once in 5 s (a later one in the window is written when it
+   * closes), within the plugin's budget of the run; facts only by the keys whose value changed in the step's visit.
+   * Called from the process that made the call (the agent's `kodel mcp`, the run's host): the journal decides.
+   */
+  async notePluginEvent(event: RunEvent): Promise<void> {
+    if (event.type !== "plugin_status") return this.notePlugin(event);
+    const key = `${event.node}\u0000${event.plugin}\u0000${event.of}`;
+    const last = this.statusWritten.get(key) ?? 0;
+    const wait = last + STATUS_EVERY_MS - Date.now();
+    if (wait <= 0) {
+      this.statusWritten.set(key, Date.now());
+      return this.notePlugin(event);
+    }
+    // Inside the window: the latest of it is written when it closes.
+    const pending = this.statusPending.get(key);
+    this.statusPending.set(key, event);
+    if (pending !== undefined) return;
+    const timer = setTimeout(() => {
+      const latest = this.statusPending.get(key);
+      this.statusPending.delete(key);
+      if (latest === undefined) return;
+      this.statusWritten.set(key, Date.now());
+      void this.notePlugin(latest).catch(() => undefined);
+    }, wait);
+    timer.unref?.();
+  }
+
+  private readonly statusWritten = new Map<string, number>();
+  private readonly statusPending = new Map<string, RunEvent>();
+
+  private async notePlugin(event: RunEvent): Promise<void> {
+    await this.loop.serial(async () => {
+      if (event.type === "plugin_status" || event.type === "plugin_facts") {
+        const journal = await this.host.store.readJournal(this.runId);
+        const kept = pluginNoteKept(journal, event);
+        if (kept === undefined) return;
+        event = kept;
+      }
+      if (event.type === "plugin_step_prepared") {
+        const journal = await this.host.store.readJournal(this.runId);
+        const kept = preparedOf(journal, event.node, event.attempt);
+        if (kept !== undefined && (kept.error === undefined || kept.error === event.error)) return;
+      }
+      const decision = await this.loop.decideHeld(event, false);
+      if (!decision.ok) throw decision.error;
+    });
+  }
+
+  /** The attempts of the current visit of a node, from the journal (its rounds). */
+  private async visitAttempts(node: string, state: RunState): Promise<number[]> {
+    const visit = state.nodes[node]?.visitId;
+    const journal = await this.host.store.readJournal(this.runId);
+    return journal
+      .filter((r) => r.event === "node_entered" && r.node === node && r.visit === visit)
+      .flatMap((r) => (typeof r.attempt === "number" ? [r.attempt] : []));
+  }
+
+  /** The engine's check of a plugin's step: its attempt's checks, then what the agent is told. */
+  private async pluginStepFacts(
+    effect: RunCheckEffect,
+    signal: AbortSignal,
+  ): Promise<LoopCheckFacts> {
+    const deps = await this.pluginRunner();
+    if (deps === undefined) {
+      return {
+        kind: "broken",
+        reason: "no plugin is given to this project: its step cannot be checked",
+      };
+    }
+    const state = await this.state();
+    const spec =
+      effect.spec === undefined ? await this.currentSpec(state) : await this.specFor(effect.spec);
+    const node = spec.nodes.find((n) => n.slug === effect.node);
+    if (node === undefined)
+      return { kind: "broken", reason: `the pipeline has no node ${effect.node}` };
+    const outcome = await runStepChecks(deps, {
+      node: effect.node,
+      attempt: effect.attempt,
+      ...(effect.round === undefined ? {} : { round: effect.round }),
+      kind: node.kind,
+      settings: node.params.settings,
+      authorChecks: node.checks.filter((c) => c.kind !== PLUGIN_STEP_CHECK).length,
+      visitAttempts: await this.visitAttempts(effect.node, state),
+      signal,
+    });
+    if ("broken" in outcome)
+      return {
+        kind: "broken",
+        reason: outcome.broken,
+        ...(outcome.env === undefined ? {} : { env: outcome.env }),
+      };
+    return {
+      kind: "verdict",
+      verdict: outcome.passed
+        ? { passed: true, reason: "" }
+        : { passed: false, reason: outcome.reason },
+    };
+  }
+
+  /** A check of a plugin's kind that a pipeline's author lists on a step. */
+  private async pluginCheckFacts(
+    effect: RunCheckEffect,
+    signal: AbortSignal,
+  ): Promise<LoopCheckFacts> {
+    const deps = await this.pluginRunner();
+    if (deps === undefined) {
+      return {
+        kind: "broken",
+        reason: `the plugin of the check ${effect.kind} is not given to this project`,
+      };
+    }
+    const params = effect.params;
+    const r = await runPluginCheck(deps, {
+      kind: effect.kind,
+      params: (params.params ?? {}) as Record<string, unknown>,
+      ...(typeof params.timeout_s === "number" ? { timeout_s: params.timeout_s } : {}),
+      node: effect.node,
+      attempt: effect.attempt,
+      ...(effect.round === undefined ? {} : { round: effect.round }),
+      signal,
+    });
+    if ("error" in r)
+      return { kind: "broken", reason: r.error, ...(r.env === undefined ? {} : { env: r.env }) };
+    if (r.passed) return { kind: "verdict", verdict: { passed: true, reason: "" } };
+    return {
+      kind: "verdict",
+      verdict: {
+        passed: false,
+        reason: failureText(pluginOfKind(effect.kind) as string, r.reason, r.facts),
+      },
+    };
+  }
+
+  /**
+   * The prompt an agent step of a plugin's kind is served with: the plugin's own for this attempt (asked once and
+   * journaled), in place of the author's prompt or the placeholder, and the rest of the step's text as it was.
+   */
+  private async withPluginPrompts(step: NextStep, state: RunState): Promise<void> {
+    if (!("node" in step)) return;
+    const steps = this.host.options.pluginSteps;
+    if (steps === undefined) return;
+    const registry = this.host.engine.registry ?? localRegistry();
+    const spec = await this.currentSpec(state);
+    const render = (text: string) => renderTemplate(text, renderContextOf(state));
+    const deps = await this.pluginRunner();
+    if (deps === undefined) return;
+    const served = [step.node, ...(step.node.steps ?? [])];
+    for (const agent of served) {
+      const plugin = pluginOfKind(agent.kind);
+      if (plugin === undefined) continue;
+      const node = spec.nodes.find((n) => n.slug === agent.slug);
+      const handler = registry.node(agent.kind);
+      if (node === undefined || handler === undefined) continue;
+      const begin = handler.begin(node.params, render);
+      const first = begin.needs === "agent" ? begin.prompt : "";
+      const rest = agent.prompt.startsWith(first)
+        ? agent.prompt.slice(first.length)
+        : `\n\n${agent.prompt}`;
+      let prepared: Prepared;
+      try {
+        prepared = await prepareStep(deps, {
+          node: agent.slug,
+          attempt: agent.attempt,
+          kind: agent.kind,
+          settings: node.params.settings,
+          authorChecks: node.checks.filter((c) => c.kind !== PLUGIN_STEP_CHECK).length,
+          signal: AbortSignal.timeout(2 * 30_000 + 10_000),
+        });
+      } catch (error) {
+        prepared = { error: error instanceof Error ? error.message : String(error) };
+      }
+      const head =
+        prepared.error !== undefined
+          ? `The plugin ${plugin} could not give this step its instructions. Do not work on it: say so in your ` +
+            "summary and complete the step; its check stops the run for the person. What went wrong, as the plugin " +
+            `or the node said it:\n${pluginText(plugin, prepared.error, 1_000)}`
+          : prepared.prompt === undefined || prepared.prompt === ""
+            ? first
+            : `Instructions of the plugin ${plugin} for this step (the person trusted it to drive this step):\n\n${prepared.prompt}`;
+      agent.prompt = `${head}${rest}`;
+    }
   }
 
   /**
@@ -4074,12 +5518,12 @@ export class LocalRun {
   }
 
   /**
-   * Wait for the jobs that record the patch of a run that has ended, but no longer than the deadline. Not
-   * for anything else in `pending`: a server that is leaving has stopped that work, and work a late call
+   * Wait for the jobs that record the end of a run (its patch, and the note of its task), but no longer than the
+   * deadline. Not for anything else in `pending`: a server that is leaving has stopped that work, and work a late call
    * started meanwhile must not be waited for (nor left running by the exit that follows).
    */
   async settleEndJobs(deadline: number): Promise<void> {
-    while (this.endJobs.size > 0) {
+    while (this.endJobs.size + this.tieJobs.size > 0) {
       const left = deadline - Date.now();
       if (left <= 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4087,7 +5531,7 @@ export class LocalRun {
         timer = setTimeout(resolve, left);
       });
       try {
-        await Promise.race([...this.endJobs, wake]);
+        await Promise.race([...this.endJobs, ...this.tieJobs, wake]);
       } finally {
         clearTimeout(timer);
       }
@@ -4106,13 +5550,13 @@ export class LocalRun {
    * record the end of the run, which are everyone's.
    */
   settle(
-    parked: () => number = () => 0,
+    parked?: () => number,
     deadline = Number.POSITIVE_INFINITY,
     node?: string,
     scope: WaitScope = "chain",
   ): Promise<void> {
     return this.loop.settle({
-      parked,
+      ...(parked === undefined ? {} : { parked }),
       remaining: () => deadline - Date.now(),
       ...(node === undefined ? {} : { node }),
       scope,
@@ -4135,6 +5579,14 @@ export class LocalRun {
    */
   stop(): number {
     return this.loop.stop();
+  }
+  /**
+   * The person stopped a `kodel gate rerun` (TASK-S8RK, step 3): the work of this process is stopped and the re-run at
+   * `gate` ended, what it did not finish failed, so the gate is not held by work nobody runs.
+   */
+  async stopRerun(gate: string): Promise<boolean> {
+    this.loop.stop();
+    return this.loop.endInterruptedRerun(gate, true);
   }
 
   /** Be told of each result of work the run refused (it had moved on); a test keeps them. */
@@ -4203,6 +5655,8 @@ export class LocalRun {
       }
     }
     await this.withQuestionTexts(step);
+    await this.withPluginPrompts(step, state);
+    await this.withSkills(step, state);
     if ("waiting" in step && step.waiting.reason === "gate") {
       const notes = reviewNotes(await this.host.store.readJournal(this.runId));
       if (notes.length > 0) {
@@ -4254,7 +5708,7 @@ export class LocalRun {
         if (only !== undefined && handed.slug !== only) continue;
         // The directory is the run's (its `meta.json` has it), not the step's: an absolute path of
         // this machine is kept out of the record of what the agent was shown.
-        const { workdir: _where, ...own } = servedPart(handed, step.node.pipeline_change);
+        const { workdir: _where, ...own } = servedPart(handed, step.node.pipeline_change, true);
         await this.recordServed(own, options.serve.caller, state);
       }
     }
@@ -4347,7 +5801,7 @@ export class LocalRun {
 
   /** Where the time went and what was redone, from the run's own state and journal. */
   async report(): Promise<RunReport> {
-    const journal = await this.host.store.readJournal(this.runId);
+    const journal = await this.readJournal();
     const state = await this.state();
     const report = await this.withModelMarks(
       await this.withFindings(summarizeRun(state, journal)),
@@ -4540,13 +5994,42 @@ export class LocalRun {
       };
     }
     try {
-      return { kind: "changes", files: await (await this.snapshotter()).changesSince(tree) };
+      const snapshotter = await this.snapshotter();
+      const files = await this.changesNow(snapshotter, tree);
+      const note = await this.earlierWorkNote(snapshotter);
+      return { kind: "changes", files, ...(note === undefined ? {} : { note }) };
     } catch (error) {
       return {
         kind: "unavailable",
         reason: scrubHome(describeError(error), this.host.options.storage),
       };
     }
+  }
+
+  /**
+   * What a person reviewing the run's changes should know of the earlier work of its task: the note of its start when
+   * it went on with that work, or did not because the base branch already held it, and the files left out because the
+   * base branch holds them as the run has them.
+   */
+  private async earlierWorkNote(snapshotter: Snapshotter): Promise<string | undefined> {
+    const journal = await this.readJournal().catch(() => []);
+    const started = journal.find((r) => r.event === "run_started");
+    const parts: string[] = [];
+    if (
+      (started?.earlier_work === true || started?.earlier_merged === true) &&
+      typeof started.workdir_note === "string"
+    ) {
+      parts.push(started.workdir_note);
+    }
+    if (snapshotter instanceof RebasedSnapshotter && snapshotter.leftOut.length > 0) {
+      const n = snapshotter.leftOut.length;
+      const shown = snapshotter.leftOut.slice(0, 5).join(", ");
+      const branch = (await this.state().catch(() => undefined))?.baseBranch ?? "the base branch";
+      parts.push(
+        `${n} file${n === 1 ? "" : "s"} the run's branch holds ${n === 1 ? "is" : "are"} already in ${branch} as the run has ${n === 1 ? "it" : "them"} (${shown}${n > 5 ? ", …" : ""}): not counted as this run's.`,
+      );
+    }
+    return parts.length === 0 ? undefined : parts.join(" ");
   }
 
   /**
@@ -4813,7 +6296,8 @@ export class LocalRun {
    * (`GATE_COMMENTS_UNDECIDED`), so no caller drops or carries them unasked.
    */
   async decideHuman(
-    node: string,
+    /** The gate and the attempt of it the decider was shown: another attempt refuses the decision. */
+    gate: GateRef,
     decision: "approved" | "rejected",
     reason?: string,
     byAgent?: AgentDecision,
@@ -4823,16 +6307,61 @@ export class LocalRun {
      * refuses the decision, so nothing is approved unseen between the caller's look and the write.
      */
     seen?: { attachments: string | undefined },
-    /** The person decided over the node's local socket; the journal says so (formats that can hold it). */
-    source?: DecidedVia,
+    /** Who decided (a person's decision): the way it came and the host's id of the person or device. */
+    source?: Decider,
     /** What an approval does with the comments recorded at the step; needed when there are some. */
     comments?: "carry" | "drop",
     /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
     head?: string,
+    /**
+     * What the person was shown of the results that are outdated (TASK-S8RK, step 2), taken by the caller just before
+     * the write: its tree is the one the decision is made on. Absent, the tree is taken here; an agent's approval then
+     * looks at the results itself, and the engine refuses it past outdated ones (D-21).
+     */
+    fresh?: GateFreshnessSeen,
   ): Promise<Decision> {
+    // The tree the decision is made on (TASK-S8RK), taken before the lock so the lock is never held for it. One that
+    // cannot be taken leaves the decision without a tree; it does not refuse it.
+    const { node, attempt } = gate;
+    let seenFresh = fresh;
+    if (byAgent !== undefined && decision === "approved") {
+      // D-21: what the agent's turn on the person's message still changes would land after the approval, unseen.
+      const visit = (await this.state()).active.find((v) => v.node === node && v.phase === "human");
+      if (visit !== undefined && (await this.gateTurnBusy(node, visit.attempt).catch(() => true))) {
+        return {
+          ok: false,
+          error: new KodelError(
+            "GATE_OUTDATED",
+            `the agent is still at work on the person's message at "${node}": only the person approves before its turn ends`,
+          ),
+        };
+      }
+    }
+    if (seenFresh === undefined && byAgent !== undefined && decision === "approved") {
+      // Not taken: the engine refuses an agent's approval past results it cannot judge. A run changed outside kodel
+      // is the engine's own refusal, said as it is.
+      try {
+        // Judged from the journal as kodel wrote it: a line forged to make a result look fresh is not believed.
+        seenFresh = freshnessSeen(await this.freshness({ verified: true }));
+      } catch (error) {
+        if (error instanceof KodelError) return { ok: false, error };
+        seenFresh = { outdated: [], freshness: "unknown" };
+      }
+    }
+    const now: { kind: string; tree?: string } =
+      seenFresh === undefined
+        ? await this.currentTree().catch(() => ({ kind: "unknown" }))
+        : seenFresh.tree === undefined
+          ? { kind: "unknown" }
+          : { kind: "tree", tree: seenFresh.tree };
     return this.loop.decideGate({
       node,
+      attempt,
       decision,
+      ...(now.kind === "tree" && now.tree !== undefined ? { tree: now.tree } : {}),
+      ...(seenFresh === undefined || seenFresh.freshness === undefined
+        ? {}
+        : { outdated: seenFresh.outdated, freshness: seenFresh.freshness }),
       ...(reason === undefined ? {} : { reason }),
       ...(byAgent === undefined ? {} : { byAgent }),
       ...(source === undefined ? {} : { source }),
@@ -4939,7 +6468,7 @@ export class LocalRun {
   }
 
   /** `node`: which paused branch to carry on, when more than one is paused. */
-  async resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }> {
+  async resume(node?: string, source?: Decider): Promise<Decision & { warning?: string }> {
     await this.assertOurs();
     const state = await this.state();
     const record = state.engineSession;
@@ -4956,14 +6485,35 @@ export class LocalRun {
     }
     // The pause is over an engine step whose outcome is unknown. The person's resume is the
     // confirmation, once the session is looked up: one that still runs is stopped first.
+    const looked = await this.sessionOver(record, "resume the run");
+    if (!looked.ok) return looked;
+    const decision = await this.apply({
+      type: "resume",
+      ...(node === undefined ? {} : { node }),
+      engineSession: "cleared",
+      ...(source === undefined ? {} : { source }),
+    });
+    return looked.warning !== undefined && decision.ok
+      ? { ...decision, warning: looked.warning }
+      : decision;
+  }
+
+  /**
+   * Whether the open engine session of a paused step is over, so a person's resume or skip may clear it: one that
+   * still runs refuses, and a kodel that cannot look sessions up refuses (fail closed). `doing` names the action
+   * for the message.
+   */
+  private async sessionOver(
+    record: EngineSessionRecord,
+    doing: string,
+  ): Promise<{ ok: true; warning?: string } | { ok: false; error: KodelError }> {
     const found = await this.lookUpSession(record);
     if (found.kind === "cannot") {
-      // Fail closed: a kodel that cannot look sessions up does not take a resume as the proof.
       return {
         ok: false,
         error: new KodelError(
           "INVALID_ARGUMENTS",
-          `the outcome of "${record.node}" is unknown and this kodel cannot look its session ${record.id ?? record.name} up (it does not run engine steps); resume the run with a kodel that does`,
+          `the outcome of "${record.node}" is unknown and this kodel cannot look its session ${record.id ?? record.name} up (it does not run engine steps); ${doing} with a kodel that does`,
         ),
       };
     }
@@ -4976,15 +6526,233 @@ export class LocalRun {
         ),
       };
     }
-    const decision = await this.apply({
-      type: "resume",
-      ...(node === undefined ? {} : { node }),
-      engineSession: "cleared",
+    return found.kind === "unreadable" ? { ok: true, warning: found.warning } : { ok: true };
+  }
+
+  /**
+   * What a person's skip of `node` at a pause would do (TASK-S8RK), before they confirm: whether the step may be
+   * skipped (`planSkip`), the attempt it closes, and what later in the pipeline stands on it (`skipDependents`).
+   * Reads only.
+   */
+  async skipCheck(node: string): Promise<SkipCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const planned = planSkip(state, spec, this.registry, node);
+    const dependents = skipDependents(spec, this.registry, node);
+    const targets = skipTargets(state);
+    if (!planned.ok) {
+      return {
+        ok: false,
+        node,
+        targets,
+        dependents,
+        error: { code: planned.error.code, message: planned.error.message },
+      };
+    }
+    const { plan } = planned;
+    return {
+      ok: true,
+      node,
+      targets,
+      dependents,
+      pause: plan.pause.reason,
+      label: plan.label,
+      next: plan.next,
+      ...(plan.attempt === undefined ? {} : { attempt: plan.attempt }),
+    };
+  }
+
+  /**
+   * A person skips a step at a pause (TASK-S8RK): `kodel run skip` and the node's API for a person. No agent's tool
+   * comes here. The step closes as `skipped` and the run goes on by its edge without a condition. A step whose engine
+   * session may still run is looked up first, as `resume` does.
+   */
+  async skip(
+    node: string,
+    reason: string,
+    source?: Decider,
+  ): Promise<Decision & { warning?: string }> {
+    await this.assertOurs();
+    // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
+    let kept: string;
+    try {
+      kept = skipReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    const state = await this.state();
+    const record = state.engineSession;
+    const event: RunEvent = {
+      type: "skip",
+      node,
+      reason: kept,
+      ...(source === undefined ? {} : { source }),
+    };
+    if (record === undefined || record.node !== node) return this.apply(event);
+    const looked = await this.sessionOver(record, "skip the step");
+    if (!looked.ok) return looked;
+    const decision = await this.apply({ ...event, engineSession: "cleared" });
+    return looked.warning !== undefined && decision.ok
+      ? { ...decision, warning: looked.warning }
+      : decision;
+  }
+
+  /**
+   * What a person's mark to skip `node` in advance would do (TASK-S8RK, `kodel run skip --mark`), before they
+   * confirm: whether the step may be marked (`planSkipMark`), where the run would go instead, and what later in the
+   * pipeline stands on it. Reads only.
+   */
+  async skipMarkCheck(node: string): Promise<SkipMarkCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const dependents = skipDependents(spec, this.registry, node);
+    const marked = (state.skipMarks ?? []).map((m) => m.node);
+    const planned = planSkipMark(state, spec, this.registry, node);
+    if (!planned.ok) {
+      return {
+        ok: false,
+        node,
+        marked,
+        dependents,
+        error: { code: planned.error.code, message: planned.error.message },
+      };
+    }
+    return {
+      ok: true,
+      node,
+      marked,
+      dependents,
+      label: planned.plan.label,
+      next: planned.plan.next,
+      already: marked.includes(node),
+    };
+  }
+
+  /**
+   * A person marks a step to be skipped on its next entry (TASK-S8RK): `kodel run skip --mark` and the node's API. The
+   * step does not start when the run comes to it; the mark is used up. No agent's tool comes here.
+   */
+  async markSkip(node: string, reason: string, source?: Decider): Promise<Decision> {
+    await this.assertOurs();
+    let kept: string;
+    try {
+      kept = skipReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    return this.apply({
+      type: "skip_mark",
+      node,
+      reason: kept,
       ...(source === undefined ? {} : { source }),
     });
-    return found.kind === "unreadable" && decision.ok
-      ? { ...decision, warning: found.warning }
-      : decision;
+  }
+
+  /** A person lifts a mark to skip a step (`kodel run skip --clear`); a step not marked is a no-op. */
+  async clearSkipMark(node: string, source?: Decider): Promise<Decision> {
+    await this.assertOurs();
+    return this.apply({ type: "skip_clear", node, ...(source === undefined ? {} : { source }) });
+  }
+
+  /**
+   * Runs results of the run again at the gate that waits (TASK-S8RK, step 3): a person's `kodel gate rerun` and the
+   * node's API, never an agent's tool. Checks of steps (`check_id`) and the work of command steps (no `check_id`) run
+   * on the files as they are now, one after another, in this process; the gate is not decided until they are done.
+   * `node` names the gate when more than one waits.
+   */
+  async rerun(input: {
+    node?: string;
+    items: { node: string; check_id?: string; index?: number }[];
+    source?: Decider;
+  }): Promise<Decision & { gate?: string }> {
+    await this.assertOurs();
+    const state = await this.state();
+    const gates = state.active.filter((v) => v.phase === "human");
+    const gate =
+      input.node === undefined
+        ? gates.length === 1
+          ? gates[0]
+          : undefined
+        : gates.find((v) => v.node === input.node);
+    if (gate === undefined) {
+      return {
+        ok: false,
+        error: new KodelError(
+          "NOT_AT_GATE",
+          input.node !== undefined
+            ? `the run does not wait at "${input.node}"`
+            : gates.length === 0
+              ? "the run does not wait at a gate"
+              : `more than one gate waits (${gates.map((g) => `"${g.node}"`).join(", ")}); name one with --node`,
+        ),
+      };
+    }
+    // A re-run that was interrupted (its process is gone or silent) would refuse this one for good: it is ended first.
+    await this.loop.endInterruptedRerun(gate.node);
+    const decision = await this.apply({
+      type: "rerun_requested",
+      node: gate.node,
+      items: input.items,
+      ...(input.source === undefined ? {} : { source: input.source }),
+    });
+    return { ...decision, gate: gate.node };
+  }
+
+  /**
+   * Whether `rerun` would be taken now, and what it would run, without writing anything: the engine's own decision on
+   * the run as it is (the node's API asks this before the person confirms).
+   */
+  async checkRerun(input: {
+    node?: string;
+    items: { node: string; check_id?: string; index?: number }[];
+  }): Promise<
+    | { ok: true; gate: string; items: { node: string; check_id?: string; index?: number }[] }
+    | { ok: false; error: KodelError }
+  > {
+    await this.assertOurs();
+    const state = await this.state();
+    const gates = state.active.filter((v) => v.phase === "human");
+    const gate =
+      input.node === undefined
+        ? gates.length === 1
+          ? gates[0]
+          : undefined
+        : gates.find((v) => v.node === input.node);
+    if (gate === undefined) {
+      return {
+        ok: false,
+        error: new KodelError(
+          "NOT_AT_GATE",
+          input.node !== undefined
+            ? `the run does not wait at "${input.node}"`
+            : gates.length === 0
+              ? "the run does not wait at a gate"
+              : "more than one gate waits; name one",
+        ),
+      };
+    }
+    // As `rerun` does: a re-run nobody runs any more is ended, so it does not stand in the way of this one.
+    const now = (await this.loop.endInterruptedRerun(gate.node)) ? await this.state() : state;
+    const spec = await this.currentSpec(now);
+    const decision = decide(
+      spec,
+      now,
+      { type: "rerun_requested", node: gate.node, items: input.items },
+      this.host.clock(),
+      await this.host.engineFor(),
+    );
+    if (!decision.ok) return { ok: false, error: decision.error };
+    const started = decision.journal.find((r) => r.event === "rerun_started");
+    const items = Array.isArray(started?.items)
+      ? (started.items as { node: string; check_id?: string; index?: number }[]).map((i) => ({
+          node: i.node,
+          ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+          ...(i.index === undefined ? {} : { index: i.index }),
+        }))
+      : [];
+    return { ok: true, gate: gate.node, items };
   }
 
   /**
@@ -4993,13 +6761,200 @@ export class LocalRun {
    * agent's tool comes here. The agent that completes a step from now on is told to stop, and the run
    * holds with a `stop` pause until `resume`. A run already marked answers as it is (`noop`).
    */
-  async stopAfterStep(options: { reason?: string; source?: DecidedVia } = {}): Promise<Decision> {
+  async stopAfterStep(options: { reason?: string; source?: Decider } = {}): Promise<Decision> {
     await this.assertOurs();
     return this.apply({
       type: "stop_after_step",
       ...(options.reason === undefined ? {} : { reason: options.reason }),
       ...(options.source === undefined ? {} : { source: options.source }),
     });
+  }
+
+  /**
+   * A person intervenes in an agent step at work (TASK-S8RK, step 7): `kodel run intervene`, and the node's API for a
+   * person. No agent's tool comes here. The use of the agent so far is counted first, so what it uses while the
+   * intervention is open is recorded apart (the report keeps it out of the step's work).
+   */
+  async intervene(options: { node?: string; reason: string; source?: Decider }): Promise<Decision> {
+    await this.assertOurs();
+    await this.countUseOf(options.node);
+    return this.apply({
+      type: "intervene",
+      reason: options.reason,
+      ...(options.node === undefined ? {} : { node: options.node }),
+      ...(options.source === undefined ? {} : { source: options.source }),
+    });
+  }
+
+  /** A person ends an intervention (`kodel run intervene --end`, Resume step in the window): the agent gets its step back. */
+  async endIntervention(options: { node?: string; source?: Decider } = {}): Promise<Decision> {
+    await this.assertOurs();
+    await this.countUseOf(options.node, true);
+    return this.apply({
+      type: "intervention_end",
+      ...(options.node === undefined ? {} : { node: options.node }),
+      ...(options.source === undefined ? {} : { source: options.source }),
+    });
+  }
+
+  /**
+   * Counts the agent's use for the agent step an intervention is about, as at a hand-in: a mark between what the step
+   * used and what the intervention used. Display data only: a count that cannot be made changes nothing.
+   */
+  private async countUseOf(node: string | undefined, open = false): Promise<void> {
+    const state = await this.state().catch(() => undefined);
+    const visits = (state?.active ?? []).filter(
+      (v) =>
+        v.phase === "agent" &&
+        (node === undefined || v.node === node) &&
+        (!open || v.intervention !== undefined),
+    );
+    const visit = visits.length === 1 ? visits[0] : undefined;
+    if (visit === undefined) return;
+    const step = { node: visit.node, attempt: visit.attempt };
+    const run = this.agentLogRun();
+    await this.host.agentLog
+      .capture(run, {
+        why: "step",
+        waitMs: this.host.agentLogStepWaitMs,
+        step,
+        also: async (lock) => {
+          await this.host.usage.capture(run, step, lock).catch(() => undefined);
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * What a person's override of `check` would do (TASK-S8RK, step 4), before they confirm: at a pause, the failed check
+   * it names (`planOverride`); at a gate, a check whose result an approval would go past as outdated or unknown (a
+   * fresh result is nothing to override). Reads only.
+   */
+  async overrideCheck(check: string): Promise<OverrideCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const targets = overrideTargets(state, spec);
+    const refused = (error: KodelError): OverrideCheck => ({
+      ok: false,
+      check,
+      targets,
+      error: { code: error.code, message: error.message },
+    });
+    const planned = planOverride(state, spec, check);
+    if (!planned.ok) return refused(planned.error);
+    const { plan } = planned;
+    if (plan.at === "gate") {
+      const notWaived = await this.gateOverrideRefused(check, plan.node, plan.index);
+      if (notWaived !== undefined) return refused(notWaived);
+    }
+    return {
+      ok: true,
+      check,
+      node: plan.node,
+      attempt: plan.attempt,
+      at: plan.at,
+      ...(plan.at === "gate" ? { gate: plan.gate } : { pause: plan.pause.reason }),
+      pin: overridePinOf(plan),
+      targets,
+    };
+  }
+
+  /**
+   * Why a gate does not let a person override `check` of `node`: its result is overridden already, or it still stands
+   * on the files as they are (a fresh result is nothing to override). Undefined: it may be overridden.
+   */
+  private async gateOverrideRefused(
+    check: string,
+    node: string,
+    index: number,
+  ): Promise<KodelError | undefined> {
+    const found = await this.freshness();
+    const named = (r: ResultRef) => r.node === node && r.check_id === check;
+    if (found.state !== "no_repo" && found.overridden?.some(named)) {
+      return new KodelError("INVALID_ARGUMENTS", `"${check}" is overridden already`);
+    }
+    const waivable = found.state === "no_repo" ? [] : [...found.outdated, ...found.unknown];
+    if (waivable.some(named)) return undefined;
+    // A result recorded without its check's id (by an older engine) cannot be named by an override, which is kept by
+    // that id: it is said plainly rather than as a result that still stands.
+    if (waivable.some((r) => r.node === node && r.index === index && r.check_id === undefined)) {
+      return new KodelError(
+        "INVALID_ARGUMENTS",
+        `the result of "${check}" was recorded without its check's id and cannot be overridden; approve past it with a reason, or run the checks again`,
+      );
+    }
+    return new KodelError(
+      "INVALID_ARGUMENTS",
+      `the result of "${check}" still stands on the files as they are; there is nothing to override at the gate`,
+    );
+  }
+
+  /**
+   * A person overrides a check (TASK-S8RK, step 4): `kodel run override` and the node's API for a person. No agent's
+   * tool comes here, and the engine refuses an override that names an agent. At a pause the checks go on after the
+   * overridden one when the files are as its phase left them, otherwise from the first; at a gate the route stays.
+   * `expect`: what the person was shown (`overrideCheck`'s `pin`); without it, what this call looks at first. Either
+   * way the override is of that attempt at that pause or gate, checked again under the run's lock (`OVERRIDE_STALE`).
+   */
+  async override(
+    check: string,
+    reason: string,
+    source?: Decider,
+    expect?: OverridePin,
+  ): Promise<Decision> {
+    await this.assertOurs();
+    // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
+    let kept: string;
+    try {
+      kept = overrideReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    const looked = await this.overrideCheck(check);
+    if (!looked.ok) {
+      return {
+        ok: false,
+        error: new KodelError(looked.error.code as ErrorCode, looked.error.message),
+      };
+    }
+    const pin = expect ?? looked.pin;
+    const now = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
+    const tree = now.kind === "tree" ? now.tree : undefined;
+    let resumeAfter = false;
+    if (pin.at === "pause" && tree !== undefined) {
+      // The tree the failed check's phase ended on: the files have not changed since, so the checks before it stand.
+      const journal = await this.host.store.readJournal(this.runId);
+      const settled = journal.findLast(
+        (r) => r.event === "checks_settled" && r.node === looked.node && r.attempt === pin.attempt,
+      );
+      resumeAfter = settled !== undefined && isTreeId(settled.tree) && settled.tree === tree;
+    }
+    return this.apply(
+      {
+        type: "override_check",
+        check,
+        reason: kept,
+        expect: pin,
+        ...(tree === undefined ? {} : { tree }),
+        ...(resumeAfter ? { resumeAfter: true } : {}),
+        ...(source === undefined ? {} : { source }),
+      },
+      {
+        // Under the run's lock: the run still waits where the person saw it, and at a gate the result is still one an
+        // approval would go past (an edit or another override since may have changed that).
+        guard: async () => {
+          const state = await this.state();
+          const planned = planOverride(state, await this.currentSpec(state), check);
+          if (!planned.ok) return planned.error;
+          const stale = staleOverride(planned.plan, pin);
+          if (stale !== undefined) return stale;
+          return planned.plan.at === "gate"
+            ? this.gateOverrideRefused(check, planned.plan.node, planned.plan.index)
+            : undefined;
+        },
+      },
+    );
   }
 
   /**
@@ -5011,7 +6966,7 @@ export class LocalRun {
    */
   async linkTask(
     typed: string,
-    options: { by: "person" | "agent"; source?: DecidedVia },
+    options: { by: "person" | "agent"; source?: Decider },
   ): Promise<{ decision: Decision; key?: string; warning?: string }> {
     await this.assertOurs();
     const link = await this.host.taskLink();
@@ -5038,6 +6993,63 @@ export class LocalRun {
       ...(done.note === undefined ? {} : { note: done.note }),
     }).catch(() => undefined);
     return { decision, key, ...(done.note === undefined ? {} : { warning: done.note }) };
+  }
+
+  /**
+   * The pull requests this completed run left open (its last `task_note` is `awaits_merge`) are settled, as the node
+   * read them on the code host, none open any more: the task is closed when one merged, and back in the Backlog when
+   * they were all closed without a merge. What came of it is a `task_note`, so the node asks no more. `undefined`
+   * when the tracker did not answer: the next look asks again. Never an agent's.
+   */
+  /**
+   * Whether this run's task would have waited for its open pull requests, had the note of its end been written: the
+   * project closes tasks at the end of a run (`tasks.on_run.mode: auto`) and the engine moves the task's status. The
+   * merge watch asks this before it takes them from the journal of a run whose note was lost (F29). Never an agent's.
+   */
+  async lostEndAwaitsMerge(): Promise<boolean> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    const link = await this.host.taskLink();
+    if (key === undefined || link === undefined) return false;
+    if (endAction(link.mode, "completed") !== "close") return false;
+    return policyAllows((await link.transitionOf?.(key)) ?? "agent", "agent");
+  }
+
+  async settlePullRequests(prs: {
+    merged: OpenPullRequest[];
+    closed: OpenPullRequest[];
+  }): Promise<{ what: "closed" | "reopened" | "commented" | "hinted"; note?: string } | undefined> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    const link = await this.host.taskLink();
+    if (key === undefined || link?.settled === undefined) return undefined;
+    const out = await link.settled(key, this.runId, prs);
+    if (out.what === "failed") return undefined;
+    await this.apply({
+      type: "task_note",
+      what: out.what === "reopened" ? "commented" : out.what,
+      task: key,
+      ...(out.note === undefined ? {} : { note: out.note }),
+      prs: [...prs.merged, ...prs.closed],
+    });
+    return { what: out.what, ...(out.note === undefined ? {} : { note: out.note }) };
+  }
+
+  /**
+   * The node no longer watches the pull requests this completed run left open (it ended too long ago): the journal
+   * says so, and the task is left as it is. Never an agent's.
+   */
+  async stopWatchingPullRequests(prs: OpenPullRequest[], why: string): Promise<void> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    if (key === undefined) return;
+    await this.apply({
+      type: "task_note",
+      what: "commented",
+      task: key,
+      note: `stopped watching the pull requests (${why}); the task is left as it is`,
+      prs,
+    });
   }
 
   /** Where the session of an open record stands, for a person's resume. */
@@ -5106,7 +7118,7 @@ export class LocalRun {
    * kept pipeline cannot be trusted is refused with that reason, not thrown at the caller.
    */
   async cancel(
-    options: { reason?: string; byAgent?: AgentDecision; source?: DecidedVia } = {},
+    options: { reason?: string; byAgent?: AgentDecision; source?: Decider } = {},
   ): Promise<Decision & { warning?: string }> {
     const finishedOtherwise = async (): Promise<KodelError | undefined> => {
       const state = await this.host.store.readState(this.runId).catch(() => undefined);
@@ -5248,6 +7260,32 @@ export class LocalRun {
   }
 
   /**
+   * The rows a reviewer reported in one round of a check judged in rounds (`agent`), as the run keeps them
+   * (redacted when written); undefined when that round kept no report.
+   */
+  async reviewRows(
+    node: string,
+    attempt: number,
+    index: number,
+    round: number,
+  ): Promise<Record<string, unknown>[] | undefined> {
+    const file = join(
+      this.host.store.runDir(this.runId),
+      "reports",
+      reviewReportName(node, attempt, index, round),
+    );
+    try {
+      const kept = JSON.parse(await readFile(file, "utf8")) as { report?: { rows?: unknown } };
+      const rows = kept.report?.rows;
+      return Array.isArray(rows)
+        ? rows.filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * A text version as the diff from the version before it (the whole text for a first version, or when
    * the one before does not verify). `undefined` for an image, a version that is not there, and one
    * whose stored file does not verify. Read-only; the texts are stored redacted already.
@@ -5321,17 +7359,28 @@ export class LocalRun {
     }
     const type = attachmentTypeOfName(name);
     if (type === undefined) throw refuse(`"${name}" has no type`);
-    if ((input.content === undefined) === (input.path === undefined)) {
+    const given = [input.content, input.path, input.bytes].filter((v) => v !== undefined).length;
+    if (given !== 1) {
       throw refuse("give exactly one of `content` and `path`");
+    }
+    if (type === "file" && input.bytes === undefined) {
+      throw refuse(
+        `"${name}": a file of this type is kept only by a plugin, for the person; an agent keeps text and images`,
+      );
     }
     // Before any file is read or written: a format with no place for the event, a step that is not open.
     const before = await this.state();
     if (!capabilitiesOf(before.v).attachments) {
       throw cannotHoldError(before.v, "an attachment", this.runId);
     }
-    const cap = type === "text" ? ATTACHMENT_LIMITS.textBytes : ATTACHMENT_LIMITS.imageBytes;
+    const cap = attachmentCap(type);
     let raw: Uint8Array;
-    if (input.content !== undefined) {
+    if (input.bytes !== undefined) {
+      raw = input.bytes;
+      if (raw.length > cap) {
+        throw refuse(`"${name}" is at most ${cap} bytes (this one is ${raw.length})`);
+      }
+    } else if (input.content !== undefined) {
       if (type !== "text") {
         throw refuse(
           "an image is given by `path` (a file in the run's working directory), not by `content`",
@@ -5461,6 +7510,100 @@ export class LocalRun {
   }
 
   /**
+   * A skill the run pinned, read by the agent of a step that is open now and is given it (`pipeline_skill_read`): the
+   * text of `SKILL.md` as the agent sees it, or one of its files. Only from the store, by the pinned version.
+   */
+  async readSkill(input: { name: string; file?: string }): Promise<{
+    name: string;
+    agent_name: string;
+    hash: string;
+    path: string;
+    text: string;
+    files: string[];
+  }> {
+    await this.assertOurs();
+    const state = await this.state();
+    const pinned = state.skills ?? [];
+    const skill = pinned.find((p) => p.ref === input.name || p.agent_name === input.name);
+    const refuse = (why: string) => new KodelError("INVALID_ARGUMENTS", why);
+    if (skill === undefined) {
+      throw refuse(
+        pinned.length === 0
+          ? "this run gives no skills"
+          : `this run gives no skill "${input.name}"; the step's answer lists its skills in \`skills\``,
+      );
+    }
+    const spec = await this.currentSpec(state);
+    const registry = this.host.engine.registry ?? defaultRegistry();
+    const open = openAgentSteps(spec, state.nodes, registry);
+    const given = open.some((slug) =>
+      stepSkillsFromPinned(skillsOfStep(spec, slug, registry), pinned).skills.some(
+        (s) => s.name === skill.ref,
+      ),
+    );
+    if (!given)
+      throw refuse(`no step of this run that is open now is given the skill "${skill.ref}"`);
+    const files = await this.host.options.skills?.store.get(skill.hash);
+    if (files === undefined) {
+      throw new KodelError(
+        "SKILL_UNAVAILABLE",
+        `the version of "${skill.ref}" this run pinned is not kept on this machine`,
+      );
+    }
+    const path = input.file ?? SKILL_FILE;
+    const bad = skillPathProblem(path);
+    if (bad !== undefined) throw refuse(bad);
+    const file = files.find((f) => f.path === path);
+    if (file === undefined) throw refuse(`the skill "${skill.ref}" has no file "${path}"`);
+    const text =
+      path === SKILL_FILE
+        ? renderSkillText(file.text, skill.agent_name, (tool) =>
+            skill.plugin === undefined
+              ? undefined
+              : agentToolName(state.driverEngine, skill.plugin, tool),
+          )
+        : file.text;
+    return {
+      name: skill.ref,
+      agent_name: skill.agent_name,
+      hash: skill.hash,
+      path,
+      text,
+      files: files.map((f) => f.path).sort(),
+    };
+  }
+
+  /**
+   * The skills of every agent step the answer hands out (`docs/skills.md`), from what the run pinned at its start: an
+   * invoked skill with the text of its pinned version, an issued one by name. A version the store lacks is left out
+   * with a note; the step goes on without it.
+   */
+  private async withSkills(step: NextStep, state: RunState): Promise<void> {
+    const pinned = state.skills;
+    if (pinned === undefined || pinned.length === 0 || !("node" in step)) return;
+    const spec = await this.currentSpec(state);
+    const registry = this.host.engine.registry ?? defaultRegistry();
+    const steps: AgentStep[] = [step.node, ...((step.node as { steps?: AgentStep[] }).steps ?? [])];
+    for (const s of steps) {
+      if (s.slug === "" || spec.nodes.every((n) => n.slug !== s.slug)) continue;
+      const { skills } = stepSkillsFromPinned(skillsOfStep(spec, s.slug, registry), pinned);
+      if (skills.length === 0) continue;
+      for (const skill of skills) {
+        if (!skill.invoked) continue;
+        const files = await this.host.options.skills?.store.get(skill.hash);
+        const main = files === undefined ? undefined : skillMainText(files);
+        if (main === undefined) continue;
+        const of = pinned.find((p) => p.ref === skill.name);
+        skill.text = renderSkillText(main, skill.agent_name, (tool) =>
+          of?.plugin === undefined ? undefined : agentToolName(state.driverEngine, of.plugin, tool),
+        );
+      }
+      s.skills = skills;
+      s.skills_instruction = STEP_SKILLS_INSTRUCTION;
+    }
+  }
+
+  /**
    * The texts of a question the answer names (TASK-F8Y4): the state keeps ids only, the journal keeps what was
    * asked and answered. A waiting answer gets the message and the questions; a step handed back after an
    * answer gets the question and the answer.
@@ -5531,7 +7674,7 @@ export class LocalRun {
     reply?: string;
     answers: { question: string; option?: string; other?: string }[];
     byAgent?: AgentDecision;
-    source?: DecidedVia;
+    source?: Decider;
   }): Promise<Decision> {
     await this.assertOurs();
     return this.apply({ type: "question_answered", ...input });
@@ -5675,7 +7818,7 @@ function builtinCheckRunners(): Record<string, CheckRunner> {
       const file = await context.store.readAttachmentFile(context.runId, version);
       const text =
         file.state === "ok" && version.type === "text" ? decodeText(file.bytes) : undefined;
-      return evaluateAttachment(
+      const verdict = evaluateAttachment(
         {
           version,
           state: file.state,
@@ -5683,6 +7826,11 @@ function builtinCheckRunners(): Record<string, CheckRunner> {
         },
         effect.params,
       );
+      // The version judged, so a later version tells the result is outdated (TASK-S8RK).
+      return {
+        ...verdict,
+        attachment: { name: version.name, version: version.version, sha256: version.sha256 },
+      };
     },
   };
 }

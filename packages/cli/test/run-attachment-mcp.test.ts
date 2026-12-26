@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LocalPipelineHost, openTaskService } from "@kodel-ai/local";
+import { LocalPipelineHost, LocalSkills, openTaskService } from "@kodel-ai/local";
 import { KodelError, toolsFingerprint } from "@kodel-ai/pipeline-core";
 import {
   HISTORY_TOOLS,
@@ -60,6 +60,7 @@ async function connect(host: StoppableHost, role?: "worker" | "manager") {
           const set = serverToolSet({
             role,
             attachments: host.attachments === true,
+            skills: host.givesSkills === true,
             code: host.code === true,
             ...(tasks === undefined ? {} : { tasks }),
             ...(opened?.runLink === undefined ? {} : { runLink: opened.runLink }),
@@ -85,6 +86,8 @@ describe("t45 the tools on the server", () => {
       heartbeatMs: 0,
       integrityDir: `${dir}-integrity`,
       environment: {},
+      // As `kodel mcp` has them: a worker's server reads the skills its runs give.
+      skills: new LocalSkills({ root: dir, env: { KODEL_STATE_DIR: `${dir}-state` } }),
     });
     const { client, call, close } = await connect(host);
     const served = (await client.listTools()).tools.map((t) => t.name);
@@ -114,7 +117,11 @@ describe("t45 the tools on the server", () => {
     expect(engine.tools_hash).toBe(
       sha256(
         toolsFingerprint(
-          [...toolsFor({ attachments: true, code: true }), ...HISTORY_TOOLS, ...MANAGER_TOOLS],
+          [
+            ...toolsFor({ attachments: true, skills: true, code: true }),
+            ...HISTORY_TOOLS,
+            ...MANAGER_TOOLS,
+          ],
           {
             role: "all",
             readOnly: false,
@@ -219,7 +226,7 @@ describe("t45 a plan kept with the run, end to end", () => {
 
     // the person approves; the next step reads what the gate showed
     const run = await host.open(run_id);
-    expect((await run?.decideHuman("approval", "approved"))?.ok).toBe(true);
+    expect((await run?.decideHuman({ node: "approval", attempt: 1 }, "approved"))?.ok).toBe(true);
     await run?.settle();
     const next = await call("pipeline_next_step", { run_id });
     expect(next.node).toMatchObject({ slug: "impl", attempt: 1 });

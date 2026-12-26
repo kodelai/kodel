@@ -11,8 +11,13 @@ import {
   type Repository,
   type WorkspaceRecord,
 } from "@kodel-ai/pipeline-core";
-import { ensureProjectIdentity, readProjectIdentity, withSettingsLock } from "./project-identity";
-import { projectHome, readProjectSettings, writeProjectSettings } from "./project-settings";
+import { ensureProjectIdentity, readProjectIdentity } from "./project-identity";
+import {
+  projectHome,
+  readProjectSettings,
+  withSettingsLock,
+  writeProjectSettings,
+} from "./project-settings";
 import { realPath } from "./real-path";
 import { resolveBase } from "./storage-paths";
 import {

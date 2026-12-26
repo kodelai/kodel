@@ -89,7 +89,7 @@ describe("Claude Code driving a real kodel server", () => {
       );
 
       // The person approves, as only a person can.
-      await run?.decideHuman("approve", "approved");
+      await run?.decideHuman({ node: "approve", attempt: 1 }, "approved");
       await run?.waitForRest(60_000);
 
       // Turn 2: the agent carries on from what the engine says.

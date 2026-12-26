@@ -50,11 +50,8 @@ export function abilityLines(c: DevPluginCheckView): { label: string; value: str
     items !== undefined && items.length > 0 ? items.join(", ") : none;
   const lines = [
     { label: "Tools", value: list(c.tools, "none") },
-    { label: "Reads", value: list(s.reads, "no variables") },
     { label: "Goes to", value: list(s.talks_to, "no address on the network") },
   ];
-  if (s.credentials.length > 0)
-    lines.push({ label: "Signs in with", value: s.credentials.join(", ") });
   if (s.capabilities !== undefined && s.capabilities.length > 0) {
     lines.push({ label: "As a tracker", value: s.capabilities.join(", ") });
   }

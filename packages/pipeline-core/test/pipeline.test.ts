@@ -447,7 +447,10 @@ describe("diff check", () => {
   });
 
   test("an unknown check kind lists the registered ones", () => {
-    expectIssue(withCheck("{ kind: vibes }"), "registered: agent, command, diff, result");
+    expectIssue(
+      withCheck("{ kind: vibes }"),
+      "registered: agent, ci_green, command, diff, pr_current, result",
+    );
   });
 });
 
@@ -597,10 +600,11 @@ describe("extensibility", () => {
         allowsChecks: true,
         requiresRoutes: false,
         automaticFailures: true,
+        skippable: true,
         labels: () => ({ success: ["passed"], failure: ["failed"] }),
         begin: () => ({ needs: "agent", prompt: "do nothing" }),
       })
-      .registerCheck({ kind: "always", shape: {} });
+      .registerCheck({ kind: "always", boundTo: "tree", shape: {} });
     const spec = parsePipeline(text, { registry });
     expect(spec.nodes[0]?.kind).toBe("noop");
     expect(spec.nodes[0]?.checks[0]?.kind).toBe("always");

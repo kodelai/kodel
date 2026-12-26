@@ -1,0 +1,11 @@
+version: 2
+connectors:
+  web:
+    transport:
+      kind: http
+      url: https://mcp.example.com/mcp
+      headers:
+        Authorization: Bearer ${secret:WEB_TOKEN}
+    tools:
+      allow:
+        - search_*

@@ -260,7 +260,7 @@ export function createWorkerOptions(
       return {
         ok: false,
         message: refusalWords(key, r),
-        ...(r.why === "not_ready" ? { reason: r.reason } : {}),
+        ...(r.why === "not_ready" || r.why === "connectors" ? { reason: r.reason } : {}),
       };
     }
     seen.set(

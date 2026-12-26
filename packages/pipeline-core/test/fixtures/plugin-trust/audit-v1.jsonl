@@ -1,0 +1,5 @@
+{"v":1,"at":"2026-12-16T10:00:00.000Z","plugin":"weather","action":"trust","by":"terminal","version":"1.0.0","from":"git:https://example.com/weather.git#cccccccccccccccccccccccccccccccccccccccc","tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","off":["network:**"]}
+{"v":1,"at":"2026-12-16T10:05:00.000Z","plugin":"weather","action":"grant","by":"device d_1","version":"1.0.0","tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","off":[]}
+{"v":1,"at":"2026-12-16T11:00:00.000Z","plugin":"weather","action":"update","by":"local","version":"1.1.0","from":"git:https://example.com/weather.git#cccccccccccccccccccccccccccccccccccccccc","tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","off":["exec:npm run lint"],"allowed":["network:files.weather.example.com"],"withheld":["exec:npm run lint"]}
+{"v":1,"at":"2026-12-16T12:00:00.000Z","plugin":"weather","action":"untrust","by":"terminal"}
+{"v":1,"at":"2026-12-16T12:01:00.000Z","plugin":"weather","action":"remove","by":"device d_1"}

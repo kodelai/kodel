@@ -87,6 +87,7 @@ describe("a node entered again by a route is told why", () => {
     const state = apply(atGate(), {
       type: "human_decided",
       node: "approve",
+      attempt: 1,
       decision: "rejected",
       reason: "split it up",
     });
@@ -94,7 +95,12 @@ describe("a node entered again by a route is told why", () => {
   });
 
   test("a red build reaches the node it routes back to", () => {
-    let state = apply(atGate(), { type: "human_decided", node: "approve", decision: "approved" });
+    let state = apply(atGate(), {
+      type: "human_decided",
+      node: "approve",
+      attempt: 1,
+      decision: "approved",
+    });
     state = apply(state, {
       type: "work_finished",
       node: "build",
@@ -117,11 +123,17 @@ describe("a node entered again by a route is told why", () => {
     let state = apply(atGate(), {
       type: "human_decided",
       node: "approve",
+      attempt: 1,
       decision: "rejected",
       reason: "again",
     });
     state = apply(state, { type: "agent_completed", node: "write", attempt: 2 });
-    state = apply(state, { type: "human_decided", node: "approve", decision: "approved" });
+    state = apply(state, {
+      type: "human_decided",
+      node: "approve",
+      attempt: 2,
+      decision: "approved",
+    });
     expect(state.nodes.write?.lastFailure).toBeUndefined();
   });
 });

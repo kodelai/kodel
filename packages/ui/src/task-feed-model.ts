@@ -20,6 +20,7 @@ import {
   showAttempt,
   stepLabel,
 } from "@kodel-ai/run-feed";
+import { sameVisit } from "./plugin-step-feed-model";
 
 /** The id of a step's card in the feed, as `runCards` of `@kodel-ai/run-feed` names it. */
 export const cardIdOf = (runId: string, step: Pick<RunStep, "slug" | "attempt">): string =>
@@ -50,8 +51,24 @@ export interface TaskAsk {
 export type FeedItem =
   | { kind: "ask"; ask: TaskAsk }
   | { kind: "entry"; entry: FeedEntry }
-  | { kind: "card"; card: StepCard; log: FeedEntry[] }
+  | {
+      kind: "card";
+      /** The card's attempt: for a visit, its latest. */
+      card: StepCard;
+      log: FeedEntry[];
+      /**
+       * The attempts of one visit of a plugin's step, in order, when it has more than one: they are one card, which
+       * keeps the id of the first so its place and its open state stay when the next attempt comes.
+       */
+      visit?: VisitAttempt[];
+    }
   | { kind: "system"; line: SystemLine };
+
+/** One attempt of a visit's card. */
+export interface VisitAttempt {
+  card: StepCard;
+  log: FeedEntry[];
+}
 
 const ACTIVE = new Set(["running", "waiting"]);
 const isActive = (s: RunStep) => ACTIVE.has(s.status);
@@ -77,7 +94,9 @@ export const isAgentStep = (step: RunStep): boolean => holderLabel(step) === "ag
 export function stepCards(run: RunView): StepCard[] {
   const cards: StepCard[] = [];
   for (const step of run.steps) {
-    if (step.status === "pending" || step.status === "skipped") continue;
+    // A step skipped before it began is on the rail only; an attempt that began and was skipped (TASK-S8RK) keeps its card.
+    if (step.status === "pending" || (step.status === "skipped" && step.startedAt === undefined))
+      continue;
     const human = step.holder?.kind === "human";
     const at =
       human && !isActive(step)
@@ -165,15 +184,64 @@ function stepEventText(entry: FeedEntry): string {
  * early attempt may have left no lines.
  */
 export function cardLog(run: RunView, view: FeedView, step: RunStep): FeedEntry[] {
-  if (!isAgentStep(step)) return [];
-  const chunks = view.stepLogs[`${run.runId}:${step.slug}`] ?? [];
-  const attempts = run.steps
-    .filter((s) => s.slug === step.slug && isAgentStep(s))
-    .sort((a, b) => a.attempt - b.attempt);
-  const at = attempts.findIndex((s) => s.attempt === step.attempt);
-  const idx = chunks.length - attempts.length + at;
-  return idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
+  // A gate's log is the conversation at it: the person's questions and the agent's answers while it waits.
+  const talks = (s: RunStep) => isAgentStep(s) || s.holder?.kind === "human";
+  if (!talks(step)) return [];
+  const key = `${run.runId}:${step.slug}`;
+  const chunks = view.stepLogs[key] ?? [];
+  // Where the source said each list's attempt, the list is the attempt's; else they are matched from the end (an
+  // early attempt may have left no lines).
+  const said = view.stepAttempts?.[key];
+  let own: FeedEntry[] = [];
+  if (said?.some((a) => a !== undefined)) {
+    own = chunks.filter((_, i) => said[i] === step.attempt).flat();
+  } else {
+    const attempts = run.steps
+      .filter((s) => s.slug === step.slug && talks(s))
+      .sort((a, b) => a.attempt - b.attempt);
+    const at = attempts.findIndex((s) => s.attempt === step.attempt);
+    const idx = chunks.length - attempts.length + at;
+    own = idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
+  }
+  // A worker of a fork that took this step is this step's, wherever its start was stamped.
+  const workers = workerEntries(view, step, own);
+  return workers.length === 0 ? own : [...own, ...workers];
 }
+
+/** The subagents that took a step (workers of a fork), as lines of the attempt they began in. */
+function workerEntries(view: FeedView, step: RunStep, own: readonly FeedEntry[]): FeedEntry[] {
+  const out: FeedEntry[] = [];
+  const from = parseTs(step.startedAt);
+  const to = step.endedAt === undefined ? Number.POSITIVE_INFINITY : parseTs(step.endedAt);
+  for (const [id, sub] of Object.entries(view.subagents)) {
+    if (!sub.worker || sub.node !== step.slug || own.some((e) => e.id === id)) continue;
+    const entry = workerEntry(view, id);
+    if (!entry) continue;
+    const at = parseTs(entry.at);
+    if (!(at >= from - 1000 && at <= to)) continue;
+    out.push(entry);
+  }
+  return out;
+}
+
+/** The line of a subagent, wherever the feed keeps it. */
+function workerEntry(view: FeedView, id: string): FeedEntry | undefined {
+  const main = view.entries.find((e) => e.id === id);
+  if (main) return main;
+  for (const chunks of Object.values(view.stepLogs)) {
+    for (const c of chunks) {
+      const found = c.find((e) => e.id === id);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/** A worker of a fork: its line stands in the card of the step it took, not where it was started. */
+export const isWorkerLine = (view: FeedView, e: FeedEntry): boolean =>
+  e.kind === "subagent" &&
+  view.subagents[e.id]?.worker === true &&
+  view.subagents[e.id]?.node != null;
 
 /**
  * What the person asked, from the run's task text (a task's title, a blank line, its body): the first line is the
@@ -241,8 +309,227 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     }
     return { kind: "entry", entry };
   });
-  return [...top, ...rest];
+  // A worker's line stands in its step's card; and in another step's card (where its start was stamped) only once.
+  for (const it of rest) {
+    if (it.kind === "card") {
+      it.log = it.log.filter(
+        (e) => !isWorkerLine(view, e) || view.subagents[e.id]?.node === it.card.step.slug,
+      );
+    }
+  }
+  const carded = new Set(cards.map((c) => c.step.slug));
+  const shown = rest.filter(
+    (it) =>
+      !(
+        it.kind === "entry" &&
+        isWorkerLine(view, it.entry) &&
+        carded.has(view.subagents[it.entry.id]?.node ?? "")
+      ),
+  );
+  rest.length = 0;
+  rest.push(...shown);
+  // "approved, on to X" stands right under the gate it follows, never between the attempts that came after it (they
+  // may begin in the very moment of the decision).
+  for (const line of lines) {
+    if (!line.id.startsWith("sys:decided:")) continue;
+    const from = rest.findIndex((it) => it.kind === "system" && it.line.id === line.id);
+    const gateId = `run:${line.id.slice("sys:decided:".length)}`;
+    const gate = rest.findIndex((it) => it.kind === "card" && it.card.entry.id === gateId);
+    if (from < 0 || gate < 0 || from === gate + 1) continue;
+    const [moved] = rest.splice(from, 1);
+    if (moved) rest.splice(from < gate ? gate : gate + 1, 0, moved);
+  }
+  return [...top, ...visits(rest)];
 }
+
+/** Where a step's card stands among the others of its step (TASK-PSJR). */
+export interface CardPlace {
+  /** The attempt goes on the span of the attempt just before it: why it was entered again. */
+  cont?: string;
+  /** The step's latest attempt in the feed: a plugin's pages of the step stand only there. */
+  latest: boolean;
+  /**
+   * The span's first attempt, of attempts that go on it: the last of them. The plaque says how the step stands now,
+   * not how its first attempt ended.
+   */
+  last?: RunStep;
+}
+
+type CardItem = Extract<FeedItem, { kind: "card" }>;
+
+/** A block of the feed: an item, or the steps of a fork that ran side by side. */
+export type FeedBlock =
+  | { kind: "item"; item: FeedItem; place?: CardPlace }
+  | { kind: "fork"; id: string; cards: Array<{ item: CardItem; place: CardPlace }> };
+
+/** Why an attempt was entered again, from the attempt before it. */
+function againWhy(prev: RunStep): string {
+  const failed = (prev.checks ?? []).find((c) => c.status === "failed");
+  if (failed) return `after failed check: ${failed.label}`;
+  if (prev.status === "skipped") return "after a skip";
+  if (prev.error?.message) return `after: ${prev.error.message.split("\n")[0]?.slice(0, 80)}`;
+  if (prev.status === "failed") return "after a failed attempt";
+  return "again";
+}
+
+const endOf = (s: RunStep): number =>
+  ACTIVE.has(s.status) || s.endedAt === undefined ? Number.POSITIVE_INFINITY : parseTs(s.endedAt);
+
+/**
+ * The feed in blocks. An attempt that follows an attempt of the same step goes on its span (`cont`); the steps that
+ * ran at the same time (a fork: each began before the others ended) stand together as one block.
+ */
+export function feedBlocks(items: readonly FeedItem[]): FeedBlock[] {
+  const lastOf = new Map<string, number>();
+  items.forEach((it, i) => {
+    if (it.kind === "card") lastOf.set(it.card.step.slug, i);
+  });
+  // The item before a card, a grey line passed over: "approved, on to impl" stands between two attempts at times.
+  const before = (i: number): FeedItem | undefined => {
+    for (let j = i - 1; j >= 0; j--) {
+      const it = items[j];
+      if (it?.kind !== "system") return it;
+    }
+    return undefined;
+  };
+  const placeOf = (i: number): CardPlace => {
+    const prev = before(i);
+    const it = items[i] as CardItem;
+    const step = it.card.step;
+    const latest = lastOf.get(step.slug) === i;
+    if (
+      prev?.kind === "card" &&
+      prev.card.step.slug === step.slug &&
+      step.holder?.kind !== "human"
+    ) {
+      return { cont: againWhy(prev.card.step), latest };
+    }
+    return { latest };
+  };
+  const out: FeedBlock[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const it = items[i] as FeedItem;
+    if (it.kind !== "card" || it.card.step.holder?.kind === "human") {
+      out.push(
+        it.kind === "card"
+          ? { kind: "item", item: it, place: placeOf(i) }
+          : { kind: "item", item: it },
+      );
+      i++;
+      continue;
+    }
+    // A fork: the next cards began before every card of the group so far ended, each of another step.
+    const group: number[] = [i];
+    let end = endOf(it.card.step);
+    let j = i + 1;
+    while (j < items.length) {
+      const next = items[j] as FeedItem;
+      if (next.kind !== "card" || next.card.step.holder?.kind === "human") break;
+      const start = parseTs(next.card.step.startedAt);
+      const slugs = group.map((g) => (items[g] as CardItem).card.step.slug);
+      if (!(start < end) || slugs.includes(next.card.step.slug)) break;
+      group.push(j);
+      end = Math.max(end, endOf(next.card.step));
+      j++;
+    }
+    if (group.length === 1) {
+      out.push({ kind: "item", item: it, place: placeOf(i) });
+      i++;
+      continue;
+    }
+    out.push({
+      kind: "fork",
+      id: `fork:${it.card.entry.id}`,
+      cards: group.map((g) => ({
+        item: items[g] as CardItem,
+        place: { latest: lastOf.get((items[g] as CardItem).card.step.slug) === g },
+      })),
+    });
+    i = j;
+  }
+  // The plaque of a span says how its last attempt stands.
+  let head: CardPlace | undefined;
+  for (const b of out) {
+    if (b.kind !== "item" || b.item.kind !== "card" || b.place === undefined) {
+      if (b.kind === "fork" || (b.kind === "item" && b.item.kind === "card")) head = undefined;
+      continue;
+    }
+    if (b.place.cont === undefined) head = b.place;
+    else if (head) head.last = b.item.card.step;
+  }
+  return out;
+}
+
+/**
+ * The attempts of one visit of a plugin's step as one card (`sameVisit`): a later attempt joins the card of the first,
+ * which stays where it stood.
+ */
+export function visits(items: FeedItem[]): FeedItem[] {
+  const out: FeedItem[] = [];
+  const open = new Map<string, Extract<FeedItem, { kind: "card" }>>();
+  for (const item of items) {
+    if (item.kind !== "card") {
+      out.push(item);
+      continue;
+    }
+    const at = `${item.card.runId}:${item.card.step.slug}`;
+    const prev = open.get(at);
+    // Only the card of a plugin's step an agent works draws a visit: another holder keeps a card of its own.
+    if (
+      prev !== undefined &&
+      sameVisit(prev.card.step, item.card.step) &&
+      holderLabel(prev.card.step) === "agent" &&
+      holderLabel(item.card.step) === "agent"
+    ) {
+      prev.visit = [
+        ...(prev.visit ?? [{ card: prev.card, log: prev.log }]),
+        { card: item.card, log: item.log },
+      ];
+      prev.card = item.card;
+      prev.log = item.log;
+      continue;
+    }
+    const own = { ...item };
+    open.set(at, own);
+    out.push(own);
+  }
+  return out;
+}
+
+/**
+ * The latest attempt of a visit as its header counts it: from the first attempt's start, with the time, tokens and
+ * cost of all its attempts.
+ */
+export function visitStep(steps: readonly RunStep[]): RunStep | undefined {
+  const first = steps[0];
+  const last = steps.at(-1);
+  if (first === undefined || last === undefined || steps.length === 1) return last;
+  const sum = (pick: (m: NonNullable<RunStep["metrics"]>) => number | undefined) => {
+    const all = steps.map((s) => (s.metrics === undefined ? undefined : pick(s.metrics)));
+    return all.every((n) => n === undefined)
+      ? undefined
+      : all.reduce<number>((a, n) => a + (n ?? 0), 0);
+  };
+  const metrics = { ...last.metrics };
+  for (const [key, v] of [
+    ["durationMs", sum((m) => m.durationMs)],
+    ["tokens", sum((m) => m.tokens)],
+    ["costUsd", sum((m) => m.costUsd)],
+  ] as const) {
+    if (v === undefined) delete metrics[key];
+    else metrics[key] = v;
+  }
+  return {
+    ...last,
+    ...(first.startedAt === undefined ? {} : { startedAt: first.startedAt }),
+    ...(last.metrics === undefined && Object.keys(metrics).length === 0 ? {} : { metrics }),
+  };
+}
+
+/** The id of a feed item's card: a visit keeps the id of its first attempt. */
+export const visitIdOf = (item: Extract<FeedItem, { kind: "card" }>): string =>
+  item.visit?.[0]?.card.entry.id ?? item.card.entry.id;
 
 // Words and numbers.
 
@@ -261,7 +548,7 @@ export function toolLabel(raw: string): string {
   if (!name) return "tool";
   const known = TOOL_WORDS[name];
   if (known) return known;
-  const mcp = /^mcp__(.+?)__(.+)$/i.exec(name);
+  const mcp = mcpParts(name);
   if (mcp) {
     const server = mcp[1] ?? "";
     const tool = server === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : (mcp[2] ?? "");
@@ -414,6 +701,12 @@ export interface RailItem {
   current: boolean;
   /** Not started yet: nothing to scroll to. */
   todo: boolean;
+  /** Ran before and comes again on the run's route: it may be marked to be skipped on that entry. */
+  ahead?: boolean;
+  /** No mark can skip it (a gate, a join, no plain edge): the rail offers none. */
+  noSkip?: boolean;
+  /** A person marked the step to be skipped when the run comes to it (TASK-S8RK): the reason. */
+  skipMark?: string;
 }
 
 export function railOf(run: RunView, now: number): RailItem[] {
@@ -450,6 +743,9 @@ export function railOf(run: RunView, now: number): RailItem[] {
       meta,
       current: live && step === cur && isActive(step),
       todo: step.status === "pending",
+      ...(step.ahead === true && live ? { ahead: true } : {}),
+      ...(step.noSkip === true ? { noSkip: true } : {}),
+      ...(step.skipMark === undefined ? {} : { skipMark: step.skipMark.reason }),
     };
   });
 }
@@ -466,6 +762,8 @@ export interface RunChanges {
   /** Files the node counted but did not list. */
   more: number;
   note?: string;
+  /** The node could not read the run's changes: an empty list then says nothing. */
+  unreadable?: boolean;
 }
 
 /**
@@ -481,26 +779,40 @@ export function runChangesOf(detail: GateDetail | undefined): RunChanges | undef
       return {
         files: c.files.map(([path, lines]) => ({ path, lines })),
         more: Math.max(0, c.totalFiles - c.files.length),
+        ...(c.note === undefined ? {} : { note: c.note }),
       };
     case "none":
-      return { files: [], more: 0 };
+      return { files: [], more: 0, ...(c.note === undefined ? {} : { note: c.note }) };
     case "no_repo":
-      return { files: [], more: 0, note: "This project is not a git repository." };
+      return {
+        files: [],
+        more: 0,
+        note: "This project is not a git repository.",
+        unreadable: true,
+      };
     default:
-      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}` };
+      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}`, unreadable: true };
   }
+}
+
+/** The server and the tool of `mcp__<server>__<tool>`: `[name, server, tool]`. */
+function mcpParts(name: string): [string, string, string] | undefined {
+  if (!/^mcp__/i.test(name)) return undefined;
+  const at = name.indexOf("__", 6);
+  if (at < 0 || at + 2 >= name.length) return undefined;
+  return [name, name.slice(5, at), name.slice(at + 2)];
 }
 
 /** A shell line that only decides a gate (`kodel gate approve <run> …`): the window has the buttons for that. */
 const DECISION_HINT =
-  /^(?:(?:node|bun|bunx|npx)\s+)?\S*kodel(?:\.js)?\s+(?:--?[\w-]+(?:[ =]\S+)?\s+)*gate\s+(?:approve|reject)\b/;
+  /^(?:(?:node|bun|bunx|npx)\s+)?\S*kodel(?:\.js)?\s+(?:-[\w-]+(?:=\S+| (?!-)\S+)?\s+)*gate\s+(?:approve|reject)\b/;
 
 const isDecisionHint = (line: string): boolean =>
   DECISION_HINT.test(
     line
       .trim()
       .replace(/^(?:[-*+]\s+|>\s*)/, "")
-      .replace(/^`+|`+$/g, "")
+      .replace(/^`+|(?<!`)`+$/g, "")
       .replace(/^\$\s*/, "")
       .trim(),
   );
@@ -754,6 +1066,14 @@ export function idleAgentStep(run: RunView): RunStep | null {
   return cur?.status === "running" && cur.agentStopped !== undefined ? cur : null;
 }
 
+/**
+ * Whether the pause at `node` waits for the person to fix a plugin's environment (`ENV_*`): no check failed, so there
+ * is nothing to override; Resume, once it is fixed, or a skip goes on (TASK-RDET part 6).
+ */
+export function pausedForEnvironment(run: RunView | undefined, node: string): boolean {
+  return run?.steps.findLast((s) => s.slug === node)?.plugin?.env !== undefined;
+}
+
 /** `Waiting for you · the agent stopped (17:37)`: what an idle agent's step and the run say. */
 export function agentStoppedWords(step: RunStep): string {
   const at = clockOf(step.agentStopped);
@@ -796,7 +1116,7 @@ export function openByDefault(
 /** The first and last lines of a long output: a card shows the tail. */
 export function tail(text: string | undefined, max = 30): string {
   if (!text) return "";
-  const all = text.replace(/\s+$/, "").split("\n");
+  const all = text.trimEnd().split("\n");
   return all.length <= max ? all.join("\n") : ["…", ...all.slice(-max)].join("\n");
 }
 
@@ -909,7 +1229,7 @@ export function toolSummary(tool: string, preview: string): { text: string; raw?
   const body = trimmed.replace(/^[A-Za-z0-9_.:-]+:\s*(?=[{[])/, "");
   if (!/^[{[]/.test(body)) return { text: trimmed };
   const fields = stringFields(body);
-  const mcp = /^mcp__(.+?)__(.+)$/i.exec(tool.trim()) ?? /^(kodel)[.](.+)$/i.exec(tool.trim());
+  const mcp = mcpParts(tool.trim()) ?? /^(kodel)[.](.+)$/i.exec(tool.trim());
   const kodelTool =
     mcp && mcp[1] === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : undefined;
   const known = kodelTool === undefined ? undefined : KODEL_SUMMARY[kodelTool];

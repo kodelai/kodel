@@ -9,7 +9,7 @@
  * `fixtures/policy-formats/`; `decode` ignores unknown optional fields of a known `v` and refuses a newer `v` with
  * "upgrade kodel", `encode` writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
 import { type SourceAutostart, sourceAutostartSchema } from "../task-autostart";
 import { TASK_SOURCE_POLICIES, type TaskSourcePolicy } from "../tasks";

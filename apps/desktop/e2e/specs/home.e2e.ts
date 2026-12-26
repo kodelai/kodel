@@ -29,21 +29,19 @@ describe("the home", () => {
     await expect($('[data-card="T-1"]')).not.toBeExisting();
   });
 
-  it("pauses the queue and says so, then starts it again (TASK-ZDXQ)", async () => {
-    const head = column("queue").$(".ws-qhead");
-    await expect(head).toHaveAttribute("data-queue", "on");
-    await head.$(".ws-qbtn").click();
-    await expect(head).toHaveAttribute("data-queue", "paused");
-    // The board does not name who paused it (3e18d94f).
-    await expect(head).toHaveText(expect.stringContaining("paused"));
-    await expect(column("queue").$('[data-card="T-2"]')).toHaveText(
+  it("pauses the queue with Running's switch, then starts it again (TASK-ZDXQ, TASK-NBWQ)", async () => {
+    // The queue's switch is in the lane of Running; a pause is the person's choice, not a problem: the switch says
+    // it, and no card and no banner repeat it.
+    const on = $('[data-lane="running"] #ws-queue-on');
+    await expect(on).toBeSelected();
+    await on.click();
+    await expect(on).not.toBeSelected();
+    await expect($("#ws-stop-banner")).not.toBeExisting();
+    await expect(column("queue").$('[data-card="T-2"]')).not.toHaveText(
       expect.stringContaining("paused"),
     );
-    await head.$(".ws-qbtn").click();
-    await expect(head).toHaveAttribute("data-queue", "on");
-    await expect(column("queue").$('[data-card="T-2"]')).toHaveText(
-      expect.stringContaining("queued"),
-    );
+    await on.click();
+    await expect(on).toBeSelected();
   });
 
   it("opens a task's card beside the board, from a task card and from its run's card", async () => {
@@ -67,7 +65,11 @@ describe("the home", () => {
 
   it("opens the run of a card with no task", async () => {
     await column("running").$('[data-card="r-work"] .ws-cmain').click();
-    await expect($(".ws")).toHaveAttribute("data-route", "run");
+    // One screen for a run (TASK-PSJR): its feed in the centre; the window of the run it opens beside is closed.
+    await expect($(".ws")).toHaveAttribute("data-route", "work");
+    await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-work");
+    const run = $('[data-window="run:r-work"]');
+    if (await run.isExisting()) await run.$(".ws-wx").click();
     await browser.execute(() => {
       location.hash = "#/";
     });

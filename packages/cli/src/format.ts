@@ -7,6 +7,7 @@ import type {
   ToolCallsAttempt,
   UsageLine,
 } from "@kodel-ai/pipeline-core";
+import { changeRights, namesOwnership } from "@kodel-ai/pipeline-core";
 
 const SHOWN_CHARS = 600;
 
@@ -62,6 +63,11 @@ export function formatChange(
       other.push(`  - ${show({ kind: was.kind, params: was.params, timeout: was.timeout })}`);
       other.push(`  + ${show({ kind: now.kind, params: now.params, timeout: now.timeout })}`);
     }
+    if (changes.includes("owner")) {
+      other.push(`step "${name}": its stage or owner`);
+      other.push(`  - ${show({ stage: was.stage ?? null, owner: was.owner ?? null })}`);
+      other.push(`  + ${show({ stage: now.stage ?? null, owner: now.owner ?? null })}`);
+    }
     if (changes.includes("routing")) {
       other.push(`step "${name}": what happens next and how many attempts it gets`);
       other.push(
@@ -107,6 +113,20 @@ export function formatProposal(
     const diff = formatChange(view.current, view.spec, view.changes, undefined, plain);
     lines.push("What differs, per step:", ...diff.split("\n").map((l) => `  ${l}`), "");
   }
+  if (view.spec) {
+    const rights = changeRights(view.current, view.spec);
+    const named = rights.groups.filter((g) => g.roles.length > 0);
+    // Only a pipeline that names owners speaks of approvals: a plain one is the person's alone.
+    const owned = namesOwnership(view.spec) || (view.current && namesOwnership(view.current));
+    if (owned && (named.length > 0 || rights.admin)) {
+      const parts = named.map((g) => `${groupWords(g.key)} (${g.roles.map(plain).join(" or ")})`);
+      if (rights.admin) parts.push("the right to administer the project");
+      lines.push(
+        `Approved by: ${parts.join(", ")}. On this node you hold every role; accepting approves them all.`,
+        "",
+      );
+    }
+  }
   lines.push(
     view.current
       ? "Commands this pipeline runs on your machine ([new]: not in the pipeline as it is now):"
@@ -122,6 +142,13 @@ export function formatProposal(
     ...view.record.yaml.split("\n").map((l) => `  | ${plain(l)}`),
   );
   return lines.join("\n");
+}
+
+/** A group of roles that approves a change, in words: `stage "dev"`, `step "review"`, `the pipeline`. */
+function groupWords(key: string): string {
+  if (key.startsWith("stage:")) return `stage "${key.slice(6)}"`;
+  if (key.startsWith("node:")) return `step "${key.slice(5)}"`;
+  return "the pipeline";
 }
 
 /** `45 s`, `2m 05s`, `1h 03m`: short enough for a table. */
@@ -481,6 +508,52 @@ export function formatReport(
       const when = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")} ${at.toTimeString().slice(0, 5)}`;
       const code = gone.exit_code === undefined ? "" : ` (exit ${gone.exit_code})`;
       lines.push(`  ${when}  ${plain(gone.worker)}  ${plain(gone.reason)}${code}`);
+    }
+  }
+  if ((report.overrides ?? []).length > 0) {
+    lines.push("", "checks a person overrode:");
+    for (const o of report.overrides ?? []) {
+      const where =
+        o.at === "gate"
+          ? `at the gate ${plain(o.gate ?? "")}`
+          : `at a ${plain(o.pause ?? "")} pause`;
+      const step = o.attempt === undefined ? plain(o.node) : `${plain(o.node)}#${o.attempt}`;
+      lines.push(
+        `  ${step}  ${plain(o.check_id)}  ${where.trim()}  "${plain(o.reason).slice(0, 200)}"`,
+      );
+    }
+  }
+  if ((report.skips ?? []).length > 0) {
+    lines.push("", "steps a person skipped (neither a failure nor a pass):");
+    for (const k of report.skips ?? []) {
+      const attempt = k.attempt === undefined ? "" : `#${k.attempt}`;
+      const when =
+        k.when === "marked" ? "marked in advance" : `at a ${plain(k.pause ?? k.when)} pause`;
+      lines.push(`  ${plain(k.node)}${attempt}  ${when}  "${plain(k.reason).slice(0, 200)}"`);
+    }
+  }
+  if ((report.gate_turns ?? []).length > 0) {
+    const turns = report.gate_turns ?? [];
+    const edits = turns.filter((t) => t.edited).length;
+    lines.push(
+      "",
+      `turns of the agent at a gate: ${turns.length}, ${edits} changed files`,
+      ...turns.map((t) => {
+        const attempt = t.attempt === undefined ? "" : `#${t.attempt}`;
+        const tokens = t.usage === undefined ? "" : `, ${t.usage.input + t.usage.output} tokens`;
+        return `  ${plain(t.node)}${attempt}  ${t.edited ? "changed files" : "no change"}${tokens}`;
+      }),
+    );
+  }
+  if ((report.interventions ?? []).length > 0) {
+    lines.push("", "interventions of a person (their time is not in the work):");
+    for (const item of report.interventions ?? []) {
+      const tokens =
+        item.usage === undefined ? "" : `, ${item.usage.input + item.usage.output} tokens`;
+      const open = item.open === true ? " (open)" : "";
+      lines.push(
+        `  ${plain(item.node)}#${item.attempt}  ${formatDuration(item.seconds)}${open}${tokens}  "${plain(item.reason).slice(0, 200)}"`,
+      );
     }
   }
   if (changed.length > 0) {

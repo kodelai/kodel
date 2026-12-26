@@ -37,6 +37,7 @@ import {
   opencodeTampered,
   replayOpencodeStream,
 } from "../src/opencode-worker";
+import { projectSkills, refreshSessionSkills } from "../src/skills";
 
 const made: string[] = [];
 const sessions: EngineSession[] = [];
@@ -465,6 +466,7 @@ async function startFake(
     withoutFail?: boolean;
     effort?: "low" | "high" | "max";
     variants?: string[];
+    skills?: { dir: string; personal: boolean; record?: string };
   } = {},
 ) {
   const dir = temp("kodel-opencode-sdk-");
@@ -518,6 +520,7 @@ async function startFake(
         : { model: options.model }),
       ...(options.effort === undefined ? {} : { effort: options.effort }),
       ...(options.resume === undefined ? { session: ID } : { resume: options.resume }),
+      ...(options.skills === undefined ? {} : { skills: options.skills }),
     },
     listener,
   );
@@ -530,6 +533,45 @@ const logged = (fake: ReturnType<typeof writeFakeOpencodeServer>, event: string)
   fake.events().filter((e) => e.event === event);
 
 describe("fhxb the live opencode adapter", () => {
+  nodeTest(
+    "skl1b_opencode_is_told_of_a_skill_accepted_while_it_runs",
+    async () => {
+      const state = temp("kodel-opencode-skills-state-");
+      const env = { ...process.env, KODEL_STATE_DIR: state };
+      const made = await projectSkills({ env })?.writeSessionCatalog(
+        temp("kodel-opencode-skills-home-"),
+        "m1",
+        "manager",
+        undefined,
+        true,
+      );
+      const { fake, session, heard } = await startFake(
+        [{ steps: [{ say: "one" }] }, { steps: [{ say: "two" }] }],
+        { skills: { dir: made?.dir ?? "", personal: true, record: made?.record ?? "" } },
+      );
+      await session.ready;
+      session.send("hello");
+      await until(() => turnsDone(heard).length === 1);
+      // A person saves a node skill while the session runs.
+      const node = join(state, "skills", "node", "changelog");
+      mkdirSync(node, { recursive: true });
+      writeFileSync(
+        join(node, "SKILL.md"),
+        "---\nname: changelog\ndescription: Use for a changelog\nroles: [manager]\n---\n\n1. Read.\n",
+      );
+      await refreshSessionSkills(env);
+      session.send("/changelog for v2");
+      await until(() => turnsDone(heard).length === 2);
+      const turns = logged(fake, "turn") as { text: string }[];
+      expect(turns[0]?.text).toBe("hello");
+      expect(turns[1]?.text.startsWith("[kodel] The person changed the skills")).toBe(true);
+      expect(turns[1]?.text).toContain("- new: /changelog: Use for a changelog");
+      expect(turns[1]?.text).toContain('<skill name="changelog">');
+      expect(turns[1]?.text.endsWith("for v2")).toBe(true);
+    },
+    30_000,
+  );
+
   nodeTest(
     "fhxb_opencode_permission_asked_is_rejected",
     async () => {

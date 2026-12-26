@@ -101,6 +101,7 @@ describe("review_gate what was decided on", () => {
     await h.atGate();
     const decision = await h.loop.decideGate({
       node: "look",
+      attempt: 1,
       decision: "approved",
       comments: "carry",
     });
@@ -116,7 +117,7 @@ describe("review_gate what was decided on", () => {
   test("review_gate_the_first_comment_recorded_while_deciding_asks_what_becomes_of_it", async () => {
     const h = harness([[], [{ place: "intro" }]]);
     await h.atGate();
-    const decision = await h.loop.decideGate({ node: "look", decision: "approved" });
+    const decision = await h.loop.decideGate({ node: "look", attempt: 1, decision: "approved" });
     expect(codeOf(decision)).toBe("GATE_COMMENTS_UNDECIDED");
     expect(h.decided()).toEqual([]);
   });
@@ -126,6 +127,7 @@ describe("review_gate what was decided on", () => {
     await h.atGate();
     const decision = await h.loop.decideGate({
       node: "look",
+      attempt: 1,
       decision: "approved",
       guard: async () => new KodelError("INVALID_ARGUMENTS", "the files changed"),
     });
@@ -138,7 +140,7 @@ describe("review_gate what was decided on", () => {
   test("review_gate_a_rejection_is_not_held_back_by_comments_that_changed", async () => {
     const h = harness([[{ place: "intro" }], [{ place: "intro" }, { place: "outro" }]]);
     await h.atGate();
-    const decision = await h.loop.decideGate({ node: "look", decision: "rejected" });
+    const decision = await h.loop.decideGate({ node: "look", attempt: 1, decision: "rejected" });
     expect(decision.ok).toBe(true);
     expect(h.state.active[0]?.node).toBe("a");
   });
@@ -150,6 +152,7 @@ describe("review_gate carry and drop", () => {
     await h.atGate();
     const decision = await h.loop.decideGate({
       node: "look",
+      attempt: 1,
       decision: "approved",
       comments: "carry",
       head: HEAD,
@@ -173,6 +176,7 @@ describe("review_gate carry and drop", () => {
     await h.atGate();
     const decision = await h.loop.decideGate({
       node: "look",
+      attempt: 1,
       decision: "approved",
       comments: "drop",
     });
@@ -188,6 +192,7 @@ describe("review_gate carry and drop", () => {
     await h.atGate();
     const decision = await h.loop.decideGate({
       node: "look",
+      attempt: 1,
       decision: "approved",
       comments: "carry",
     });
@@ -201,6 +206,7 @@ describe("review_gate carry and drop", () => {
     await h.atGate();
     const decision = await h.loop.decideGate({
       node: "look",
+      attempt: 1,
       decision: "rejected",
       reason: "redo with sekret-zzz999",
     });
@@ -215,7 +221,12 @@ describe("review_gate carry and drop", () => {
   test("review_gate_a_head_that_is_not_a_commit_is_refused", async () => {
     const h = harness([[]]);
     await h.atGate();
-    const decision = await h.loop.decideGate({ node: "look", decision: "approved", head: "main" });
+    const decision = await h.loop.decideGate({
+      node: "look",
+      attempt: 1,
+      decision: "approved",
+      head: "main",
+    });
     expect(codeOf(decision)).toBe("INVALID_ARGUMENTS");
     expect(h.decided()).toEqual([]);
   });
@@ -256,10 +267,10 @@ describe("review_gate carry and drop", () => {
     });
     await loop.apply({ type: "start", runId: "r1", task: "t", specHash: "h" } as RunEvent);
     await loop.apply({ type: "agent_completed", node: "a", attempt: 1 });
-    await loop.decideGate({ node: "look", decision: "approved", head: HEAD });
+    await loop.decideGate({ node: "look", attempt: 1, decision: "approved", head: HEAD });
     await loop.apply({ type: "agent_completed", node: "b", attempt: 1 });
     expect(state?.active[0]?.node).toBe("look");
-    await loop.decideGate({ node: "look", decision: "rejected", reason: "no" });
+    await loop.decideGate({ node: "look", attempt: 2, decision: "rejected", reason: "no" });
     expect(state?.nodes.look?.approvedHead).toBeUndefined();
   });
 });

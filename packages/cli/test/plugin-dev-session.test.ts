@@ -25,6 +25,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { test25 } from "../../local/test/helpers/node25";
 import { PLUGIN_DEV_RULES } from "../src/plugin-dev-rules";
 import { createPluginDevServer, PLUGIN_DEV_TOOL_NAMES } from "../src/plugin-dev-server";
 import {
@@ -178,7 +179,7 @@ describe("TASK-YX58 a session that develops a plugin", () => {
     await expect(sessions.of("../x")).rejects.toThrow(/not a plugin id/);
   });
 
-  test("yx58_its_server_checks_the_folder_tries_a_tool_and_lists_the_versions", async () => {
+  test25("yx58_its_server_checks_the_folder_tries_a_tool_and_lists_the_versions", async () => {
     await createDevPlugin(base, "weather");
     const work = devPaths(base, "weather").work;
     const server = createPluginDevServer({

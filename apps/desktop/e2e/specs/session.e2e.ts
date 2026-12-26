@@ -17,7 +17,9 @@ describe("a session on a task", () => {
   it("opens from a task's card in the centre, takes a message and ends", async () => {
     await go("#/");
     await expect($("#ws-board")).toBeDisplayed();
-    await $('[data-card="T-2"] [data-session-start="T-2"]').click();
+    await $('[data-card="T-2"]').moveTo();
+    await $('[data-card="T-2"] [data-card-menu="T-2"]').click();
+    await $('.ws-cmenu [data-act="session"]').click();
     const screen = $("#ws-worker");
     await expect(screen).toBeDisplayed();
     await expect(browser).toHaveUrl(expect.stringContaining("#/worker/etude/"));
@@ -47,7 +49,9 @@ describe("a session on a task", () => {
     // The centre shows the home, not the session of the test before: the one this test opens is a new screen.
     await go("#/");
     await expect($("#ws-board")).toBeDisplayed();
-    await $('[data-card="T-3"] [data-session-start="T-3"]').click();
+    await $('[data-card="T-3"]').moveTo();
+    await $('[data-card="T-3"] [data-card-menu="T-3"]').click();
+    await $('.ws-cmenu [data-act="session"]').click();
     const sheet = $(".modal");
     await expect(sheet).toHaveText(expect.stringContaining("engines.claude.model"));
     await sheet.$("button*=Open anyway").click();

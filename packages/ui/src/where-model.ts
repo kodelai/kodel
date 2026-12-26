@@ -11,7 +11,7 @@ import type { WorkspacePlace, WorkspaceRepo } from "@kodel-ai/node-client";
 export const WORKSPACE_WINDOW_EVENT = "kodel:workspace-window";
 export interface WorkspaceWindowDetail {
   project: string;
-  kind: "workspace" | "files" | "history" | "wfile";
+  kind: "workspace" | "files" | "history" | "wfile" | "terminal";
   id: string;
 }
 

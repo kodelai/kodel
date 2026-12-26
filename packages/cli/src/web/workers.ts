@@ -13,8 +13,10 @@
  * with the commit and the caller had confirmed (a manager never confirms: it is refused where there is anything to),
  * handed on as they were compared.
  */
+
 import { randomInt } from "node:crypto";
 import {
+  type ChatFileStore,
   DEFAULT_WORKER_ENGINE,
   type EnginesAgainstHead,
   engineDiffs,
@@ -23,9 +25,11 @@ import {
 } from "@kodel-ai/local";
 import type { EngineDiff, EngineFactsView, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 import {
+  type Effort,
   MODEL_NAME,
   modelOfFeed,
   type SessionAdapter,
+  SessionError,
   type SessionEvent,
   type SessionListEntry,
   type SessionWorker,
@@ -35,8 +39,10 @@ import {
   sessionTaskDraft,
   type TaskDraft,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
 import { stateLabel } from "../agent-commands";
 import { AGENT_PROFILES, settingsFor, workerMechanismOf } from "../agent-profiles";
+import { ATTACHMENT_ENGINES, type ChatAttach, chatAttach, prepareFiles } from "../chat-files-send";
 import { plain } from "../plain";
 import {
   type ContinueSessionInput,
@@ -46,7 +52,14 @@ import {
   workerSessionWidOf,
 } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
-import { type AgentLink, type AgentTarget, agentOver, redactDeep, type WebAgent } from "./agent";
+import {
+  type AgentLink,
+  type AgentTarget,
+  agentOver,
+  redactDeep,
+  type ScreenLink,
+  type WebAgent,
+} from "./agent";
 
 export type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 
@@ -68,6 +81,17 @@ export interface StartWorkerInput {
   parent?: string;
   /** Who started it; a person at the page when absent. */
   startedBy?: Started;
+  /**
+   * Files of the first message, uploaded to a draft the window made (`docs/attachments.md`, "The first message"): they
+   * go to the engine with the first turn and are the session's own after it.
+   */
+  files?: { project: string; draft: string; ids: string[] };
+  /** What an automation names besides: the model, the effort, and the start the session works. */
+  model?: string;
+  effort?: Effort;
+  automation?: AutomationRef;
+  /** What the list calls it, in place of the first words of the text. */
+  title?: string;
 }
 
 /**
@@ -114,7 +138,15 @@ export interface WorkerSessions {
     opts: Parameters<WebAgent["agentEvents"]>[1],
   ) => Promise<(Awaited<ReturnType<WebAgent["agentEvents"]>> & { agent: WorkerView }) | undefined>;
   interrupt(wid: string): Promise<WorkerAct>;
-  send(wid: string, text: string): Promise<WorkerAct>;
+  /**
+   * `files`: the pending files (by id) the message carries, of this project's session; the text may then be empty.
+   * They are copied for the agent first, and a send that fails leaves them pending.
+   */
+  send(wid: string, text: string, files?: { project: string; ids: string[] }): Promise<WorkerAct>;
+  /** The files a session's chat takes, of this project: upload, list, remove. */
+  attach(project: string): ChatAttach;
+  /** The live screen of a plugin's sidecar in the session; nothing for a session that is not running. */
+  screen(wid: string, plugin: string): Promise<ScreenLink | undefined>;
   /** The model from the next turn on; a session that is over takes it when it is continued. */
   setModel(
     wid: string,
@@ -188,6 +220,10 @@ export interface WorkerSessionsDeps {
   };
   /** The project's redaction. */
   redact: (text: string) => string;
+  /** Where the files attached to messages are kept; absent: this node takes none. */
+  chatFiles?: ChatFileStore;
+  /** The plugins with a screen beside a session (`live_screen`); absent: none. */
+  screens?(): Promise<{ plugin: string; title: string }[]>;
   /** A new id; random unless a test gives one. */
   newWid?: () => string;
 }
@@ -247,6 +283,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       state: entry.status.state,
       // What the engine declared is in the stream's `agent` event; a list shows no control it cannot vouch for.
       capabilities: sdkCapabilities(),
+      ...(deps.chatFiles !== undefined &&
+      ATTACHMENT_ENGINES.has(entry.agent?.engine ?? "") &&
+      entry.mode === "sdk" &&
+      entry.cwd !== undefined
+        ? { attachments: true }
+        : {}),
       wid: workerSessionWidOf(entry.name ?? "") ?? "",
       ...(entry.worker.task === undefined ? {} : { task: entry.worker.task }),
       title: deps.redact(entry.worker.title),
@@ -254,6 +296,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       shared: entry.worker.shared,
       started_at: started,
       last_at: entry.status.lastOutputAt ?? entry.status.since ?? started,
+      ...(entry.agent?.automation === undefined ? {} : { automation: entry.agent.automation }),
     };
   };
 
@@ -284,6 +327,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       state: entry.status.state,
       label: stateLabel(entry),
       ...(entry.agent?.engine === undefined ? {} : { engine: entry.agent.engine }),
+      ...(entry.status.build === undefined ? {} : { build: entry.status.build }),
     };
   };
 
@@ -354,6 +398,75 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
   const messageOf = (error: unknown): string =>
     error instanceof Error ? error.message : String(error);
 
+  const chatStore = (): ChatFileStore => {
+    if (deps.chatFiles === undefined) throw new Error("this node keeps no attached files");
+    return deps.chatFiles;
+  };
+
+  /** The message to the session: into its stream when it runs, else a new session that continues it. */
+  const sendPrepared = async (
+    entry: SessionListEntry & { worker: SessionWorker },
+    wid: string,
+    text: string,
+    prepared: Awaited<ReturnType<typeof prepareFiles>> | undefined,
+  ): Promise<WorkerAct> => {
+    if (isLive(entry)) {
+      return act(wid, () =>
+        chat.agentSend(
+          wid,
+          text,
+          prepared === undefined ? undefined : { attachments: prepared.attachments },
+        ),
+      );
+    }
+    // Over (asleep, or stopped): continued in a new session that resumes the engine's conversation.
+    const conversation = entry.agent?.session;
+    const engine = entry.agent?.engine;
+    if (deps.continueSession === undefined || conversation === undefined || engine === undefined) {
+      return {
+        ok: false,
+        code: "not_running",
+        reason: `${entry.name} is ${stateLabel(entry)} and cannot be continued`,
+      };
+    }
+    if (entry.cwd === undefined) {
+      return {
+        ok: false,
+        code: "not_running",
+        reason: `${entry.name} is ${stateLabel(entry)}: its folder is not known`,
+      };
+    }
+    // The model it ran with last, or the one a person chose while it slept.
+    let model = chosenModels.get(wid);
+    if (model === undefined && deps.adapter.feed !== undefined) {
+      model = modelOfFeed(await deps.adapter.feed(entry.id, 0).catch(() => []));
+    }
+    try {
+      await deps.continueSession({
+        wid,
+        workdir: entry.cwd,
+        // The new session's holder gives the files to the engine with its first turn, as with any message.
+        text,
+        ...(prepared === undefined ? {} : { files: prepared.attachments }),
+        previous: { id: entry.id, conversation, engine },
+        worker: entry.worker,
+        ...(entry.parent === undefined ? {} : { parent: entry.parent }),
+        ...(model === undefined ? {} : { model }),
+        // the effort it started with, as its record keeps it (PSCR-C1)
+        ...(entry.agent?.effort === undefined ? {} : { effort: entry.agent.effort }),
+        ...(entry.agent?.automation === undefined ? {} : { automation: entry.agent.automation }),
+      });
+      chosenModels.delete(wid);
+    } catch (error) {
+      return {
+        ok: false,
+        code: "not_running",
+        reason: `${entry.name} could not be continued: ${plain(deps.redact(messageOf(error)))}`,
+      };
+    }
+    return { ok: true };
+  };
+
   /** A diff as it goes to a page: the words of git and the file's path redacted. */
   const cleanDiff = (diff: EngineDiff): EngineDiff => ({
     ...diff,
@@ -416,7 +529,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       };
     },
 
-    get,
+    async get(wid) {
+      const view = await get(wid);
+      if (view === undefined || deps.screens === undefined) return view;
+      const screens = await deps.screens().catch(() => []);
+      return screens.length === 0 ? view : { ...view, screens };
+    },
 
     async engines() {
       let found: EnginesAgainstHead;
@@ -435,8 +553,11 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           : known.signed_in === "no"
             ? `${name} is not signed in: run \`${known.login ?? `kodel agent login ${name}`}\``
             : undefined;
+        const settings = settingsFor(found.engines, name);
         return {
           name,
+          ...(settings?.model === undefined ? {} : { model: settings.model }),
+          ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
           ...(asking.has(name) ? { needs_confirm: true as const } : {}),
           ...(known.login === undefined ? {} : { login: known.login }),
           installed: known.installed,
@@ -537,11 +658,22 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       }
       const worker: SessionWorker = {
         ...(input.task === undefined ? {} : { task: input.task }),
-        title: titleOf(input.text, deps.redact),
+        title: titleOf(input.title ?? input.text, deps.redact),
         branch: workdir.branch,
         shared: workdir.shared,
       };
+      const draft =
+        input.files === undefined || input.files.ids.length === 0
+          ? undefined
+          : ({ kind: "draft", draft: input.files.draft } as const);
+      let prepared: Awaited<ReturnType<typeof prepareFiles>> | undefined;
       try {
+        if (draft !== undefined && input.files !== undefined) {
+          if (!ATTACHMENT_ENGINES.has(checked.engine)) {
+            throw new Error(`${checked.engine} takes no attached files yet`);
+          }
+          prepared = await prepareFiles(chatStore(), draft, workdir.path, input.files.ids);
+        }
         await deps.startSession({
           wid,
           workdir: workdir.path,
@@ -549,10 +681,15 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           engine: checked.engine,
           settings: checked.settings,
           worker,
+          ...(prepared === undefined ? {} : { files: prepared.attachments }),
           ...(input.parent === undefined ? {} : { parent: input.parent }),
           ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+          ...(input.model === undefined ? {} : { model: input.model }),
+          ...(input.effort === undefined ? {} : { effort: input.effort }),
+          ...(input.automation === undefined ? {} : { automation: input.automation }),
         });
       } catch (error) {
+        await prepared?.undo();
         let note = "";
         if (workdir.created) {
           // Taken away only while the record of the session is not there: a record is what points at the folder.
@@ -571,6 +708,13 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           message: `${plain(deps.redact(messageOf(error)))}${note}`,
         };
       }
+      if (prepared !== undefined && draft !== undefined && input.files !== undefined) {
+        await prepared.done().catch(() => undefined);
+        // the session shows and saves its first files as its own; the holder reads the draft's
+        await chatStore()
+          .share(draft, { kind: "worker", project: input.files.project, wid }, input.files.ids)
+          .catch(() => undefined);
+      }
       const view = await get(wid);
       if (view === undefined) {
         return {
@@ -581,6 +725,8 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       }
       return { ok: true, worker: view };
     },
+
+    screen: (wid, plugin) => chat.agentScreen(wid, plugin),
 
     async events(wid, opts) {
       const chain = await chainOf(wid);
@@ -628,57 +774,82 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
 
     // A session that is not ours is not there for these: the same answer as for one that never was.
     interrupt: (wid) => act(wid, () => chat.agentInterrupt(wid)),
-    async send(wid, text) {
+    attach: (project) =>
+      chatAttach(
+        () => deps.chatFiles,
+        async (wid) => {
+          const entry = await find(wid);
+          if (entry === undefined) {
+            return {
+              ok: false,
+              code: "not_found",
+              reason: `there is no session ${wid} started by hand`,
+            } as const;
+          }
+          const engine = entry.agent?.engine;
+          if (engine === undefined || !ATTACHMENT_ENGINES.has(engine)) {
+            return {
+              ok: false,
+              code: "unsupported",
+              reason: `${engine ?? "this session's engine"} takes no attached files yet`,
+            } as const;
+          }
+          // The record of the session says how it is driven: a terminal session reads no attached file.
+          if (entry.mode !== "sdk") {
+            return {
+              ok: false,
+              code: "unsupported",
+              reason: "this session is driven in a terminal and takes no attached files",
+            } as const;
+          }
+          if (entry.cwd === undefined) {
+            return { ok: false, code: "unsupported", reason: "its folder is not known" } as const;
+          }
+          return { ok: true, owner: { kind: "worker", project, wid } } as const;
+        },
+      ),
+    async send(wid, text, files) {
       const entry = await find(wid);
       if (entry === undefined) return missing(wid);
-      if (isLive(entry)) return act(wid, () => chat.agentSend(wid, text));
-      // Over (asleep, or stopped): continued in a new session that resumes the engine's conversation.
-      const conversation = entry.agent?.session;
-      const engine = entry.agent?.engine;
-      if (
-        deps.continueSession === undefined ||
-        conversation === undefined ||
-        engine === undefined
-      ) {
-        return {
-          ok: false,
-          code: "not_running",
-          reason: `${entry.name} is ${stateLabel(entry)} and cannot be continued`,
-        };
+      const ids = files?.ids ?? [];
+      // Files for the agent: copied into its folder first; a send that fails takes them back.
+      let prepared: Awaited<ReturnType<typeof prepareFiles>> | undefined;
+      if (files !== undefined && ids.length > 0) {
+        const owner = { kind: "worker", project: files.project, wid } as const;
+        const engine = entry.agent?.engine;
+        if (engine === undefined || !ATTACHMENT_ENGINES.has(engine) || entry.cwd === undefined) {
+          return {
+            ok: false,
+            code: "not_running",
+            reason: `${engine ?? "this session's engine"} takes no attached files yet`,
+          };
+        }
+        try {
+          prepared = await prepareFiles(chatStore(), owner, entry.cwd, ids);
+        } catch (error) {
+          return {
+            ok: false,
+            code: "not_running",
+            reason: plain(deps.redact(messageOf(error))),
+          };
+        }
       }
-      if (entry.cwd === undefined) {
-        return {
-          ok: false,
-          code: "not_running",
-          reason: `${entry.name} is ${stateLabel(entry)}: its folder is not known`,
-        };
-      }
-      // The model it ran with last, or the one a person chose while it slept.
-      let model = chosenModels.get(wid);
-      if (model === undefined && deps.adapter.feed !== undefined) {
-        model = modelOfFeed(await deps.adapter.feed(entry.id, 0).catch(() => []));
-      }
+      let done: WorkerAct;
       try {
-        await deps.continueSession({
-          wid,
-          workdir: entry.cwd,
-          text,
-          previous: { id: entry.id, conversation, engine },
-          worker: entry.worker,
-          ...(entry.parent === undefined ? {} : { parent: entry.parent }),
-          ...(model === undefined ? {} : { model }),
-          // the effort it started with, as its record keeps it (PSCR-C1)
-          ...(entry.agent?.effort === undefined ? {} : { effort: entry.agent.effort }),
-        });
-        chosenModels.delete(wid);
+        done = await sendPrepared(entry, wid, text, prepared);
       } catch (error) {
-        return {
-          ok: false,
-          code: "not_running",
-          reason: `${entry.name} could not be continued: ${plain(deps.redact(messageOf(error)))}`,
-        };
+        await prepared?.undo();
+        // A holder of an older build that takes no files: said plainly, with the files still waiting.
+        if (error instanceof SessionError && error.code === "UNSUPPORTED") {
+          return { ok: false, code: "not_running", reason: plain(deps.redact(error.message)) };
+        }
+        throw error;
       }
-      return { ok: true };
+      if (prepared !== undefined) {
+        if (done.ok) await prepared.done().catch(() => undefined);
+        else await prepared.undo();
+      }
+      return done;
     },
 
     async setModel(wid, model) {

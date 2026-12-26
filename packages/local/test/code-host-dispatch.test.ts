@@ -100,7 +100,7 @@ describe("ghcode: the host dispatches run_host", () => {
     expect((await run.state()).nodes.ci?.outcome).toBe("no_ci");
 
     const decided = await run.decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       undefined,
       undefined,

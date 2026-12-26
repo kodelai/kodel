@@ -88,6 +88,19 @@ export async function setSourcePolicies(
   return next;
 }
 
+/** Put back the entry of a kind as it was (`undefined`: none), who and when included: the undo of a change. */
+export async function restoreSourcePolicies(
+  base: string,
+  project: string,
+  kind: string,
+  entry: SourcePolicyEntry | undefined,
+): Promise<void> {
+  const record = await readSourcePolicies(base, project);
+  if (entry === undefined) delete record.sources[kind];
+  else record.sources[kind] = entry;
+  await write(base, project, record);
+}
+
 /** Forget the policies of a source that is removed. */
 export async function removeSourcePolicies(
   base: string,

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { parse } from "yaml";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse, stringify } from "yaml";
 import {
+  CONNECTOR_CATALOG_RECORD_VERSION,
   connectorConfigText,
   diffTools,
   fillSecrets,
@@ -58,7 +61,7 @@ describe("yx58 the catalog of connectors", () => {
       }),
     ).toThrow("kodel's own");
     expect(bad({ version: 1, connectors: {}, extra: 1 })).toThrow("unknown key");
-    expect(bad({ version: 2 })).toThrow("newer kodel");
+    expect(bad({ version: 3 })).toThrow("newer kodel");
     expect(parseConnectorCatalog(null).connectors).toEqual({});
   });
 
@@ -127,5 +130,24 @@ describe("yx58 the catalog of connectors", () => {
     expect(() =>
       parseProjectSettings({ version: 3, connectors: { github: { all: true } } }),
     ).toThrow("unknown key");
+  });
+});
+
+describe("y5r7 the catalog after the plugins' migration", () => {
+  const FIXTURE = join(import.meta.dir, "../../../fixtures/catalog-formats/v2/catalog.yaml");
+
+  test("y5r7_catalog_v2_reads_and_writes_as_it_was_read", () => {
+    const text = readFileSync(FIXTURE, "utf8");
+    const catalog = parseConnectorCatalog(parse(text));
+    expect(catalog.version).toBe(CONNECTOR_CATALOG_RECORD_VERSION);
+    expect(Object.keys(catalog.connectors)).toEqual(["web"]);
+    // written back as read: the version is kept
+    expect(parseConnectorCatalog(parse(stringify(catalog)))).toEqual(catalog);
+  });
+
+  test("y5r7_catalog_newer_than_v2_says_upgrade", () => {
+    expect(() => parseConnectorCatalog({ version: 3, connectors: {} })).toThrow(
+      "version 3: written by a newer kodel, upgrade kodel",
+    );
   });
 });

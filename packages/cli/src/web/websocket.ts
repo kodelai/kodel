@@ -34,6 +34,8 @@ export interface WsConnection {
   /** Once, however the connection ended. */
   onClose(listener: (code: number) => void): void;
   readonly open: boolean;
+  /** Bytes written and not yet sent to the peer (none known: 0). */
+  readonly buffered?: number;
 }
 
 /** Whether a request asks for a WebSocket, and its key when it does it right. */
@@ -206,6 +208,9 @@ export function acceptWebSocket(socket: Duplex, key: string, head: Buffer): WsCo
     },
     get open() {
       return open;
+    },
+    get buffered() {
+      return socket.writableLength;
     },
   };
 }

@@ -177,7 +177,7 @@ describe("findings, decisions and usage", () => {
     const rejected = (reason?: string): Partial<AttemptReport> => ({
       outcome: "rejected",
       failure: { source: "human", reason: reason ?? "" },
-      decision: { outcome: "rejected", ...(reason ? { reason } : {}) },
+      decision: { outcome: "rejected", by: "person", ...(reason ? { reason } : {}) },
     });
     const s = summarizePipeline(
       [
@@ -187,7 +187,7 @@ describe("findings, decisions and usage", () => {
             [
               attempt(1, rejected("fix the tests")),
               attempt(2, rejected()),
-              attempt(3, { outcome: "approved", decision: { outcome: "approved" } }),
+              attempt(3, { outcome: "approved", decision: { outcome: "approved", by: "person" } }),
             ],
             true,
           ),
@@ -297,7 +297,7 @@ describe("the definitions of a step", () => {
           definition: def,
           outcome: "rejected",
           failure: { source: "human", reason: reason ?? "" },
-          decision: { outcome: "rejected", ...(reason ? { reason } : {}) },
+          decision: { outcome: "rejected", by: "person", ...(reason ? { reason } : {}) },
         }),
       );
     const s = summarizePipeline(
@@ -431,6 +431,7 @@ describe("summarizeRun reads usage and a person's decision", () => {
   test("a decision at a gate is on its attempt, with the words", () => {
     expect(report.nodes.find((n) => n.node === "approve")?.attempts[0]?.decision).toEqual({
       outcome: "rejected",
+      by: "person",
       reason: "fix it",
     });
   });

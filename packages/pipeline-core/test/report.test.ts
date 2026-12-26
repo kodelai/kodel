@@ -58,10 +58,16 @@ describe("summarizeRun", () => {
     [10_000, { type: "agent_completed", node: "work", attempt: 1 }],
     [
       70_000,
-      { type: "human_decided", node: "approve", decision: "rejected", reason: "split it up" },
+      {
+        type: "human_decided",
+        node: "approve",
+        attempt: 1,
+        decision: "rejected",
+        reason: "split it up",
+      },
     ],
     [85_000, { type: "agent_completed", node: "work", attempt: 2 }],
-    [100_000, { type: "human_decided", node: "approve", decision: "approved" }],
+    [100_000, { type: "human_decided", node: "approve", attempt: 2, decision: "approved" }],
   ]);
   const report = summarizeRun(state, journal);
 
@@ -228,7 +234,16 @@ describe("tne3n the report of a canceled run", () => {
     const { state, journal } = play([
       [0, START],
       [10_000, { type: "agent_completed", node: "work", attempt: 1 }],
-      [20_000, { type: "human_decided", node: "approve", decision: "rejected", reason: "redo" }],
+      [
+        20_000,
+        {
+          type: "human_decided",
+          node: "approve",
+          attempt: 1,
+          decision: "rejected",
+          reason: "redo",
+        },
+      ],
       // canceled 30 s into the second attempt of `work`, which is open
       [50_000, { type: "cancel", reason: "not needed" }],
       // the patch of the run is noted long after the end

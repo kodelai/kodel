@@ -4,7 +4,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import { secretPathReason } from "../src";
-import { PROJECT_SETTINGS_VERSION, parseProjectSettings } from "../src/node";
+import {
+  PROJECT_SETTINGS_RECORD_VERSION,
+  PROJECT_SETTINGS_VERSION,
+  parseProjectSettings,
+} from "../src/node";
 
 describe("review secret paths of a workspace", () => {
   test("review_secret_paths_refuse_nested_and_dot_prefixed_spellings", () => {
@@ -96,7 +100,7 @@ describe("review task sources of a project's settings", () => {
   });
 
   test("review_settings_refuse_a_newer_version_with_upgrade", () => {
-    expect(() => parseProjectSettings({ version: PROJECT_SETTINGS_VERSION + 1 })).toThrow(
+    expect(() => parseProjectSettings({ version: PROJECT_SETTINGS_RECORD_VERSION + 1 })).toThrow(
       /upgrade kodel/,
     );
     expect(() => parseProjectSettings({ tasks: {} })).toThrow(/version: missing/);

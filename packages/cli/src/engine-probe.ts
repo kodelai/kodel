@@ -5,7 +5,7 @@
  */
 import type { EngineView } from "@kodel-ai/node-client";
 import { agentProfile } from "./agent-profiles";
-import { execChild, findOnPath } from "./worker-launcher-session";
+import { execChild, findOnPath, keptProbes } from "./worker-launcher-session";
 
 export interface ProbeOptions {
   environment: Record<string, string | undefined>;
@@ -108,8 +108,11 @@ export async function probeEngines(options: ProbeOptions): Promise<EngineView[]>
 
 type ProbeExec = NonNullable<ProbeOptions["exec"]>;
 
+// Through the probes a preflight shares: the node's readiness asks `--version` here and again in each project.
+const sharedExec = keptProbes(execChild);
+
 const defaultExec: ProbeExec = async (program, args, timeoutMs) => {
-  const result = await execChild(program, args, { timeoutMs });
+  const result = await sharedExec(program, args, { timeoutMs });
   return result.code === null ? { stdout: "", timedOut: true } : { stdout: result.stdout };
 };
 

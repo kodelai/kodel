@@ -27,7 +27,7 @@ beforeEach(async () => {
     "acme",
     trackerSource("return { tasks: [], truncated: false, problems: [] };"),
     {
-      env: ["ACME_TOKEN"],
+      options: { type: "object", properties: { token: { type: "string", secret: true } } },
     },
   );
 });
@@ -156,11 +156,9 @@ describe("plugins from the window", () => {
   test("psbc_project_secrets_screen_lists_sets_and_removes_by_name_never_the_value", async () => {
     const { call, audit, deviceId } = await setup();
     await call("POST", "/v1/projects/a/plugins", { folder: plugin, prefix: "ACM" });
-    // A name the plugin reads is listed before it is set, with who uses it.
+    // A plugin's secrets are its options, kept by the node: none of them is a secret of the project.
     const before = bodyOf(await call("GET", "/v1/projects/a/secrets")).secrets;
-    expect(before).toEqual([
-      { name: "ACME_TOKEN", set: false, agents: false, used_by: ["plugin:acme"] },
-    ]);
+    expect(before).toEqual([]);
     const value = "github_pat_UNIQUE0123456789abcdef";
     const set = await call("POST", "/v1/projects/a/secrets", {
       name: "ACME_TOKEN",
@@ -178,7 +176,7 @@ describe("plugins from the window", () => {
         set_at: expect.any(Number),
         expires_at: 4_102_444_800_000,
         agents: true,
-        used_by: ["plugin:acme", "agents"],
+        used_by: ["agents"],
       },
     ]);
     expect(JSON.stringify(listed)).not.toContain(value);
@@ -198,5 +196,75 @@ describe("plugins from the window", () => {
     expect(bodyOf(removed).removed).toBe(true);
     expect(bodyOf(await call("GET", "/v1/projects/a/secrets")).secrets).toEqual(before);
     expect(audit).toContain(`device ${deviceId} (remote) removed the secret ACME_TOKEN`);
+  });
+});
+
+describe("papi4 trust from the window", () => {
+  const writeV2 = () =>
+    writePlugin(
+      join(state, "plugins", "local", "wx"),
+      "wx",
+      trackerSource("return { tasks: [], truncated: false, problems: [] };"),
+      {
+        api: 1,
+        version: "1.0.0",
+        permissions: { network: ["api.wx.example.com"], exec: ["semgrep scan **"] },
+      },
+    );
+
+  test("papi4_window_turns_permissions_off_and_on_with_an_audit_line", async () => {
+    const { call, audit } = await setup();
+    const folder = writeV2();
+    const added = bodyOf(await call("POST", "/v1/projects/a/plugins", { folder, prefix: "WX" }));
+    const shown = (added.plugin as { summary: { hashes: unknown } }).summary.hashes;
+    // A permission of a plugin that is not trusted is not the person's to cut yet: trust first.
+    const early = await call("POST", "/v1/projects/a/plugins/wx/permissions", { off: [] });
+    expect(early.status).toBe(409);
+    await call("POST", "/v1/projects/a/plugins/wx/trust", {
+      hashes: shown,
+      off: ["exec:semgrep scan **"],
+    });
+    let view = bodyOf(await call("GET", "/v1/projects/a/plugins")).plugins as {
+      id: string;
+      permissions: { key: string; off?: boolean }[];
+    }[];
+    expect(view.find((p) => p.id === "wx")?.permissions).toEqual([
+      expect.objectContaining({ key: "network:api.wx.example.com" }),
+      expect.objectContaining({ key: "exec:semgrep scan **", off: true }),
+    ]);
+    const on = await call("POST", "/v1/projects/a/plugins/wx/permissions", { off: [] });
+    expect(on.status).toBe(200);
+    view = bodyOf(await call("GET", "/v1/projects/a/plugins")).plugins as typeof view;
+    expect(view.find((p) => p.id === "wx")?.permissions.some((l) => l.off)).toBe(false);
+    // A key it does not ask for, and a body that is not one, are refused.
+    expect(
+      (await call("POST", "/v1/projects/a/plugins/wx/permissions", { off: ["push"] })).status,
+    ).toBe(400);
+    expect(
+      (await call("POST", "/v1/projects/a/plugins/wx/permissions", { off: "push" })).status,
+    ).toBe(400);
+    expect(audit.join("\n")).toContain("set the permissions of plugin wx: all granted");
+    expect(audit.join("\n")).toContain("off exec:semgrep scan **");
+  });
+
+  test("papi4_update_without_an_offer_is_refused", async () => {
+    const { call } = await setup();
+    const folder = writeV2();
+    const added = bodyOf(await call("POST", "/v1/projects/a/plugins", { folder, prefix: "WX" }));
+    const shown = (added.plugin as { summary: { hashes: unknown } }).summary.hashes;
+    await call("POST", "/v1/projects/a/plugins/wx/trust", { hashes: shown });
+    // The commit shown is required: an update of the same version with other code is never taken unseen.
+    const unseen = await call("POST", "/v1/projects/a/plugins/wx/update", {
+      version: "2.0.0",
+      allow: [],
+    });
+    expect(unseen.status).toBe(400);
+    const r = await call("POST", "/v1/projects/a/plugins/wx/update", {
+      version: "2.0.0",
+      commit: "c".repeat(40),
+      allow: [],
+    });
+    expect(r.status).toBe(400);
+    expect(bodyOf(r).code).toBe("invalid_arguments");
   });
 });

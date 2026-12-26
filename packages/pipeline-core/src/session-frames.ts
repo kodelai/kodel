@@ -11,6 +11,8 @@ import {
   checkCardNote,
   checkCardShow,
 } from "./cards";
+import { isSafeRelativePath } from "./chat-files";
+import { parseScreenIn, type ScreenIn, type ScreenOut } from "./screen";
 import {
   type DecodeEventResult,
   decodeEvent,
@@ -44,6 +46,8 @@ export const FRAME = {
   CARD_NOTE: 0x09,
   /** sdk: the effort of the next turns (an engine whose `setEffort` is declared). */
   SET_EFFORT: 0x0a,
+  /** sdk: a message of a window to the screen of a plugin's sidecar (`screen.ts`, `ScreenIn`). */
+  SCREEN_IN: 0x0b,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
@@ -55,6 +59,8 @@ export const FRAME = {
   UI_SHOWN: 0x16,
   /** sdk: the answer to `CARD_NOTE`: the holder took it. */
   NOTED: 0x17,
+  /** sdk: a message of the screen of a plugin's sidecar to the clients that watch it (`ScreenOut`); a frame is large. */
+  SCREEN_OUT: 0x18,
   BYE: 0x1f,
 } as const;
 export type FrameType = (typeof FRAME)[keyof typeof FRAME];
@@ -72,6 +78,7 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.SET_EFFORT,
   FRAME.UI_SHOW,
   FRAME.CARD_NOTE,
+  FRAME.SCREEN_IN,
 ]);
 export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.WELCOME,
@@ -81,6 +88,7 @@ export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.NATIVE,
   FRAME.UI_SHOWN,
   FRAME.NOTED,
+  FRAME.SCREEN_OUT,
   FRAME.BYE,
 ]);
 
@@ -111,12 +119,19 @@ export interface AttachStream {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
+/** A frame of the screen carries a picture: the one type allowed past `MAX_FRAME_PAYLOAD`. */
+export const MAX_SCREEN_PAYLOAD = 1024 * 1024;
+
+/** The most a frame of this type may carry. */
+export const maxPayloadOf = (type: number): number =>
+  type === FRAME.SCREEN_OUT ? MAX_SCREEN_PAYLOAD : MAX_FRAME_PAYLOAD;
+
 export const encodeFrame = (
   type: FrameType,
   payload: Uint8Array = new Uint8Array(0),
 ): Uint8Array => {
-  if (payload.length > MAX_FRAME_PAYLOAD) {
-    throw new RangeError(`a frame carries at most ${MAX_FRAME_PAYLOAD} bytes`);
+  if (payload.length > maxPayloadOf(type)) {
+    throw new RangeError(`a frame carries at most ${maxPayloadOf(type)} bytes`);
   }
   const out = new Uint8Array(FRAME_HEADER_BYTES + payload.length);
   out[0] = type;
@@ -196,7 +211,7 @@ export const createFrameDecoder = (): FrameDecoder => {
         }
         if (end - start < FRAME_HEADER_BYTES) break;
         const length = new DataView(store.buffer, store.byteOffset + start + 1, 4).getUint32(0);
-        if (length > MAX_FRAME_PAYLOAD) {
+        if (length > maxPayloadOf(type)) {
           failed = "oversize";
           break;
         }
@@ -261,8 +276,24 @@ export interface ByeMessage {
   signal?: string;
 }
 
+/** A file a person attached to a message, as the session's process gets it (no bytes). */
+export interface SessionAttachment {
+  id: string;
+  /** The name the person and the agent see. */
+  name: string;
+  mime: string;
+  kind: "image" | "file";
+  /** The agent's copy, relative to the session's folder for attachments (`.kodel/chat-files`). */
+  path: string;
+  /** The node's original: the one an image is read from, never shown. Absolute, on the node's machine. */
+  source: string;
+}
+
+export const MAX_SEND_ATTACHMENTS = 5;
+
 export interface SendMessage {
   text: string;
+  attachments?: SessionAttachment[];
   submit?: boolean;
   /** The host's turn to an sdk session it drives: begun only when the session is idle (`SENT` with 0 bytes when not). */
   host?: boolean;
@@ -341,17 +372,54 @@ export const parseBye = (payload: Uint8Array): ByeMessage | undefined => {
 export const parseSend = (payload: Uint8Array): SendMessage | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null) return undefined;
-  const { text, submit, host, shown } = value as Record<string, unknown>;
+  const { text, submit, host, shown, attachments } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
+  const files = attachments === undefined ? undefined : parseAttachments(attachments);
+  if (attachments !== undefined && files === undefined) return undefined;
   if (submit !== undefined && typeof submit !== "boolean") return undefined;
   if (host !== undefined && host !== true) return undefined;
   if (shown !== undefined && typeof shown !== "string") return undefined;
   return {
     text,
+    ...(files !== undefined && files.length > 0 ? { attachments: files } : {}),
     ...(submit !== undefined ? { submit } : {}),
     ...(host === true ? { host } : {}),
     ...(typeof shown === "string" ? { shown } : {}),
   };
+};
+
+/**
+ * An original of the node's store: `<state>/chat-files/<project>/<session>/<id>.bin`, `…/managers/<conversation>/…`,
+ * or the first message's of a session not started yet, `…/.drafts/<draft>/…`.
+ */
+const CHAT_FILE_SOURCE =
+  /^\/(?:[^/\0]+\/)*chat-files\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*|\.drafts\/[0-9a-f]{32})\/[0-9a-f]{32}\.bin$/;
+
+/** `undefined` for a list that is not attachments of a message: a path that leaves its folder is one of those. */
+export const parseAttachments = (value: unknown): SessionAttachment[] | undefined => {
+  if (!Array.isArray(value) || value.length > MAX_SEND_ATTACHMENTS) return undefined;
+  const out: SessionAttachment[] = [];
+  for (const item of value as unknown[]) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { id, name, mime, kind, path, source } = item as Record<string, unknown>;
+    if (
+      typeof id !== "string" ||
+      typeof name !== "string" ||
+      typeof mime !== "string" ||
+      (kind !== "image" && kind !== "file") ||
+      typeof path !== "string" ||
+      typeof source !== "string" ||
+      !isSafeRelativePath(path) ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      !CHAT_FILE_SOURCE.test(source) ||
+      source.split("/").includes("..")
+    ) {
+      return undefined;
+    }
+    out.push({ id, name, mime, kind, path, source });
+  }
+  return out;
 };
 
 export const parseSent = (payload: Uint8Array): { bytes: number } | undefined => {
@@ -375,6 +443,8 @@ export const encodeSdkHello = (opts: { from?: number; native?: boolean }): Uint8
 export interface SdkWelcome {
   v: number;
   mode: "sdk";
+  /** This holder takes attachments with a message (an older holder drops them: its welcome says nothing). */
+  attachments?: true;
   /** The last `seq` of the session so far. */
   seq: number;
   capabilities: SdkCapabilities;
@@ -383,6 +453,7 @@ export interface SdkWelcome {
 export const encodeSdkWelcome = (opts: {
   seq: number;
   capabilities: SdkCapabilities;
+  attachments?: boolean;
 }): Uint8Array =>
   encodeFrame(
     FRAME.WELCOME,
@@ -391,6 +462,7 @@ export const encodeSdkWelcome = (opts: {
       mode: "sdk",
       seq: opts.seq,
       capabilities: opts.capabilities,
+      ...(opts.attachments === true ? { attachments: true } : {}),
     }),
   );
 
@@ -401,7 +473,7 @@ const PROBE_ID = "00000000-0000-7000-8000-000000000000";
 export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { v, mode, seq, capabilities } = value as Record<string, unknown>;
+  const { v, mode, seq, capabilities, attachments } = value as Record<string, unknown>;
   if (typeof v !== "number" || !Number.isInteger(v) || mode !== "sdk") return undefined;
   if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return undefined;
   const started = decodeEvent({
@@ -416,7 +488,13 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
     capabilities,
   });
   if (!started.ok || started.event.type !== "session.started") return undefined;
-  return { v, mode, seq, capabilities: started.event.capabilities };
+  return {
+    v,
+    mode,
+    seq,
+    capabilities: started.event.capabilities,
+    ...(attachments === true ? { attachments: true as const } : {}),
+  };
 };
 
 export const encodeInterrupt = (): Uint8Array => encodeFrame(FRAME.INTERRUPT, json({}));
@@ -514,6 +592,38 @@ export const parseCardNote = (payload: Uint8Array): CardCheck<CardNote> => {
 };
 
 export const encodeNoted = (): Uint8Array => encodeFrame(FRAME.NOTED, json({}));
+
+/** A window's message to the screen of one plugin's sidecar. */
+export const encodeScreenIn = (plugin: string, msg: ScreenIn): Uint8Array =>
+  encodeFrame(FRAME.SCREEN_IN, json({ plugin, msg }));
+
+/** The plugin and the checked message of a `SCREEN_IN`, or `undefined` for one that does not hold. */
+export const parseScreenInFrame = (
+  payload: Uint8Array,
+): { plugin: string; msg: ScreenIn } | undefined => {
+  const value = parse(payload) as { plugin?: unknown; msg?: unknown } | null | undefined;
+  if (typeof value?.plugin !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(value.plugin)) {
+    return undefined;
+  }
+  const msg = parseScreenIn(value.msg);
+  return msg === undefined ? undefined : { plugin: value.plugin, msg };
+};
+
+/** A message of the screen of one plugin's sidecar, to a window. */
+export const encodeScreenOut = (plugin: string, msg: ScreenOut): Uint8Array =>
+  encodeFrame(FRAME.SCREEN_OUT, json({ plugin, msg }));
+
+/** The plugin and the message of a `SCREEN_OUT`, as the holder sent it (the holder is trusted by its client). */
+export const parseScreenOutFrame = (
+  payload: Uint8Array,
+): { plugin: string; msg: ScreenOut } | undefined => {
+  const value = parse(payload) as { plugin?: unknown; msg?: unknown } | null | undefined;
+  if (typeof value?.plugin !== "string" || typeof value.msg !== "object" || value.msg === null) {
+    return undefined;
+  }
+  const t = (value.msg as { t?: unknown }).t;
+  return typeof t === "string" ? { plugin: value.plugin, msg: value.msg as ScreenOut } : undefined;
+};
 
 /** What an sdk holder answers a terminal's hello with. */
 export const SDK_TERMINAL_HELLO_BYE: ByeMessage = {

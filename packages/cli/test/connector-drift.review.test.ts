@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { runCli } from "../src/cli";
 
 const SERVER = join(import.meta.dir, "../../local/test/fixtures/connector/echo-server.ts");
-const TOOLS_PLUGIN = join(import.meta.dir, "../../local/test/fixtures/connector/tools-plugin");
 
 let dir: string;
 let state: string;
@@ -200,14 +199,4 @@ describe("review connector drift", () => {
     const catalog = await readFile(join(state, "connectors", "catalog.yaml"), "utf8");
     expect(catalog).toContain(join(inside, "rel"));
   });
-
-  test("review_connector_approve_of_a_plugin_shows_what_it_reads", async () => {
-    const add = await cli(["connector", "add", "mytools", "--plugin", TOOLS_PLUGIN], {
-      interactive: true,
-    });
-    expect(add.code, add.err).toBe(0);
-    const approve = await cli(["connector", "approve", "mytools"], { interactive: true });
-    expect(approve.code, approve.err).toBe(0);
-    expect(approve.out).toContain("MYTOOLS_TOKEN");
-  }, 60_000);
 });

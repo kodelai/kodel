@@ -1,0 +1,9 @@
+{
+  "name": "kodel-browser-install",
+  "private": true,
+  "description": "What the browser plugin's sidecar installs (kodel plugin sidecar install browser): Playwright MCP and its Playwright.",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@playwright/mcp": "0.0.87"
+  }
+}

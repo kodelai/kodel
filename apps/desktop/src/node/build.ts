@@ -14,6 +14,9 @@ export { compareReleases, releaseOf };
 export interface BuildHint {
   /** `node`: the node runs an older kodel; `app`: the app is the older one. */
   update: "node" | "app";
+  /** The node's release and the app's. */
+  theirs: string;
+  mine: string;
   text: string;
 }
 
@@ -32,9 +35,11 @@ export function buildHint(
   const order = compareReleases(theirs, mine);
   if (order === 0) return undefined;
   const update = order === undefined || order < 0 ? "node" : "app";
-  const tail =
-    update === "node"
-      ? "Update kodel on the node: some screens may not work until both are the same."
-      : "Update this app: some screens may not work until both are the same.";
-  return { update, text: `This node runs kodel ${theirs}, and this app ${mine}. ${tail}` };
+  const text =
+    order === undefined
+      ? `The node runs kodel ${theirs}, this app ${mine}: some screens may not work. Click to update the node.`
+      : update === "node"
+        ? `The node runs an older kodel (${theirs}) than this app (${mine}): some screens may not work. Click to update the node.`
+        : `This app (kodel ${mine}) is older than the node (${theirs}): some screens may not work. Click to update the app.`;
+  return { update, theirs, mine, text };
 }

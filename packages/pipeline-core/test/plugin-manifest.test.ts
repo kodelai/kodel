@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { KodelError } from "../src";
 import {
-  canonicalConfig,
+  canonicalConfigV2,
   changedParts,
-  checkApi,
   checkOptionsSchema,
   parseFrom,
   parseManifest,
@@ -19,17 +18,16 @@ const tracker = {
   version: "0.1.0",
   api: 1,
   entry: "plugin.ts",
-  env: ["ACME_TOKEN"],
-  network: ["tracker.example.com"],
+  permissions: { network: ["tracker.example.com"] },
   options: {
     type: "object",
     properties: {
       base_url: { type: "string", format: "url" },
-      token_env: { type: "string", format: "env-name" },
+      token: { type: "string", secret: true },
       components: { type: "array", items: { type: "string" }, maxItems: 5 },
       limit: { type: "integer", minimum: 1, maximum: 100, default: 50 },
     },
-    required: ["base_url", "token_env"],
+    required: ["base_url", "token"],
   },
   tasks: {
     capabilities: {
@@ -66,14 +64,12 @@ describe("plugin manifest", () => {
     const m = parseManifest(JSON.stringify(tracker));
     expect(m.id).toBe("acme-tracker");
     expect(m.tasks?.capabilities.runs).toBe("attach");
-    expect(m.env).toEqual(["ACME_TOKEN"]);
+    expect(m.permissions?.network).toEqual([{ host: "tracker.example.com" }]);
   });
 
   test("pc62_unbuilt_surface_refused_naming_it", () => {
-    for (const surface of ["ui", "events"]) {
-      const issues = issuesOf(() => parseManifest(JSON.stringify({ ...tracker, [surface]: {} })));
-      expect(issues.some((i) => i.includes(`"${surface}" is not supported`))).toBe(true);
-    }
+    const issues = issuesOf(() => parseManifest(JSON.stringify({ ...tracker, events: {} })));
+    expect(issues.some((i) => i.includes('"events" is not a key of a plugin manifest'))).toBe(true);
   });
 
   test("pc62_unknown_key_refused", () => {
@@ -90,21 +86,14 @@ describe("plugin manifest", () => {
     }
   });
 
-  test("pc62_kodel_variables_cannot_be_declared", () => {
-    expect(
-      issuesOf(() => parseManifest(JSON.stringify({ ...tracker, env: ["KODEL_STATE_DIR"] })))[0],
-    ).toContain("Kodel's own");
-  });
-
   test("pc62_api_outside_range_refused_with_both_versions", () => {
-    const m = parseManifest(JSON.stringify({ ...tracker, api: 2 }));
     try {
-      checkApi(m);
+      parseManifest(JSON.stringify({ ...tracker, api: 3 }));
       throw new Error("not refused");
     } catch (e) {
       expect((e as KodelError).code).toBe("PLUGIN_API_UNSUPPORTED");
-      expect((e as KodelError).message).toContain("api 2");
-      expect((e as KodelError).message).toContain("supports 1");
+      expect((e as KodelError).message).toContain("api 3");
+      expect((e as KodelError).message).toContain("reads plugin api 1");
     }
   });
 
@@ -130,20 +119,20 @@ describe("options schema subset", () => {
     const m = parseManifest(JSON.stringify(tracker));
     const ok = validateOptions(m.options, {
       base_url: "https://x.example.com/api",
-      token_env: "ACME_TOKEN",
+      token: "t-1",
     });
     expect(ok).toEqual({
       ok: true,
-      options: { base_url: "https://x.example.com/api", token_env: "ACME_TOKEN", limit: 50 },
+      options: { base_url: "https://x.example.com/api", token: "t-1", limit: 50 },
     });
     const bad = validateOptions(m.options, {
       base_url: "nope",
-      token_env: "lower",
+      token: "t-1",
       extra: 1,
       limit: 1000,
     });
     expect(bad.ok).toBe(false);
-    if (!bad.ok) expect(bad.issues.length).toBe(4);
+    if (!bad.ok) expect(bad.issues.length).toBe(3);
     const missing = validateOptions(m.options, {});
     expect(missing.ok).toBe(false);
   });
@@ -223,8 +212,9 @@ describe("trust record", () => {
   });
 
   test("pc62_config_canonical_regardless_of_key_order", () => {
-    expect(canonicalConfig({ b: 1, a: { d: 2, c: 3 } })).toBe(
-      canonicalConfig({ a: { c: 3, d: 2 }, b: 1 }),
+    const m = parseManifest(JSON.stringify(tracker));
+    expect(canonicalConfigV2({ b: 1, a: { d: 2, c: 3 } }, m)).toBe(
+      canonicalConfigV2({ a: { c: 3, d: 2 }, b: 1 }, m),
     );
   });
 
@@ -238,7 +228,7 @@ describe("trust record", () => {
       files: 2,
       bytes: 10,
     });
-    expect(s.reads).toEqual(["ACME_TOKEN"]);
+    expect(s.talks_to).toEqual(["tracker.example.com"]);
     expect(s.surfaces).toEqual(["tasks"]);
     expect(s.capabilities).toContain("runs (attach)");
   });
@@ -264,47 +254,18 @@ describe("protocol lines", () => {
   });
 });
 
-describe("the node's sign-ins a plugin asks for", () => {
-  const h = (c: string) => c.repeat(64);
-  test("ghlive_manifest_declares_credentials", () => {
-    expect(parseManifest(JSON.stringify(tracker)).credentials).toEqual([]);
-    const m = parseManifest(JSON.stringify({ ...tracker, credentials: ["github"] }));
-    expect(m.credentials).toEqual(["github"]);
-    const s = trustSummary({
-      manifest: m,
-      from: "x",
-      options: {},
-      source: {},
-      hashes: { tree: h("a"), manifest: h("b"), config: h("c") },
-      files: 1,
-      bytes: 1,
-    });
-    expect(s.credentials).toEqual(["github"]);
-  });
-
-  test("ghlive_unknown_credential_is_refused", () => {
-    for (const credentials of [["gitlab"], ["github", "github"], "github"]) {
-      let e: unknown;
-      try {
-        parseManifest(JSON.stringify({ ...tracker, credentials }));
-      } catch (err) {
-        e = err;
-      }
-      expect((e as KodelError).code).toBe("PLUGIN_INVALID");
-    }
-  });
-
+describe("the plugin's calls to kodel", () => {
   test("ghlive_plugin_call_to_kodel_is_parsed_apart_from_answers", () => {
     expect(
       parsePluginLine(
         JSON.stringify({
           jsonrpc: "2.0",
           id: "h1",
-          method: "host.credential",
+          method: "host.auth.token",
           params: { name: "github" },
         }),
       ),
-    ).toEqual({ jsonrpc: "2.0", id: "h1", method: "host.credential", params: { name: "github" } });
+    ).toEqual({ jsonrpc: "2.0", id: "h1", method: "host.auth.token", params: { name: "github" } });
     // A string id with no method is not a message.
     expect(
       parsePluginLine(JSON.stringify({ jsonrpc: "2.0", id: "h1", result: 1 })),

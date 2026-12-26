@@ -74,7 +74,7 @@ test("t36tw_real_dev_yaml_scripted_run_leaves_patches", async () => {
   await done("plan-critique");
   await plan("plan-revise", lines(12, "plan") + lines(12, "revised"));
   await done("plan-revise");
-  await live.decideHuman("plan-approval", "approved");
+  await live.decideHuman({ node: "plan-approval", attempt: 1 }, "approved");
   await live.settle();
   await write("packages/thing/src/index.ts", "export const thing = 1;\n");
   await done("impl");
@@ -88,7 +88,7 @@ test("t36tw_real_dev_yaml_scripted_run_leaves_patches", async () => {
   await done("test-changed");
   await done("pr");
   // The fork: `ci` (a command, passed by the stub) and the person's final look meet at `settle`.
-  await live.decideHuman("final-approval", "approved");
+  await live.decideHuman({ node: "final-approval", attempt: 1 }, "approved");
   await live.settle();
   await done("settle");
   await done("finish");

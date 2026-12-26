@@ -67,7 +67,7 @@ describe("ph1stop: on a real store", () => {
     const again = await run.stopAfterStep();
     expect(again.ok && again.noop).toBe(true);
 
-    const resumed = await run.resume(undefined, "local");
+    const resumed = await run.resume(undefined, { via: "local" });
     expect(resumed.ok).toBe(true);
     const going = await run.nextStep({ serve: {} });
     expect("node" in going && going.node.slug).toBe("ship");

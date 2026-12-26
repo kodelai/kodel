@@ -24,6 +24,7 @@ import {
   SANDBOX_CAPABILITIES,
   type SandboxedSpawn,
   type SandboxSpawn,
+  type SandboxVolume,
 } from "@kodel-ai/pipeline-core";
 import type { BackendMissing } from "./detect";
 import { makeRealDir } from "./disk";
@@ -40,6 +41,7 @@ import {
   LABEL_CFG,
   type Mount,
   ownerLabel,
+  shortHash,
 } from "./docker-policy";
 import { engineAccessFor, SANDBOX_ENGINES } from "./engines";
 import { type GitAccess, gitAccessFor, gitGrantFor, mainCheckoutReadOnly } from "./git-paths";
@@ -51,6 +53,7 @@ import {
   canonicalPath,
   type DiskPolicy,
   PRIVATE_HOMES,
+  SESSION_SKILLS_DIR,
   sandboxEnvOverrides,
 } from "./policy";
 
@@ -223,6 +226,8 @@ export interface DockerSandboxOptions {
   stateBase: string;
   settings: DockerSandboxSettings;
   homeDir?: string;
+  /** The folders of the node a workspace's setup opens to it (TASK-8K3T): mounted where it says. */
+  volumes?: readonly SandboxVolume[];
 }
 
 class DockerSandbox implements ProcessSandbox {
@@ -268,9 +273,10 @@ class DockerSandbox implements ProcessSandbox {
     });
   }
 
-  private mounts(policy: DiskPolicy): Mount[] {
+  private mounts(policy: DiskPolicy, area?: string): Mount[] {
     const opened = new Set([...policy.allowRead, ...policy.allowReadWrite]);
     return [
+      ...this.volumeMounts(area),
       ...policy.allowRead.map((path) => ({ path, readOnly: true })),
       ...policy.allowReadWrite.map((path) => ({ path, readOnly: false })),
       // On itself, as bubblewrap does: a mount point cannot be renamed, so `.git` stays where its config is read-only.
@@ -279,6 +285,42 @@ class DockerSandbox implements ProcessSandbox {
         .map((path) => ({ path, readOnly: false })),
       ...policy.readOnly.map((path) => ({ path, readOnly: true })),
     ].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+  }
+
+  /**
+   * A setup's volumes: checked again here, where the area and the home are known. A target over the area or inside
+   * it, or a folder that is not there (docker would make it as root), is refused rather than mounted.
+   */
+  private volumeMounts(area: string | undefined): Mount[] {
+    const out: Mount[] = [];
+    for (const v of this.opts.volumes ?? []) {
+      const path = canonicalPath(
+        assertSafePath(
+          v.path === "~"
+            ? this.homeDir
+            : v.path.startsWith("~/")
+              ? join(this.homeDir, v.path.slice(2))
+              : v.path,
+          "sandbox volume",
+        ),
+      );
+      if (!existsSync(path)) {
+        throw new Error(`sandbox docker: the volume ${v.path} is not there; make the folder first`);
+      }
+      const target = v.to ?? path;
+      const inside = (a: string, b: string) => a === b || a.startsWith(`${b}/`);
+      if (area !== undefined && (inside(target, area) || inside(area, target))) {
+        throw new Error(
+          `sandbox docker: the volume's place ${target} would cover the workspace ${area}`,
+        );
+      }
+      out.push({
+        path,
+        readOnly: v.access === "read",
+        ...(v.to === undefined ? {} : { target: v.to }),
+      });
+    }
+    return out;
   }
 
   private ids(): { uid: number; gid: number } {
@@ -293,10 +335,12 @@ class DockerSandbox implements ProcessSandbox {
    * folders of the area's branch. Those change with every run that starts; a container made before keeps working (the
    * branch made after it stays open to it, as it would to a bubblewrap started before).
    */
-  private cfgOf(policy: DiskPolicy, git: GitAccess): string {
+  private cfgOf(policy: DiskPolicy, git: GitAccess, area: string): string {
     const folders = new Set(git.branch?.folders ?? []);
     const { uid, gid } = this.ids();
-    const stable = this.mounts(policy).filter((m) => !(m.readOnly && folders.has(dirname(m.path))));
+    const stable = this.mounts(policy, area).filter(
+      (m) => !(m.readOnly && folders.has(dirname(m.path))),
+    );
     return configHash(this.opts.settings, uid, gid, stable);
   }
 
@@ -317,11 +361,14 @@ class DockerSandbox implements ProcessSandbox {
     mounts: Mount[],
     cfg: string,
     alsoAccepted: string[],
+    sidecar?: { image: string; network: string },
   ): string {
     const name = containerName(area);
     const homes = join(this.stateBase, PRIVATE_HOMES);
     makeRealDir(homes, policy.privateHome);
     makeRealDir(homes, policy.privateTmp);
+    // Closed to the agent's writes (`SESSION_SKILLS_DIR`): there before the mount, so it is never the agent's.
+    makeRealDir(homes, join(policy.privateHome, SESSION_SKILLS_DIR));
     for (const m of policy.allowReadWrite) {
       if (!existsSync(m)) mkdirSync(m, { recursive: true, mode: 0o700 });
     }
@@ -357,9 +404,13 @@ class DockerSandbox implements ProcessSandbox {
         uid,
         gid,
         owner: this.owner,
-        settings: this.opts.settings,
+        settings:
+          sidecar === undefined
+            ? this.opts.settings
+            : { ...this.opts.settings, image: sidecar.image },
         mounts,
         cfg,
+        ...(sidecar === undefined ? {} : { network: sidecar.network }),
       }),
       120_000,
     );
@@ -380,15 +431,32 @@ class DockerSandbox implements ProcessSandbox {
     // anyway, and replacing the container would stop the engine.
     const alsoAccepted =
       spec.engine === undefined
-        ? SANDBOX_ENGINES.map((engine) => this.cfgOf(this.policyOf(area, git, engine), git))
+        ? SANDBOX_ENGINES.map((engine) => this.cfgOf(this.policyOf(area, git, engine), git, area))
         : [];
-    const name = this.ensureContainer(
-      area,
-      policy,
-      this.mounts(policy),
-      this.cfgOf(policy, git),
-      alsoAccepted,
-    );
+    // A plugin's sidecar: its own image, in the network of the agent's container, which must run (the agent's session
+    // holds it), with the agent's working copy beside its own area.
+    let sidecar: { image: string; network: string } | undefined;
+    let mounts = this.mounts(policy, area);
+    let cfg = this.cfgOf(policy, git, area);
+    if (spec.sidecar !== undefined) {
+      assertImageName(spec.sidecar.image);
+      const agent = containerName(
+        canonicalPath(assertSafePath(spec.sidecar.agentArea, "agent area")),
+      );
+      const seen = this.run(["inspect", "-f", "{{.State.Running}}", agent], 15_000);
+      if (seen.code !== 0 || seen.stdout.trim() !== "true") {
+        throw new Error(
+          "sandbox docker: the agent's container does not run, so its sidecar has no network to join",
+        );
+      }
+      const workspace = canonicalPath(assertSafePath(spec.sidecar.workspace, "sidecar workspace"));
+      mounts = [...mounts, { path: workspace, readOnly: false }].sort(
+        (a, b) => a.path.split("/").length - b.path.split("/").length,
+      );
+      sidecar = { image: spec.sidecar.image, network: `container:${agent}` };
+      cfg = shortHash(JSON.stringify([cfg, sidecar, workspace]));
+    }
+    const name = this.ensureContainer(area, policy, mounts, cfg, alsoAccepted, sidecar);
     const execId = randomUUID();
     const engineEnv = engineAccessFor(spec.engine, { stateBase: this.stateBase }).env;
     const env = {
@@ -411,7 +479,13 @@ class DockerSandbox implements ProcessSandbox {
         name,
         execId,
         envFile,
-        ...buildExecArgs({ name, cwd, envFile, command: spec.argv }),
+        ...buildExecArgs({
+          name,
+          cwd,
+          envFile,
+          command: spec.argv,
+          ...(spec.tty === true ? { tty: true } : {}),
+        }),
       ],
       cwd: policy.privateHome,
       // The shim runs on the host: it needs the node's docker client, never the agent's environment.

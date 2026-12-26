@@ -4,16 +4,33 @@
  * and `kodel agent logs`. They only read. On Windows, where no daemon and no agents run, they answer
  * "off" or an empty list with the reason instead of failing.
  */
-import { readServeStatus, resolveBase, servePlace } from "@kodel-ai/local";
-import type {
-  Caller,
-  ManagerHost,
-  SessionActData,
-  SessionStartData,
-  StartTaskData,
-  StopAgentData,
-  TaskService,
+import { relative } from "node:path";
+import {
+  appendDispatcherHistory,
+  projectHome,
+  readAutostartSettings,
+  readDispatcherSettings,
+  readQueue,
+  readServeStatus,
+  resolveBase,
+  servePlace,
+  setAutostartSettings,
+  setDispatcherSettings,
+  updateQueue,
+} from "@kodel-ai/local";
+import {
+  type Caller,
+  KodelError,
+  type ManagerHost,
+  type ManagerQueueData,
+  redactText,
+  type SessionActData,
+  type SessionStartData,
+  type StartTaskData,
+  type StopAgentData,
+  type TaskService,
 } from "@kodel-ai/pipeline-core";
+import { applyQueueOp, setHoldNew } from "@kodel-ai/pipeline-core/queue";
 import { pipesAdapter, stateLabel } from "./agent-commands";
 import {
   type ManualServe,
@@ -25,6 +42,7 @@ import { type ManualStopHost, stopRunAgent } from "./manual-stop";
 import { type CardSlot, loadTask } from "./tui/tasks-load";
 import { manualTaskOf } from "./tui/worker-start";
 import type { WorkerAct, WorkerSessions } from "./web/workers";
+import { isPersonShell } from "./web/workspace-terminals";
 import { type WorkerLauncher, workerRunOf } from "./worker-launcher";
 
 export interface ManagerPortsInput {
@@ -89,7 +107,10 @@ export async function readManualTask(tasks: TaskService, key: string): Promise<M
 
 export function managerPorts(
   input: ManagerPortsInput,
-): Pick<ManagerHost, "serveStatus" | "agents" | "agentLog" | "startTask" | "stopAgent"> {
+): Pick<
+  ManagerHost,
+  "serveStatus" | "agents" | "agentLog" | "startTask" | "stopAgent" | "queue" | "queueChange"
+> {
   const windows = input.platform === "win32";
   const adapter = () =>
     pipesAdapter({ root: input.root, environment: input.environment, launcher: input.launcher });
@@ -174,6 +195,48 @@ export function managerPorts(
       return { status: "refused", ...rest };
     },
 
+    async queue() {
+      const { base, folder } = await queuePlace(input);
+      return queueData(base, folder);
+    },
+
+    async queueChange(change) {
+      const { base, folder } = await queuePlace(input);
+      const at = (input.now ?? Date.now)();
+      if ("op" in change) {
+        await updateQueue(base, folder, (r) =>
+          applyQueueOp(r, change.op, change.keys, { by: "manager", who: "manager", at }),
+        );
+      } else if ("autostart" in change) {
+        await setAutostartSettings(base, folder, change.autostart, "manager");
+      } else if ("hold_new" in change) {
+        await updateQueue(base, folder, (r) => setHoldNew(r, change.hold_new));
+      } else {
+        const rules = ["engine", "model", "effort", "prompt"].some(
+          (k) => (change.dispatcher as Record<string, unknown>)[k] !== undefined,
+        );
+        if (rules && (change.instruction === undefined || change.instruction.trim() === "")) {
+          throw new KodelError(
+            "INVALID_ARGUMENTS",
+            "the Dispatcher's engine, model, effort and rules change only with the person's words (instruction)",
+          );
+        }
+        const before = await readDispatcherSettings(base, folder);
+        const after = await setDispatcherSettings(base, folder, change.dispatcher, "manager");
+        if (rules) {
+          // What was told the Dispatcher's agent before and after, kept redacted beside its settings.
+          await appendDispatcherHistory(base, folder, {
+            at: new Date(at).toISOString(),
+            by: "manager",
+            instruction: redactText(change.instruction ?? ""),
+            before: rulesOf(before),
+            after: rulesOf(after),
+          });
+        }
+      }
+      return queueData(base, folder);
+    },
+
     async serveStatus() {
       if (windows) return { state: "off", reason: WINDOWS };
       let place: ReturnType<typeof servePlace>;
@@ -200,7 +263,8 @@ export function managerPorts(
 
     async agents() {
       if (windows) return { agents: [], reason: WINDOWS };
-      const rows = await adapter().list();
+      // A person's shell in a workspace (`kt-…`) is no agent: what was typed there is never a manager's to read.
+      const rows = (await adapter().list()).filter((row) => !isPersonShell(row.name));
       return {
         agents: rows.map((row) => {
           const worker = row.name === undefined ? undefined : workerRunOf(row.name);
@@ -218,7 +282,9 @@ export function managerPorts(
     async agentLog(id, lines) {
       if (windows) return { id, lines: [] };
       const sessions = adapter();
-      const known = (await sessions.list()).find((row) => row.id === id || row.name === id);
+      const known = (await sessions.list()).find(
+        (row) => (row.id === id || row.name === id) && !isPersonShell(row.name),
+      );
       if (known === undefined) return undefined;
       const tail = await sessions.tail(known.id, lines * LOG_BYTES_PER_LINE, "both");
       const all = tail.text.replace(/\r/g, "").split("\n");
@@ -368,5 +434,66 @@ export function managerSessionPorts(
       if (typeof workers === "string") return notReady(request.wid, workers);
       return actOf(request.wid, await workers.stop(request.wid, "manager"));
     },
+  };
+}
+
+/** Where the project's Queue is kept: the node's state base and the project's folder in it (TASK-NBWQ). */
+async function queuePlace(input: ManagerPortsInput): Promise<{ base: string; folder: string }> {
+  const base = resolveBase(input.environment);
+  const home = await projectHome(input.root, input.environment);
+  return { base, folder: relative(base, home.folder).split("\\").join("/") };
+}
+
+const rulesOf = (s: { engine: string; model?: string; effort?: string; prompt?: string }) => ({
+  engine: s.engine,
+  ...(s.model === undefined ? {} : { model: s.model }),
+  ...(s.effort === undefined ? {} : { effort: s.effort }),
+  ...(s.prompt === undefined ? {} : { prompt: redactText(s.prompt) }),
+});
+
+/** The Queue as a manager reads it: the record, Autostart's and the Dispatcher's settings and state. */
+async function queueData(base: string, folder: string): Promise<ManagerQueueData> {
+  const record = await readQueue(base, folder);
+  const autostart = await readAutostartSettings(base, folder).catch(() => undefined);
+  const dispatcher = await readDispatcherSettings(base, folder).catch(() => undefined);
+  const pins = record.pins;
+  const members = [...record.entries]
+    .sort((a, b) => {
+      const pa = pins.indexOf(a.key);
+      const pb = pins.indexOf(b.key);
+      return (pa < 0 ? Infinity : pa) - (pb < 0 ? Infinity : pb) || a.place - b.place;
+    })
+    .map((e) => ({ key: e.key, by: e.by, pinned: pins.includes(e.key) }));
+  return {
+    members,
+    hold: record.hold.map((h) => ({
+      key: h.key,
+      why: h.why,
+      ...(h.run === undefined ? {} : { run: h.run }),
+    })),
+    hold_new: record.hold_new,
+    autostart: autostart ?? "its settings cannot be read: it is off",
+    dispatcher:
+      dispatcher === undefined
+        ? "its settings cannot be read: it is off"
+        : {
+            enabled: dispatcher.enabled,
+            n: dispatcher.n,
+            reconsider: dispatcher.reconsider,
+            analyze: dispatcher.analyze,
+            engine: dispatcher.engine,
+            ...(dispatcher.model === undefined ? {} : { model: dispatcher.model }),
+            ...(dispatcher.effort === undefined ? {} : { effort: dispatcher.effort }),
+          },
+    ...(record.state === undefined ? {} : { dispatcher_state: record.state }),
+    ...(record.answer === undefined
+      ? {}
+      : {
+          last_answer: {
+            at: new Date(record.answer.at).toISOString(),
+            apart: record.answer.apart,
+            after: record.answer.after,
+          },
+        }),
   };
 }

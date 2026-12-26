@@ -4,7 +4,10 @@
  * shows a control only where the platform has it.
  */
 import type { ComponentChildren } from "preact";
+import type { NodeMenu } from "./node-menu";
 import type { MicHelp } from "./voice-model";
+
+export type { NodeKind, NodeMenu, NodeRow, NodeRowState } from "./node-menu";
 
 /**
  * The socket of a talk, as the screens use it: the part of a browser's `WebSocket` they need, so the desktop can carry
@@ -21,6 +24,15 @@ export interface VoiceSocket {
 }
 
 export interface Platform {
+  /**
+   * The window can show a plugin's page in a sandboxed frame. Where it cannot, a place with a page stays empty.
+   */
+  pluginFrames?: boolean;
+  /**
+   * Where the frame host is: the node's own `/frame.html` (the default), or the desktop's scheme of its own
+   * (`kodel-frame://localhost/frame.html`, `apps/desktop/src-tauri/src/frame.rs`), outside the window's origin.
+   */
+  frameUrl?: string;
   /** Tells the person something waits, outside the page (a system notification). */
   notify?(note: { title: string; body: string; runId?: string }): void;
   /** The system's folder chooser: the folder's absolute path, or `undefined` when the person cancelled. */
@@ -40,16 +52,27 @@ export interface Platform {
   /** What the app puts at the foot of the workspace's left column (the desktop: its kodel and the kodel command). */
   sideFooter?: ComponentChildren;
   /**
-   * The nodes of the left column, in place of "This node": the desktop lists the nodes it can open (this machine's
-   * and the remote ones it paired) and switches between them. `live` says whether the open node's stream is up.
+   * The nodes the window can open, for the switch at the top of the left column (`node-switch-top.tsx`): the desktop
+   * lists this machine's node and the remote ones it paired, and switches between them. Without it the switch shows
+   * the page's own node alone.
    */
-  nodes?(state: { live: boolean }): ComponentChildren;
+  nodes?(): NodeMenu;
   /** The name of the node the window shows, where the app opens more than one. */
   nodeName?: string;
   /** More sections of the node's settings, under its readiness (the desktop: forgetting a remote node). */
   nodeSettings?: ComponentChildren;
   /** The form that pairs a node on another machine, shown in the middle of the workspace (`#/node-add`). */
   pairNode?: ComponentChildren;
+  /**
+   * Whether the window's channel to the node can carry a file's bytes (the page's own fetch can; the desktop app's
+   * channel cannot until it is widened). `false`: the screens show no way to attach a file.
+   */
+  fileUpload?: boolean;
+  /**
+   * Saves a file a chat was given (the desktop: the system's Save dialog). Without it the page saves it as a browser
+   * does, by a link to its bytes. Resolves once it is saved or the person cancelled.
+   */
+  saveFile?(name: string, file: Blob): Promise<void>;
   /** Starts pairing a node on another machine (the desktop): the screen that adds a project offers it beside its own. */
   addRemoteNode?(): void;
   /**
@@ -73,6 +96,8 @@ export interface Platform {
 
 /** The web UI's platform: the browser itself, and a WebSocket to the page's own node. */
 export const WEB_PLATFORM: Platform = {
+  // A plugin's page runs in a sandboxed frame of the node's own frame host (`/frame.html`).
+  pluginFrames: true,
   // A browser's WebSocket is a `VoiceSocket`; its handlers take the wider events (a `MessageEvent` has `data`, a
   // `CloseEvent` has `code`), which strict function types cannot see.
   voiceSocket: (path) =>

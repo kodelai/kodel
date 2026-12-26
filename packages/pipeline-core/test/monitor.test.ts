@@ -160,7 +160,7 @@ describe("what is an event", () => {
       gate(open),
       fact("paused", monitorKey.paused(open, "impl", "limit", 9), "runs", { run_id: open }),
       fact("pipeline_change", monitorKey.pipeline_change(open, "9f", 12), "runs", { run_id: open }),
-      fact("proposal", monitorKey.proposal("fresh", T0), "runs", { name: "fresh" }),
+      fact("proposal", monitorKey.proposal("p-1"), "runs", { name: "fresh" }),
       fact("unreadable", monitorKey.unreadable(R, "modified", "ab"), "runs", { run_id: R }),
       fact("task_approval", monitorKey.task_approval("TASK-1", T0), "tracker", { key: "TASK-1" }),
       fact("task_open", monitorKey.task_open(R, "TASK-2"), "tracker", { run_id: R, key: "TASK-2" }),
@@ -318,10 +318,7 @@ describe("what is an event", () => {
         id("pipeline_change", monitorKey.pipeline_change(R, "9f", 12)),
         id("pipeline_change", monitorKey.pipeline_change(R, "9f", 20)),
       ],
-      [
-        id("proposal", monitorKey.proposal("fresh", T0)),
-        id("proposal", monitorKey.proposal("fresh", T0 + 1)),
-      ],
+      [id("proposal", monitorKey.proposal("p-1")), id("proposal", monitorKey.proposal("p-2"))],
       // Mended and broken again in another way of the file.
       [
         id("unreadable", monitorKey.unreadable(R, "cannot_read", "aa")),
@@ -701,7 +698,7 @@ describe("the cursor", () => {
     ["gate", monitorKey.gate(R, "plan-approval", 2), "ev_3ec99e73b798"],
     ["paused", monitorKey.paused(R, "impl", "limit", 41), "ev_0afcdfacefec"],
     ["pipeline_change", monitorKey.pipeline_change(R, "9f2c", 57), "ev_83720ffec37b"],
-    ["proposal", monitorKey.proposal("fresh", 1795000000000), "ev_2a4004914955"],
+    ["proposal", monitorKey.proposal("p-1"), "ev_2a568926f3bf"],
     ["unreadable", monitorKey.unreadable(R, "modified", "ab12"), "ev_fdf4875ddc4a"],
     ["task_approval", monitorKey.task_approval("TASK-9JTV", 1795000000001), "ev_725ef536d24e"],
     ["task_open", monitorKey.task_open(R, "TASK-9JTV"), "ev_4a1b5694e144"],
@@ -999,12 +996,12 @@ describe("the lines", () => {
       `task_open ${R} TASK-9JTV "t" id=ev_4a1b5694e144`,
     ],
     [
-      fact("proposal", monitorKey.proposal("fresh", 1795000000000), "runs", {
+      fact("proposal", monitorKey.proposal("p-1"), "runs", {
         name: "fresh",
         proposal: "new",
         summary: "a pipeline",
       }),
-      `proposal "fresh" id=ev_2a4004914955`,
+      `proposal "fresh" id=ev_2a568926f3bf`,
     ],
     [
       fact("run_started", monitorKey.run_started(R), "runs", {

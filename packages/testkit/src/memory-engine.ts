@@ -104,9 +104,14 @@ export class MemoryEngine implements ScenarioEngine {
     switch (event.kind) {
       case "humanApprove":
       case "humanReject": {
+        // The scenario's person decides the attempt that waits, as a person shown it would.
+        const attempt = this.state?.active.find(
+          (v) => v.node === event.node && v.phase === "human",
+        )?.attempt;
         const result = await this.process({
           type: "human_decided",
           node: event.node,
+          attempt: attempt ?? 0,
           decision: event.kind === "humanApprove" ? "approved" : "rejected",
           ...(event.reason === undefined ? {} : { reason: event.reason }),
         });

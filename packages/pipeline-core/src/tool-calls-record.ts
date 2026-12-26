@@ -4,7 +4,7 @@
  * is appended and never rewritten; whoever reads joins a result to its call by id. The state holds numbers and hashes,
  * never text or names: the state is not redacted, the journal is.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 
 /** The format of the payload of a `tool_calls_recorded` event; any field added to a row or to the payload bumps it. */
 export const TOOL_CALLS_RECORD_FORMAT = 1;

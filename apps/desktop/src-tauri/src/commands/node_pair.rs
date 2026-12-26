@@ -4,10 +4,11 @@
 
 use std::time::Duration;
 
-use tauri::State;
+use tauri::{AppHandle, Runtime, State, Webview};
 
 use crate::commands::node_forget::end_connections;
 use crate::commands::nodes_list::{NodesAnswer, answer};
+use crate::commands::window_open::{focus, open_in};
 use crate::error::CommandError;
 use crate::node::Node;
 use crate::node::remote::{self, Address};
@@ -18,7 +19,7 @@ use crate::node::voice::Voices;
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The name of the app's device on the node when the window gives none: the app and this machine.
-fn default_device_name() -> String {
+pub(crate) fn default_device_name() -> String {
     let host = std::env::var("HOSTNAME")
         .ok()
         .filter(|h| !h.is_empty())
@@ -47,8 +48,11 @@ fn hostname() -> Option<String> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn node_pair(
+pub async fn node_pair<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
     node: State<'_, Node>,
     tunnels: State<'_, Tunnels>,
     voices: State<'_, Voices>,
@@ -64,5 +68,14 @@ pub async fn node_pair(
         .await?;
     // A node paired again: what is open to it still carries the credential the node has just revoked.
     end_connections(&node, &tunnels, &voices, &added.id, &added.address);
-    Ok(answer(&node))
+    // With a remote node, whether this machine's node is set up is settled by what the machine says.
+    crate::commands::nodes_list::settle(&node).await;
+    let window = webview.label().to_owned();
+    // A node paired again that another window shows stays there; this window opens it otherwise.
+    match node.windows().holder(&added.id, node.remotes()) {
+        Some(holder) if holder != window => focus(&app, &holder),
+        _ => open_in(&app, &node, &window, &added.id)?,
+    }
+    crate::node::watch::nodes_changed(&app);
+    Ok(answer(&node, &window))
 }

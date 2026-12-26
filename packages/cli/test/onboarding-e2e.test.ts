@@ -214,18 +214,21 @@ describe("onboard the desktop's first steps against a real node", () => {
             ],
             default_create: "local",
           },
-          agents: { max_runs: 1, max_parallel: 8 },
+          agents: { max_open: 2, max_parallel: 8 },
           pipelines: { store: "home", chosen: false },
-          serve: {},
+          serve: { hash: expect.any(String) },
           sync: { enabled: false, interval_s: 60 },
         },
       ]);
-      const set = await call(socket, "POST", "/v1/projects/app/settings", {
-        tasks: { store: "project" },
+      // A setting of the project changes through the node's settings (TASK-9W9E).
+      const set = await call(socket, "POST", "/v1/settings", {
+        scope: "project",
+        project: "app",
+        values: [{ setting: "project.tasks.store", from: "home", to: "project" }],
       });
-      expect([set.status, (set.json.settings as { tasks: { store: string } }).tasks.store]).toEqual(
-        [200, "project"],
-      );
+      expect(set.status).toBe(200);
+      const stored = await call(socket, "GET", "/v1/projects/app/settings");
+      expect((stored.json.settings as { tasks: { store: string } }).tasks.store).toBe("project");
       await until("the tasks answer", async () => {
         const tasks = await call(socket, "GET", "/v1/projects/app/tasks");
         return (tasks.json.tasks as { status?: string } | undefined)?.status === "ready";

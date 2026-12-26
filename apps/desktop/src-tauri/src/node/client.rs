@@ -24,6 +24,10 @@ use crate::error::{
 pub const FORWARDED_HEADERS: &[&str] = &["accept", "content-type", "last-event-id"];
 /// The largest body the window may send (a comment, a question, a new task).
 pub const MAX_REQUEST_BODY: usize = 4 * 1024 * 1024;
+/// The largest file the window may upload to a chat (`UPLOAD_ROUTES` of scope.ts): the node takes 20 MB a file.
+pub const MAX_UPLOAD_BODY: usize = 20 * 1024 * 1024;
+/// The name of an uploaded file: sent on an upload route only.
+pub const UPLOAD_NAME_HEADER: &str = "x-kodel-filename";
 /// The largest JSON answer read whole (a diff of a big file).
 pub const MAX_RESPONSE_BODY: usize = 32 * 1024 * 1024;
 
@@ -32,7 +36,8 @@ pub struct Outgoing<'a> {
     pub method: &'a str,
     pub target: &'a str,
     pub headers: &'a [(String, String)],
-    pub body: Option<String>,
+    /// A JSON text, or the bytes of a file on an upload route.
+    pub body: Option<Vec<u8>>,
 }
 
 /// An answer's status and headers, without `Set-Cookie`: the window keeps nothing of the node's.
@@ -121,7 +126,7 @@ pub async fn fetch(
     socket: &Path,
     request: Outgoing<'_>,
     within: Duration,
-) -> Result<(Head, String), CommandError> {
+) -> Result<(Head, Vec<u8>), CommandError> {
     let read = async {
         let open = send(socket, request, within).await?;
         let body = read_all(open.body, MAX_RESPONSE_BODY).await?;
@@ -140,22 +145,30 @@ pub async fn fetch(
     }
 }
 
-/// The headers of the window that go to the node ([`FORWARDED_HEADERS`] only), checked, and the body, bounded.
-pub fn checked(
-    request: Outgoing<'_>,
-) -> Result<(Vec<(HeaderName, HeaderValue)>, String), CommandError> {
+/// The headers of a request that go to the node, and its body.
+pub type Checked = (Vec<(HeaderName, HeaderValue)>, Vec<u8>);
+
+/// The headers of the window that go to the node ([`FORWARDED_HEADERS`] only, and the file's name on an upload),
+/// checked, and the body, bounded: a file on an upload route, at most [`MAX_REQUEST_BODY`] anywhere else.
+pub fn checked(request: Outgoing<'_>) -> Result<Checked, CommandError> {
     let invalid = |why: String| CommandError::new(NODE_REQUEST_INVALID, why);
+    let upload = super::routes::is_upload(request.method, request.target);
+    let limit = if upload {
+        MAX_UPLOAD_BODY
+    } else {
+        MAX_REQUEST_BODY
+    };
     let body = request.body.unwrap_or_default();
-    if body.len() > MAX_REQUEST_BODY {
+    if body.len() > limit {
         return Err(invalid(format!(
-            "the body is {} bytes; at most {MAX_REQUEST_BODY} are sent",
+            "the body is {} bytes; at most {limit} are sent",
             body.len()
         )));
     }
     let mut headers = Vec::new();
     for (name, value) in request.headers {
         let name = name.to_ascii_lowercase();
-        if !FORWARDED_HEADERS.contains(&name.as_str()) {
+        if !FORWARDED_HEADERS.contains(&name.as_str()) && !(upload && name == UPLOAD_NAME_HEADER) {
             continue;
         }
         let name = HeaderName::from_bytes(name.as_bytes())
@@ -187,7 +200,7 @@ pub async fn fetch_from(
     target: &super::Target,
     request: Outgoing<'_>,
     within: Duration,
-) -> Result<(Head, String), CommandError> {
+) -> Result<(Head, Vec<u8>), CommandError> {
     match target {
         super::Target::Local(socket) => fetch(socket, request, within).await,
         super::Target::Remote {
@@ -255,8 +268,8 @@ async fn exchange(socket: &Path, request: Request<Full<Bytes>>) -> Result<Open, 
     })
 }
 
-/// Reads a whole body as text, refusing one larger than `limit`.
-pub async fn read_all(mut body: Body, limit: usize) -> Result<String, CommandError> {
+/// Reads a whole body, refusing one larger than `limit`.
+pub async fn read_all(mut body: Body, limit: usize) -> Result<Vec<u8>, CommandError> {
     let mut out: Vec<u8> = Vec::new();
     while let Some(data) = body.chunk().await {
         let data = data.map_err(|e| {
@@ -270,7 +283,7 @@ pub async fn read_all(mut body: Body, limit: usize) -> Result<String, CommandErr
         }
         out.extend_from_slice(&data);
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(out)
 }
 
 /// Turns the bytes of a stream into text chunk by chunk, keeping a character that a chunk cuts in two for
@@ -323,11 +336,57 @@ mod tests {
             method: "POST",
             target: "/v1/projects/a/tasks",
             headers: &headers,
-            body: Some("{}".into()),
+            body: Some(b"{}".to_vec()),
         })
         .unwrap();
         let names: Vec<&str> = request.headers().keys().map(|k| k.as_str()).collect();
         assert_eq!(names, ["host", "content-type", "last-event-id"]);
+    }
+
+    #[test]
+    fn an_upload_takes_a_file_and_its_name_and_nothing_else_does() {
+        let headers = vec![
+            (
+                "content-type".to_owned(),
+                "application/octet-stream".to_owned(),
+            ),
+            (UPLOAD_NAME_HEADER.to_owned(), "shot.png".to_owned()),
+        ];
+        let upload = build(Outgoing {
+            method: "POST",
+            target: "/v1/managers/a_0mxz6shad_o5bm/attachments",
+            headers: &headers,
+            body: Some(vec![0; MAX_REQUEST_BODY + 1]),
+        })
+        .unwrap();
+        let names: Vec<&str> = upload.headers().keys().map(|k| k.as_str()).collect();
+        assert_eq!(names, ["host", "content-type", UPLOAD_NAME_HEADER]);
+        let err = build(Outgoing {
+            method: "POST",
+            target: "/v1/managers/a_0mxz6shad_o5bm/attachments",
+            headers: &headers,
+            body: Some(vec![0; MAX_UPLOAD_BODY + 1]),
+        })
+        .unwrap_err();
+        assert_eq!(err.code, NODE_REQUEST_INVALID);
+        // another route: no file's name, and the limit of a JSON body
+        let send = build(Outgoing {
+            method: "POST",
+            target: "/v1/managers/a_0mxz6shad_o5bm/send",
+            headers: &headers,
+            body: Some(b"{}".to_vec()),
+        })
+        .unwrap();
+        let names: Vec<&str> = send.headers().keys().map(|k| k.as_str()).collect();
+        assert_eq!(names, ["host", "content-type"]);
+        let err = build(Outgoing {
+            method: "POST",
+            target: "/v1/managers/a_0mxz6shad_o5bm/send",
+            headers: &[],
+            body: Some(vec![0; MAX_REQUEST_BODY + 1]),
+        })
+        .unwrap_err();
+        assert_eq!(err.code, NODE_REQUEST_INVALID);
     }
 
     #[test]
@@ -336,7 +395,7 @@ mod tests {
             method: "POST",
             target: "/v1/projects/a/tasks",
             headers: &[],
-            body: Some("x".repeat(MAX_REQUEST_BODY + 1)),
+            body: Some(vec![b'x'; MAX_REQUEST_BODY + 1]),
         })
         .unwrap_err();
         assert_eq!(err.code, NODE_REQUEST_INVALID);

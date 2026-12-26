@@ -103,7 +103,7 @@ describe("an agent driving a run through MCP, with the real adapters", () => {
 
     // Only a person can pass the gate, and the agent has no tool for it.
     const run = await host.open(runId);
-    await run?.decideHuman("approve", "approved");
+    await run?.decideHuman({ node: "approve", attempt: 1 }, "approved");
     await run?.waitForRest(10_000);
     const end = await call("pipeline_next_step", { run_id: runId });
     expect(end.body).toMatchObject({ ok: true, done: true });
@@ -160,7 +160,7 @@ describe("an agent driving a run through MCP, with the real adapters", () => {
       attempt: 1,
     });
     const run = await host.open(first.body.run_id);
-    await run?.decideHuman("approve", "approved");
+    await run?.decideHuman({ node: "approve", attempt: 1 }, "approved");
     await run?.waitForRest(10_000);
 
     const again = await call("pipeline_start", { task: "t" });
@@ -224,7 +224,14 @@ describe("an agent driving a run through MCP, with the real adapters", () => {
 
   test("a pipeline can be found by its file name, and an unknown run id is refused", async () => {
     const { call, client, close } = await connect();
-    expect((await call("pipeline_resolve", { pipeline: "demo" })).body.spec.name).toBe("demo");
+    const resolved = (await call("pipeline_resolve", { pipeline: "demo" })).body;
+    expect(resolved.yaml).toContain("name: demo");
+    expect(resolved.spec).toBeUndefined();
+    expect(resolved.source).toMatchObject({
+      kind: "file",
+      store: "project",
+      path: join(dir, ".kodel", "pipelines", "demo.yaml"),
+    });
     expect((await call("pipeline_next_step", { run_id: "r_000000009_aaaa" })).body).toMatchObject({
       code: "UNKNOWN_RUN",
     });

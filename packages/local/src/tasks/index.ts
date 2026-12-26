@@ -15,15 +15,20 @@ import {
   TaskService,
   type TaskSource,
 } from "@kodel-ai/pipeline-core";
-import { LOCAL_SOURCE, selectionOf, type TaskSettings } from "@kodel-ai/pipeline-core/node";
+import {
+  LOCAL_SOURCE,
+  PROJECT_SETTINGS_RECORD_VERSION,
+  selectionOf,
+  type TaskSettings,
+} from "@kodel-ai/pipeline-core/node";
 import { type EffectivePolicies, effectivePolicies } from "@kodel-ai/pipeline-core/plugins";
 import { loadConfig, type TasksConfig } from "../config";
 import { nodeProjectOfFolder } from "../node-roots";
 import { defaultPluginHost } from "../plugins/host-script";
 import { readSourcePolicies } from "../plugins/policies";
-import { PluginStore } from "../plugins/store";
+import { pluginPartsOf } from "../plugins/record-view";
+import { type PluginEntry, PluginStore } from "../plugins/store";
 import { pluginTracker } from "../plugins/tracker";
-import { ProjectSecrets } from "../project-secrets";
 import {
   nodeHome,
   type ProjectHome,
@@ -31,6 +36,7 @@ import {
   readProjectSettings,
   taskStoreRoot,
 } from "../project-settings";
+import { commandSandbox } from "../sandbox";
 import { resolveBase } from "../storage-paths";
 import { DEFAULT_PREFIX, localTaskAdapter } from "./local-adapter";
 import { fileTaskMoveStore, movesFolder } from "./move-store";
@@ -88,7 +94,8 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
     node !== undefined
       ? nodeHome(node)
       : await projectHome(options.root ?? dirname(options.storeRoot), options.env);
-  const settings = (await readProjectSettings(home)).tasks;
+  const full = await readProjectSettings(home);
+  const settings = full.tasks;
   const root = taskStoreRoot(home, { tasks: settings });
   const clock = options.clock ?? Date.now;
   const registry = (options.registry ?? createTaskRegistry)(root);
@@ -106,7 +113,8 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
     let adapter: Awaited<ReturnType<TaskAdapterRegistry["create"]>>;
     try {
       adapter =
-        source.kind.startsWith("plugin:") && source.from !== undefined
+        source.kind.startsWith("plugin:") &&
+        (source.from !== undefined || full.version >= PROJECT_SETTINGS_RECORD_VERSION)
           ? await openPluginSource(source, home, options.env, policies)
           : await registry.create(source.kind, {
               options: source.options,
@@ -169,14 +177,51 @@ async function openPluginSource(
   return pluginTracker({
     id,
     project,
-    entry: { ...source, from: source.from ?? "" },
+    entry: await pluginSourceEntry(source, home, base, id),
     policies,
     store: new PluginStore(base),
-    secrets: new ProjectSecrets(base, project),
     hostScript: defaultPluginHost(env),
     projectRoot: home.root,
+    // A plugin runs only in the node's sandbox.
+    sandbox: () => commandSandbox({ stateBase: base, env: env ?? process.env })(),
     ...(env === undefined ? {} : { env: env as NodeJS.ProcessEnv }),
   });
+}
+
+/**
+ * What runs for a plugin's source: the source itself while it names its code (`from`, a settings file of version 3)
+ * and its plugin has no record yet, else its plugin's record (TASK-Y5R7), whose `tasks` part must be on here.
+ */
+async function pluginSourceEntry(
+  source: TaskSettings["sources"][number],
+  home: ProjectHome,
+  base: string,
+  id: string,
+): Promise<PluginEntry> {
+  if (
+    source.from !== undefined &&
+    (await new PluginStore(base).installedRecord(id)) === undefined
+  ) {
+    return { ...source, from: source.from };
+  }
+  const view = (await pluginPartsOf(base, home)).find((v) => v.plugin === id && v.part === "tasks");
+  if (view === undefined) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `plugin "${id}" is not installed on this node (Plugins); its task source cannot run`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  if (!view.state.on) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `plugin "${id}" is off in this project: ${view.state.reason ?? "turned off"}`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  return view.entry;
 }
 
 /** Where the task files of the `local` adapter are, under the folder it keeps them in. */

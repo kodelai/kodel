@@ -5,6 +5,7 @@
  */
 import {
   ApiError,
+  type AutomationsView,
   type ManagerView,
   type Me,
   type Session,
@@ -39,11 +40,17 @@ export interface NodeData {
   project: string | undefined;
   runs: RunsByProject;
   inbox: InboxView[];
+  /** Counts the node's `event: settings`: a proposal of settings proposed, replaced or decided. */
+  settingsTick: number;
   /**
    * The node's manager sessions (TASK-W6WY), newest first; `undefined` while not read, `null` where the node has
    * none to offer (an older node answers 404).
    */
   managers: ManagerView[] | null | undefined;
+  /** The automations of the node and when they were read; `null` where the node has none to offer. */
+  automations: { view: AutomationsView; at: number } | null | undefined;
+  /** Reads them at once after a change made here: the stream says it only at its next tick. */
+  refreshAutomations(): Promise<void>;
   workers: WorkersByProject;
   /** Reads the sessions started by hand in `project` again (after a start, a stop). */
   refreshWorkers(project: string): void;
@@ -60,8 +67,17 @@ export interface NodeData {
   notify(text: string, ok: boolean): void;
 }
 
-export function useNodeData(): NodeData {
+export interface NodeDataOptions {
+  /**
+   * The one project the screens show (a page that embeds a screen of one run): it is opened whatever this device
+   * opened last, and not remembered as the device's choice.
+   */
+  project?: string;
+}
+
+export function useNodeData(options: NodeDataOptions = {}): NodeData {
   const api = useClient();
+  const pinned = options.project;
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   // When the node last stopped answering: an empty answer soon after is the node coming back up (its projects not
   // read yet), not a node with none (a person removed the last one).
@@ -73,7 +89,9 @@ export function useNodeData(): NodeData {
   const [project, setCurrent] = useState<string | undefined>();
   const [runs, setRuns] = useState<RunsByProject>(new Map());
   const [inbox, setInbox] = useState<InboxView[]>([]);
+  const [settingsTick, setSettingsTick] = useState(0);
   const [managers, setManagers] = useState<ManagerView[] | null | undefined>();
+  const [automations, setAutomations] = useState<NodeData["automations"]>();
   const [workers, setWorkers] = useState<WorkersByProject>(new Map());
   const [live, setLive] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -100,13 +118,14 @@ export function useNodeData(): NodeData {
     (id: string) => {
       api.setProject(id);
       setCurrent(id);
+      if (pinned !== undefined) return;
       try {
         localStorage.setItem(PROJECT_KEY, id);
       } catch {
         // Remembered for this page only.
       }
     },
-    [api],
+    [api, pinned],
   );
 
   const whoami = useCallback(() => {
@@ -127,7 +146,10 @@ export function useNodeData(): NodeData {
         setProjects(list);
         // A node whose every project is broken still answers: the window shows them and why, and lets the person
         // add another, instead of saying the node cannot be reached.
-        const id = projectToOpen(list, project ?? rememberedProject());
+        const id =
+          pinned === undefined
+            ? projectToOpen(list, project ?? rememberedProject())
+            : list.find((p) => p.id === pinned)?.id;
         if (id === undefined) return nothingToOpen();
         setNoProject(false);
         choose(id);
@@ -172,6 +194,16 @@ export function useNodeData(): NodeData {
         // A project that keeps no worktrees, or a node without the Worker mode: no sessions to show.
         .catch(() => undefined);
     },
+    [api],
+  );
+
+  const refreshAutomations = useCallback(
+    () =>
+      api
+        .automations()
+        .then((view) => setAutomations({ view, at: Date.now() }))
+        // The change itself was made: the stream brings it.
+        .catch(() => undefined),
     [api],
   );
 
@@ -221,6 +253,13 @@ export function useNodeData(): NodeData {
       .managers()
       .then(setManagers)
       .catch((e) => setManagers(e instanceof ApiError && e.status === 404 ? null : undefined));
+    // The stream gives them too, from the first event: an answer that comes after it is the older one.
+    api
+      .automations()
+      .then((view) => setAutomations((old) => old ?? { view, at: Date.now() }))
+      .catch((e) => {
+        if (e instanceof ApiError && e.status === 404) setAutomations((old) => old ?? null);
+      });
     const events = api.nodeEvents({
       open: () => setLive(true),
       error: () => {
@@ -248,10 +287,17 @@ export function useNodeData(): NodeData {
           setProjects(data.projects);
           refreshInbox();
         },
+        // A proposal of settings proposed, replaced or decided: the inbox, and the cards that read it, again.
+        settings: () => {
+          setSettingsTick((n) => n + 1);
+          refreshInbox();
+        },
         managers: (raw) => {
           const data = JSON.parse(raw) as { managers: ManagerView[] };
           setManagers(data.managers);
         },
+        automations: (raw) =>
+          setAutomations({ view: JSON.parse(raw) as AutomationsView, at: Date.now() }),
       },
     });
     return () => events.close();
@@ -263,7 +309,10 @@ export function useNodeData(): NodeData {
     project,
     runs,
     inbox,
+    settingsTick,
     managers,
+    automations,
+    refreshAutomations,
     workers,
     refreshWorkers,
     live,

@@ -12,7 +12,7 @@
     "@kodel-ai/pipeline-core": "workspace:*",
     "minimatch": "^10",
     "yaml": "^2.6.0",
-    "zod": "^3.24.0"
+    "zod": "^3.25.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.31.0"

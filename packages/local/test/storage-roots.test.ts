@@ -296,7 +296,7 @@ describe("a config the loader refuses, for the commands that only read", () => {
     await again.settle();
     expect((await again.state()).active.some((v) => v.phase === "human")).toBe(true);
     expect((await again.report()).runId).toBe(run.runId);
-    const decided = await again.decideHuman("approve", "approved");
+    const decided = await again.decideHuman({ node: "approve", attempt: 1 }, "approved");
     expect(decided.ok).toBe(true);
     // A proposal can be listed; only a start refuses the config.
     expect(await h.pipelineProposals()).toEqual([]);

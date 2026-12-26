@@ -145,13 +145,13 @@ describe("ph1exec the limits live at the host", () => {
     expect(parseProjectSettings(undefined).agents).toEqual(DEFAULT_AGENT_LIMITS);
     const read = parseProjectSettings({
       version: 3,
-      agents: { max: 3, max_runs: 4, max_parallel: 2 },
+      agents: { max: 3, max_open: 4, max_parallel: 2 },
     });
-    expect(read.agents).toEqual({ max: 3, max_runs: 4, max_parallel: 2 });
+    expect(read.agents).toEqual({ max: 3, max_open: 4, max_parallel: 2 });
     expect(parseProjectSettings(parse(projectSettingsText(read))).agents).toEqual(read.agents);
     // Defaults are not written.
     expect(projectSettingsText(parseProjectSettings({ version: 3 }))).not.toContain("agents");
-    for (const agents of [{ max: 0 }, { max_runs: 65 }, { max_parallel: 1.5 }, { cap: 2 }]) {
+    for (const agents of [{ max: 0 }, { max_open: 65 }, { max_parallel: 1.5 }, { cap: 2 }]) {
       expect(() => parseProjectSettings({ version: 3, agents })).toThrow(/agents/);
     }
   });
@@ -198,7 +198,7 @@ describe("ph1exec the admission point", () => {
       now: 1_000_000,
       rules: {
         max_workers: 4,
-        max_runs: 4,
+        max_open: 4,
         stalled_after_s: 1800,
         start: [{ pipeline: "dev", match: { approval: "required" } }],
       },

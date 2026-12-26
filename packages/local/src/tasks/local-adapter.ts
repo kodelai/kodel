@@ -51,7 +51,7 @@ import {
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
 import { parse, stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 /** The format of the task files this engine writes. */
 export const LOCAL_TASK_FORMAT = 1;
@@ -365,7 +365,14 @@ export interface LocalTaskAdapterOptions {
   random: () => number;
   /** The most tasks it reads or creates; `MAX_TASKS` unless a test says less. */
   maxTasks?: number;
+  /** Reads a task file's text; `readFile` unless a test counts the reads. */
+  readText?: (path: string) => Promise<string>;
 }
+
+/** How many task files are looked at at once when the folder is read. */
+const READ_CONCURRENCY = 32;
+
+type FileRead = { record: Rec } | { problem: string };
 
 export class LocalTaskAdapter implements TaskAdapter {
   readonly contract = TASK_CONTRACT;
@@ -374,6 +381,12 @@ export class LocalTaskAdapter implements TaskAdapter {
   private readonly dir: string;
   private readonly prefix: string;
   private readonly maxTasks: number;
+  /**
+   * What each file held when it was last read, by its name, with the stamp of the file then (inode, size, change and
+   * modification times). A list reads the whole folder; a file whose stamp is unchanged is not read and parsed again.
+   * A write replaces the file (a new inode) and changes its stamp, so nothing stale is ever served.
+   */
+  private readonly reads = new Map<string, { stamp: string; read: FileRead }>();
 
   constructor(private readonly options: LocalTaskAdapterOptions) {
     this.dir = join(options.storeRoot, TASKS_DIR);
@@ -457,9 +470,7 @@ export class LocalTaskAdapter implements TaskAdapter {
 
   // ── reading ───────────────────────────────────────────────────────────────
 
-  private async readFileRecord(
-    key: string,
-  ): Promise<{ record: Rec } | { problem: string } | undefined> {
+  private async readFileRecord(key: string): Promise<FileRead | undefined> {
     // What is said about a file here never quotes its content: a problem is reported to the agent
     // and the terminal, and a hostile file must not be able to put its own words there.
     const path = this.file(key);
@@ -467,6 +478,7 @@ export class LocalTaskAdapter implements TaskAdapter {
     try {
       info = await lstat(path);
     } catch (error) {
+      this.reads.delete(key);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       return { problem: `cannot be read (${(error as NodeJS.ErrnoException).code ?? "error"})` };
     }
@@ -475,13 +487,25 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (info.size > MAX_FILE_BYTES) {
       return { problem: `is larger than ${MAX_FILE_BYTES / 1024} KB; it is ignored` };
     }
+    const stamp = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    const kept = this.reads.get(key);
+    if (kept !== undefined && kept.stamp === stamp) {
+      // A copy: a caller may change the record it is given before it writes it.
+      return "record" in kept.read ? { record: structuredClone(kept.read.record) } : kept.read;
+    }
     let text: string;
     try {
-      text = await readFile(path, "utf8");
+      text = await (this.options.readText ?? ((p: string) => readFile(p, "utf8")))(path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       return { problem: `cannot be read (${(error as NodeJS.ErrnoException).code ?? "error"})` };
     }
+    const read = this.parseRecord(key, text);
+    this.reads.set(key, { stamp, read });
+    return "record" in read ? { record: structuredClone(read.record) } : read;
+  }
+
+  private parseRecord(key: string, text: string): FileRead {
     let raw: unknown;
     try {
       raw = parse(text);
@@ -518,13 +542,25 @@ export class LocalTaskAdapter implements TaskAdapter {
         message: `there are more than ${this.maxTasks} task files; only the first ${this.maxTasks} are read`,
       });
     }
-    for (const name of names.slice(0, this.maxTasks)) {
-      const key = name.replace(/\.yaml$/, "");
-      const read = await this.readFileRecord(key);
-      if (!read) continue;
-      if ("problem" in read) problems.push({ key, message: `${name} ${read.problem}` });
-      else records.set(key, read.record);
+    const taken = names.slice(0, this.maxTasks);
+    const keys = taken.map((name) => name.replace(/\.yaml$/, ""));
+    // The files are read a few at a time, and kept in the order of their names.
+    const reads: (FileRead | undefined)[] = [];
+    for (let at = 0; at < keys.length; at += READ_CONCURRENCY) {
+      reads.push(
+        ...(await Promise.all(
+          keys.slice(at, at + READ_CONCURRENCY).map((key) => this.readFileRecord(key)),
+        )),
+      );
     }
+    const present = new Set(keys);
+    for (const key of this.reads.keys()) if (!present.has(key)) this.reads.delete(key);
+    keys.forEach((key, at) => {
+      const read = reads[at];
+      if (!read) return;
+      if ("problem" in read) problems.push({ key, message: `${taken[at]} ${read.problem}` });
+      else records.set(key, read.record);
+    });
 
     // Every chain of parents is walked once, so a long chain costs what it is long: a hostile
     // folder of thousands of files that name each other must not be able to freeze the server.
@@ -1333,6 +1369,7 @@ export class LocalTaskAdapter implements TaskAdapter {
     try {
       await writeFile(temp, text, { flag: "wx" });
       await rename(temp, this.file(key));
+      this.reads.delete(key);
     } catch (error) {
       await unlink(temp).catch(() => undefined);
       throw error;

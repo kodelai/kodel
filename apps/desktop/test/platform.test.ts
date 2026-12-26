@@ -103,3 +103,23 @@ test("a chooser that fails is warned about and answers nothing", async () => {
   expect(await desktopPlatform((m) => warnings.push(m)).pickFolder?.("Choose")).toBeUndefined();
   expect(warnings).toEqual(["pickFolder: PICK_FAILED: no display"]);
 });
+
+test("a sent file is saved through the Save dialog with its name and its bytes", async () => {
+  const calls: unknown[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args });
+    return { saved: true };
+  });
+  await desktopPlatform(() => undefined).saveFile?.("notes.txt", new Blob(["hi"]));
+  expect(calls).toEqual([{ cmd: "save_file", args: { name: "notes.txt", bodyBase64: "aGk=" } }]);
+});
+
+test("a save that fails is warned about and refused to the screen", async () => {
+  const warnings: string[] = [];
+  mockIPC(() => {
+    throw { code: "SAVE_FAILED", message: "the disk is full" };
+  });
+  const saving = desktopPlatform((m) => warnings.push(m)).saveFile?.("a.pdf", new Blob(["x"]));
+  await expect(saving).rejects.toThrow("the disk is full");
+  expect(warnings).toEqual(["saveFile: SAVE_FAILED: the disk is full"]);
+});

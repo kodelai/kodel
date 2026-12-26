@@ -7,6 +7,7 @@ import {
   emptyConnectorForm,
   entryOfForm,
   missingSecrets,
+  pluginMayDo,
   projectBadge,
   projectState,
   reachLine,
@@ -15,6 +16,28 @@ import {
 } from "../../ui/src/connectors-model";
 
 describe("yx58 connectors in the window", () => {
+  test("yx58_a_plugin_s_reach_is_shown_before_its_approval", () => {
+    // Api 1: the hosts it says it talks to, or that it talks to none.
+    expect(pluginMayDo({ talks_to: ["api.example.com"] }).map((l) => l.text)).toEqual([
+      "Talks to api.example.com",
+    ]);
+    expect(pluginMayDo({ talks_to: [] }).map((l) => l.text)).toEqual(["Talks to no host"]);
+    // Api 2: its permission lines as the node gives them (the e2e of the GitHub plugin, F1).
+    const lines = pluginMayDo({
+      talks_to: ["api.github.com"],
+      permissions: [
+        {
+          key: "network:api.github.com",
+          kind: "network",
+          text: "Talks to api.github.com",
+          risk: "normal",
+        },
+        { key: "push", kind: "push", text: "Pushes the branch of a run", risk: "high" },
+      ],
+    });
+    expect(lines.map((l) => l.key)).toEqual(["network:api.github.com", "push"]);
+  });
+
   test("yx58_add_form_makes_an_entry_with_secrets_by_name", () => {
     expect(
       entryOfForm({

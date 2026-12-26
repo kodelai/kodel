@@ -263,6 +263,34 @@ describe("the node's loop", () => {
     expect(last.projects.every((p) => p.serving_since !== undefined)).toBe(true);
   });
 
+  test("ghpol_a_project_whose_rules_start_nothing_is_not_announced_as_starting", async () => {
+    // F2 of the GitHub e2e: `serve.start: []` and a source's autostart by labels; the node said it starts tasks.
+    const w = world([entry("etude")]);
+    let rule: string | undefined =
+      "serve.start is [] in .kodel/config.yaml: tasks are started by hand";
+    w.results.set("etude", async () => ({
+      kind: "active",
+      ...(rule === undefined ? {} : { no_rule: rule }),
+    }));
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(w.audit).toEqual([
+      "etude: autostart is on, but no task starts here on its own: serve.start is [] in .kodel/config.yaml: tasks are started by hand",
+    ]);
+    expect(node.projects()[0]?.serving_since).toBeUndefined();
+    // Said once while it stays.
+    await node.tick();
+    await settle();
+    expect(w.audit).toHaveLength(1);
+    // A rule written: now the node starts tasks, and says so.
+    rule = undefined;
+    await node.tick();
+    await settle();
+    expect(w.audit.at(-1)).toStartWith("etude: the node now starts tasks here on its own");
+    expect(node.projects()[0]?.serving_since).toBeNumber();
+  });
+
   test("jegn_project_with_another_serve_is_left_alone", async () => {
     const w = world([entry("etude"), entry("my-app")]);
     w.held.set("etude", "kodel serve is already running for this project (pid 4242, since x)");

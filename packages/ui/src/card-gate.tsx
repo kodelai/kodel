@@ -178,7 +178,13 @@ export function useCardGate(input: {
     () =>
       detail === undefined
         ? undefined
-        : reviewFilesOf(windows, { slug, attempt: attempt ?? 0 }, run, runChangesOf(detail)?.files),
+        : reviewFilesOf(
+            windows,
+            { slug, attempt: attempt ?? 0 },
+            run,
+            runChangesOf(detail)?.files,
+            runChangesOf(detail),
+          ),
     [detail, windows, run, slug, attempt],
   );
   // The gate as the card shows it, at its attempt: the session's decision of a later attempt is not this one.
@@ -336,6 +342,13 @@ export function GateBody(props: {
   const now = run && !waiting ? runNowOf(run) : undefined;
   const sent = "sent" in live && live.sent !== undefined && live.sent > 0 ? live.sent : 0;
   const step = snap.step ?? stepPlaceOf(run ?? undefined, slug);
+  // F2: the stage of the gate and the roles that decide it, where the pipeline names them.
+  const gateStep = run?.steps.findLast((s) => s.slug === slug);
+  const stageName =
+    gateStep?.stage === undefined
+      ? undefined
+      : (run?.stages?.find((st) => st.id === gateStep.stage)?.name ?? gateStep.stage);
+  const deciders = gateStep?.holder?.kind === "human" ? gateStep.holder.roles : [];
   const instructions =
     snap.instructions ?? (gate.detail?.prompt === "" ? undefined : gate.detail?.prompt);
   const runRef = (
@@ -394,6 +407,16 @@ export function GateBody(props: {
           </span>
         ) : null}
         {waiting && snap.attempt !== undefined ? <span>attempt {snap.attempt}</span> : null}
+        {stageName === undefined ? null : (
+          <span>
+            stage <b>{stageName}</b>
+          </span>
+        )}
+        {deciders.length === 0 ? null : (
+          <span>
+            decided by <b>{deciders.join(" or ")}</b>
+          </span>
+        )}
         {sent > 0 ? (
           <span>
             {sent} {sent === 1 ? "comment" : "comments"} sent to the agent

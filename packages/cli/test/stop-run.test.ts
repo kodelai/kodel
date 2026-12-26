@@ -44,7 +44,7 @@ function runOf(events: RunEvent[]): { run: StoppableRun; state: () => RunState }
 describe("ph1stop: the person's call", () => {
   test("ph1stop_a_run_whose_step_nobody_works_is_stopped_at_once_and_a_second_stop_is_already", async () => {
     const { run } = runOf([]);
-    expect(await stopRunAfterStep(run, { source: "local" })).toEqual({
+    expect(await stopRunAfterStep(run, { source: { via: "local" } })).toEqual({
       status: "stopped",
       run_id: "r_1",
       at: ["build"],

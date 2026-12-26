@@ -1,9 +1,21 @@
 {
   "name": "@kodel-ai/run-feed",
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "A run of a Kodel pipeline as a person follows it: the rail of steps, the gate, the feed of the agent's session",
   "license": "Apache-2.0",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kodelai/kodel.git",
+    "directory": "packages/run-feed"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
   "exports": {
     ".": "./src/index.ts"
+  },
+  "scripts": {
+    "pack:npm": "node ../../scripts/build-packages.mjs run-feed"
   }
 }

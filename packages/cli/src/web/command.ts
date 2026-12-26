@@ -7,8 +7,9 @@ import { createHash } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import type { LocalRun, PendingFound } from "@kodel-ai/local";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
-import type { DecidedVia, Decision, RunState } from "@kodel-ai/pipeline-core";
+import type { Decider, Decision, RunState } from "@kodel-ai/pipeline-core";
 import { renderUnicodeCompact } from "uqr";
 import { type CancelPorts, cancelRun } from "../cancel-run";
 import { plain } from "../plain";
@@ -25,7 +26,7 @@ import {
   type AskThread,
   type AskTurn,
 } from "./ask";
-import { type Device, DeviceStore } from "./devices";
+import { type Device, DeviceStore, PAIRING_NO_LIMIT_MS, PAIRING_TTL_MS } from "./devices";
 import type { WebApi } from "./handler";
 import { NODE_MCP_PATH } from "./mcp-http";
 import { type McpToken, type TokenAccess, TokenStore } from "./tokens";
@@ -38,7 +39,7 @@ export interface AckSource {
     | {
         state(): Promise<RunState>;
         integrityStatus(): Promise<"ok" | "modified" | "unknown">;
-        acknowledge(note?: string, source?: DecidedVia): Promise<Decision>;
+        acknowledge(note?: string, source?: Decider): Promise<Decision>;
       }
     | undefined
   >;
@@ -99,9 +100,69 @@ export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
   };
 }
 
+/** What a run of this host can show of a change of its pipeline and decide about it (`LocalRun`). */
+export interface PipelineChangeSource {
+  open(runId: string): Promise<
+    | {
+        pendingChange(): Promise<PendingFound | undefined>;
+        changeContext(found: PendingFound): ReturnType<LocalRun["changeContext"]>;
+        decideChange: LocalRun["decideChange"];
+      }
+    | undefined
+  >;
+}
+
+/** A change of a run's pipeline, as the page shows it and decides it (`kodel pipeline changes`). */
+export function pipelineChangeApi(
+  host: PipelineChangeSource,
+): NonNullable<WebApi["pipelineChange"]> {
+  return {
+    async look(runId) {
+      const run = await host.open(runId).catch(() => undefined);
+      if (!run) return { kind: "missing" };
+      const found = await run.pendingChange();
+      if (!found) return { kind: "none" };
+      const context = await run.changeContext(found);
+      const { info } = found;
+      return {
+        kind: "found",
+        change: {
+          source: info.source,
+          ...(info.watched === undefined ? {} : { watched: info.watched }),
+          ...(context.summary === undefined ? {} : { summary: context.summary }),
+          pipeline: context.pipeline,
+          changes: info.changes,
+          total: context.total,
+          redo: info.redo,
+          ...(info.refused === undefined ? {} : { refused: info.refused }),
+          hash: found.hash,
+          standing: info.standing,
+          yaml: found.text,
+          base_yaml: context.baseYaml,
+          file_edited: context.fileEdited,
+          ...(context.fileHash === undefined ? {} : { file_hash: context.fileHash }),
+        },
+      };
+    },
+    async decide(runId, input) {
+      const run = await host.open(runId).catch(() => undefined);
+      if (!run) return { ok: false, code: "unknown_run", message: "There is no such run." };
+      const done = await run.decideChange({
+        action: input.action,
+        source: input.source,
+        hash: input.hash,
+        ...(input.standing === undefined ? {} : { standing: input.standing }),
+        ...(input.fileHash === undefined ? {} : { fileHash: input.fileHash }),
+        decider: input.decider,
+      });
+      return done.ok ? { ok: true } : done;
+    },
+  };
+}
+
 /** What a project's server reads and does: the same functions the terminal UI is given. */
 export function projectApi(
-  host: SessionSource & GateSource & DecisionSource & AckSource,
+  host: SessionSource & GateSource & DecisionSource & AckSource & PipelineChangeSource,
   root: string,
   tools: Pick<DecisionTools, "check" | "decide">,
   asker?: Asker,
@@ -111,7 +172,7 @@ export function projectApi(
   return {
     ...(cancelPorts
       ? {
-          cancel: async (runId: string, reason: string, source?: DecidedVia) => {
+          cancel: async (runId: string, reason: string, source?: Decider) => {
             const answer = await cancelRun(await cancelPorts(), {
               runId,
               reason,
@@ -132,6 +193,7 @@ export function projectApi(
         }
       : {}),
     handEdit: handEditApi(host),
+    pipelineChange: pipelineChangeApi(host),
     source: "project",
     project: root.split(/[\\/]/).filter(Boolean).pop() ?? root,
     sessions: () => loadSessions(host, Date.now()),
@@ -385,17 +447,24 @@ export async function rememberedAddress(dir: string): Promise<string | undefined
 export const PAIRING_SCOPE =
   "Pairing is for this machine: a paired device opens the web UI of every project here, not only this one.";
 
-export async function printPairing(io: WebIo, devices: DeviceStore, url: string | undefined) {
-  const { code, expiresAt } = await devices.createPairing();
-  const minutes = Math.round((expiresAt - Date.now()) / 60_000);
+export async function printPairing(
+  io: WebIo,
+  devices: DeviceStore,
+  url: string | undefined,
+  ttlMs: number = PAIRING_TTL_MS,
+) {
+  const { code } = await devices.createPairing(ttlMs);
+  const minutes = Math.round(ttlMs / 60_000);
+  const use =
+    ttlMs >= PAIRING_NO_LIMIT_MS ? "one use, no time limit" : `one use, ${minutes} minutes`;
   if (url === undefined) {
     io.out(
-      `Pairing code (one use, ${minutes} minutes): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n${PAIRING_SCOPE}\n`,
+      `Pairing code (${use}): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n${PAIRING_SCOPE}\n`,
     );
     return;
   }
   const link = `${url.replace(/\/+$/, "")}/#pair=${code}`;
-  io.out(`\nScan with your phone to pair a new device (one use, ${minutes} minutes):\n\n`);
+  io.out(`\nScan with your phone to pair a new device (${use}):\n\n`);
   io.out(`${renderUnicodeCompact(link, { border: 2 })}\n\n`);
   io.out(`or open ${link}\n${PAIRING_SCOPE}\n\n`);
 }

@@ -169,7 +169,7 @@ export function spanOfNode(node: SpanNode | null): SourceSpan | undefined {
 const plain = (line: string): string =>
   line
     .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/, "")
-    .replace(/[*_`~]|\[|\]\([^)]*\)/g, "")
+    .replace(/[*_`~]|\[|\]\([^)\]]*\)/g, "")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -472,6 +472,10 @@ export interface ReviewFiles {
   files: ReviewFile[];
   /** Why the list is of the whole run, when the node could not tell what changed since the gate before. */
   note?: string;
+  /** What the node says of the run's own changes: the earlier work of its task it goes on from, or left out. */
+  runNote?: string;
+  /** The node could not read the run's changes: an empty list then says nothing. */
+  unreadable?: boolean;
 }
 
 /**
@@ -484,13 +488,20 @@ export function reviewFilesOf(
   gate: { slug: string; attempt: number },
   run: RunView | undefined,
   runFiles: { path: string; lines: number }[] | undefined,
+  runInfo?: { note?: string; unreadable?: boolean },
 ): ReviewFiles {
   const window = changeWindowOf(changes, "gate", gate.slug, gate.attempt);
   const all = (runFiles ?? []).map((f): ReviewFile => ({ path: f.path, lines: f.lines }));
+  const runNote = runInfo?.note;
+  const noted = {
+    ...(runNote === undefined || runNote === "" ? {} : { runNote }),
+    ...(runInfo?.unreadable === true ? { unreadable: true } : {}),
+  };
   if (!window?.files) {
     return {
       files: all,
       ...(window?.unavailable ? { note: `Since the last gate: ${window.unavailable}` } : {}),
+      ...noted,
     };
   }
   const named = new Set(window.files.map((f) => f.path));
@@ -517,6 +528,7 @@ export function reviewFilesOf(
       ),
       ...all.filter((f) => !named.has(f.path)).map((f) => ({ ...f, earlier: true as const })),
     ],
+    ...noted,
   };
 }
 

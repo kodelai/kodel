@@ -12,6 +12,7 @@ import { MemoryTaskAdapter } from "../../testkit/src";
 import {
   addPluginSource,
   CONFIG_FILE,
+  ensureProjectIdentity,
   LocalTaskAdapter,
   openTaskService,
   pluginDoctor,
@@ -22,6 +23,7 @@ import {
   trustPluginSource,
   writeGitHubCredential,
 } from "../src";
+import { describe25 } from "./helpers/node25";
 import { trackerSource, writePlugin } from "./helpers/plugins";
 import { writeTaskSettings } from "./helpers/task-settings";
 
@@ -117,7 +119,39 @@ describe("ghpol the node's policies in the task service and the daemon", () => {
   });
 });
 
-describe("ghpol doctor", () => {
+describe25("ghpol doctor", () => {
+  test("papi3_doctor_says_which_node_a_plugin_needs", async () => {
+    // KODEL_NODE is a Node 22 stand-in: a script that answers --version as Node 22 does
+    const fake = join(state, "node22");
+    await writeFile(fake, "#!/bin/sh\necho v22.22.3\n", { mode: 0o755 });
+    const env = { ...process.env, KODEL_STATE_DIR: state, KODEL_NODE: fake };
+    await mkdir(join(root, ".kodel"), { recursive: true });
+    const dir = writePlugin(
+      join(state, "plugins", "local", "jira"),
+      "jira",
+      trackerSource("return { tasks: [], truncated: false, problems: [] };"),
+      {
+        api: 1,
+        tasks: {
+          capabilities: {
+            subtasks: false,
+            runs: "none",
+            comment: "none",
+            fields: false,
+            priority: false,
+            types: false,
+          },
+        },
+      },
+    );
+    const place = await pluginPlace(root, env);
+    await addPluginSource(place, { folder: dir, prefix: "JR" });
+    const report = await pluginDoctor(place, { env, verify: async () => [] });
+    const node = report.plugins[0]?.problems.find((p) => p.message.includes("Node 25"));
+    expect(node?.kind).toBe("broken");
+    expect(node?.message).toContain("install Node 25+");
+  });
+
   test("ghpol_doctor_names_untrusted_secrets_and_sign_in", async () => {
     const env = { ...process.env, KODEL_STATE_DIR: state };
     await mkdir(join(root, ".kodel"), { recursive: true });
@@ -125,20 +159,15 @@ describe("ghpol doctor", () => {
       join(state, "plugins", "local", "gh"),
       "gh",
       trackerSource("return { tasks: [], truncated: false, problems: [] };"),
-      { env: ["GH_EXTRA"], credentials: ["github"] },
+      { auth: [{ name: "github", provider: "github" }] },
     );
     const place = await pluginPlace(root, env);
     await addPluginSource(place, { folder: dir, prefix: "GH" });
     const first = await pluginDoctor(place, { env, verify: async () => [] });
     expect(first.ok).toBe(false);
-    expect(first.plugins[0]?.problems.map((p) => p.kind)).toEqual([
-      "untrusted",
-      "secrets",
-      "sign_in",
-    ]);
+    expect(first.plugins[0]?.problems.map((p) => p.kind)).toEqual(["untrusted", "sign_in"]);
     expect(first.plugins[0]?.problems[0]?.command).toBe("kodel plugin trust gh");
     await trustPluginSource(place, "gh", { kind: "terminal" }, new Date());
-    await place.secrets.set("GH_EXTRA", { value: "v-extra", by: "local", at: 1 });
     await writeGitHubCredential(state, {
       token: "gho_fixture",
       login: "someone",
@@ -176,6 +205,8 @@ describe("ghpol doctor", () => {
       "origin",
       "https://github.com/acme/shop.git",
     ]);
+    // The repository a plugin is told of is the origin the node pinned with the project's identity (F18).
+    await ensureProjectIdentity(root, env);
     const dir = writePlugin(
       join(state, "plugins", "local", "rp"),
       "rp",
@@ -186,7 +217,7 @@ describe("ghpol doctor", () => {
       schema: async () => ({ statuses: [], priorities: [], types: [], fields: [] }),
       create: async () => undefined, get: async () => undefined, update: async () => undefined,
       list: async () => ({ tasks: [], truncated: false, problems: [] }),
-      verify: async () => [{ message: "repos: " + host.project.repos.map((r) => r.url).join(",") }],
+      verify: async (ctx) => [{ message: "repos: " + ctx.project.repos.flatMap((r) => r.remotes).join(",") }],
     });
   },
 };

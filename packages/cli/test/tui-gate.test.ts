@@ -374,8 +374,12 @@ describe("tui gate detail", () => {
     expect((await load({ journal }))?.visits[1]?.attempt.decision).toEqual({
       decision: "rejected",
       reason: "no tests",
+      by: "person",
     });
-    expect((await load())?.visits[1]?.attempt.decision).toEqual({ decision: "approved" });
+    expect((await load())?.visits[1]?.attempt.decision).toEqual({
+      decision: "approved",
+      by: "person",
+    });
   });
 
   test("the findings of a review are on the try that made them", async () => {

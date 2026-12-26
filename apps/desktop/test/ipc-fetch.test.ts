@@ -302,3 +302,82 @@ test("a remote node's calls and streams name it, and this machine's name none", 
   const local = calls.find((c, i) => i > 1 && c.cmd === "node_fetch");
   expect(local?.args).toEqual({ request: { method: "GET", path: "/v1/projects", headers: [] } });
 });
+
+test("a file goes as bytes in a numbered call, and a picture comes back as bytes", async () => {
+  const calls: Call[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args: args as Record<string, unknown> });
+    const request = (args as { request: { path: string } }).request;
+    return request.path.endsWith("/content")
+      ? { status: 200, headers: [["content-type", "image/png"]], body: "", bodyBase64: "iVBORw==" }
+      : {
+          status: 200,
+          headers: [["content-type", "application/json"]],
+          body: '{"ok":true,"attachment":{"id":"a"}}',
+        };
+  });
+  const sent = await ipcFetch()(`${NODE_ORIGIN}/v1/managers/m1/attachments`, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream", "x-kodel-filename": "a.png" },
+    body: new Blob([new Uint8Array([0, 1, 2, 255])]),
+  });
+  expect(sent.status).toBe(200);
+  const request = calls[0]?.args.request as Record<string, unknown>;
+  expect(request).toMatchObject({ method: "POST", bodyBase64: "AAEC/w==" });
+  expect(request.body).toBeUndefined();
+  expect(typeof request.call).toBe("number");
+  const picture = await ipcFetch()(`${NODE_ORIGIN}/v1/managers/m1/attachments/a/content`);
+  expect(new Uint8Array(await picture.arrayBuffer())).toEqual(
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+  );
+  expect(calls[1]?.args.request).not.toHaveProperty("call");
+});
+
+test("an abort of an upload cancels it in Rust; an answer that came first is kept", async () => {
+  const cancelled: unknown[] = [];
+  let answer: (value: unknown) => void = () => {};
+  let refuse: (error: unknown) => void = () => {};
+  mockIPC((cmd, args) => {
+    if (cmd === "node_fetch_cancel") {
+      cancelled.push((args as { call: number }).call);
+      refuse({ code: "NODE_CANCELLED", message: "the call was cancelled" });
+      return null;
+    }
+    return new Promise((resolve, reject) => {
+      answer = resolve;
+      refuse = reject;
+    });
+  });
+  const stop = new AbortController();
+  const going = ipcFetch()(`${NODE_ORIGIN}/v1/managers/m1/attachments`, {
+    method: "POST",
+    body: new Blob(["x"]),
+    signal: stop.signal,
+  }).catch((e: unknown) => e);
+  await tick();
+  await tick();
+  stop.abort();
+  const aborted = await going;
+  expect(aborted).toBeInstanceOf(DOMException);
+  expect((aborted as DOMException).name).toBe("AbortError");
+  expect(cancelled.length).toBe(1);
+  // the node answered before the cancel reached it: the answer is the screen's, to take the file back
+  mockIPC((cmd) =>
+    cmd === "node_fetch_cancel"
+      ? null
+      : new Promise((resolve) => {
+          answer = resolve;
+        }),
+  );
+  const late = new AbortController();
+  const kept = ipcFetch()(`${NODE_ORIGIN}/v1/managers/m1/attachments`, {
+    method: "POST",
+    body: new Blob(["x"]),
+    signal: late.signal,
+  });
+  await tick();
+  await tick();
+  late.abort();
+  answer({ status: 200, headers: [], body: '{"ok":true,"attachment":{"id":"b"}}' });
+  expect((await kept).status).toBe(200);
+});

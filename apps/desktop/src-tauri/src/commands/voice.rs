@@ -16,14 +16,18 @@ use crate::node::voice::{self, Outgoing, VoiceMessage, Voices};
 pub const MAX_SEND: usize = 256 * 1024;
 
 #[tauri::command]
-pub async fn voice_open(
+pub async fn voice_open<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     state: State<'_, Node>,
     voices: State<'_, Voices>,
     node: Option<String>,
     path: String,
     channel: Channel<VoiceMessage>,
 ) -> Result<u32, CommandError> {
-    let id = voices.reserve(node.as_deref().unwrap_or(LOCAL_ID))?;
+    let window = webview.label().to_owned();
+    // The page names no node: the voice is the one of the node this window shows.
+    let node = node.or_else(|| state.windows().node_of(&window, state.remotes()));
+    let id = voices.reserve(&window, node.as_deref().unwrap_or(LOCAL_ID))?;
     // Gives the place back if the voice does not open, the call is dropped included; an open voice keeps it.
     struct Release<'a>(&'a Voices, u32);
     impl Drop for Release<'_> {

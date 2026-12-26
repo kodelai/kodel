@@ -15,8 +15,8 @@ import {
   type ConnectorSource,
   type ConnectorTool,
   KodelError,
-  type McpServerRef,
   parseConnectorCall,
+  type ToolList,
 } from "@kodel-ai/pipeline-core";
 import { ConnectorGateway } from "../src";
 
@@ -37,7 +37,14 @@ class FakeSource implements ConnectorSource {
   callFailures: Error[] = [];
 
   async list() {
-    return [];
+    return [
+      {
+        id: "echo",
+        transport: "stdio",
+        source: this.kind,
+        facts: (await this.facts(["echo"]))[0] as ConnectorFacts,
+      },
+    ];
   }
   async facts(ids: readonly string[]): Promise<ConnectorFacts[]> {
     return ids
@@ -78,9 +85,9 @@ afterEach(async () => {
 
 function runOf(
   open: () => { slug: string; attempt: number }[],
-  steps: { slug: string; refs: McpServerRef[] }[] = [
-    { slug: "plan", refs: [{ name: "echo", tools: ["say"] }] },
-    { slug: "impl", refs: [{ name: "echo" }] },
+  steps: { slug: string; tools: ToolList | undefined }[] = [
+    { slug: "plan", tools: ["mcp.echo.say"] },
+    { slug: "impl", tools: ["mcp.echo.*"] },
   ],
 ) {
   return { id: RUN, steps: async () => steps, open: async () => open() };
@@ -108,15 +115,14 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => [{ slug: "impl", attempt: 1 }]),
-      granted: async () => ["echo"],
       journalDir: journal,
     });
     try {
-      await g.call("echo__say", { text: "one" });
+      await g.call("mcp_echo__say", { text: "one" });
       expect(source.opened).toBe(1);
       // The person revokes the grant: the open channel is still cached, but the call is checked first.
       source.grant = undefined;
-      expect(await codeOf(g.call("echo__say", { text: "two" }))).toBe("CONNECTOR_NOT_IN_STEP");
+      expect(await codeOf(g.call("mcp_echo__say", { text: "two" }))).toBe("CONNECTOR_NOT_IN_STEP");
       expect(source.calls).toHaveLength(1);
       const [, denied] = await records();
       expect(denied?.status).toBe("denied");
@@ -132,17 +138,16 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => [{ slug: "impl", attempt: 1 }]),
-      granted: async () => ["echo"],
     });
     try {
-      await g.call("echo__say", {});
+      await g.call("mcp_echo__say", {});
       for (const state of ["untrusted", "needs_secret", "unavailable"] as const) {
         source.state = state;
-        expect(await codeOf(g.call("echo__say", {}))).toBe("CONNECTOR_NOT_IN_STEP");
+        expect(await codeOf(g.call("mcp_echo__say", {}))).toBe("CONNECTOR_NOT_IN_STEP");
       }
       expect(source.calls).toHaveLength(1);
       source.state = "ready";
-      await g.call("echo__say", {});
+      await g.call("mcp_echo__say", {});
       expect(source.calls).toHaveLength(2);
     } finally {
       await g.close();
@@ -151,18 +156,16 @@ describe("review the connector gateway", () => {
 
   test("review_gateway_a_session_with_no_run_loses_a_connector_its_project_no_longer_grants", async () => {
     const source = new FakeSource();
-    let granted = ["echo"];
     const g = new ConnectorGateway({
       source,
       scope: SCOPE,
-      granted: async () => granted,
       journalDir: journal,
       session: "kx-rev",
     });
     try {
-      await g.call("echo__secret", {});
-      granted = [];
-      expect(await codeOf(g.call("echo__secret", {}))).toBe("CONNECTOR_NOT_IN_STEP");
+      await g.call("mcp_echo__secret", {});
+      source.grant = undefined;
+      expect(await codeOf(g.call("mcp_echo__secret", {}))).toBe("CONNECTOR_NOT_IN_STEP");
       expect(source.calls).toHaveLength(1);
       const rows = await records("sessions.jsonl");
       expect(rows.map((r) => [r.status, r.session, r.run])).toEqual([
@@ -181,14 +184,13 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => open),
-      granted: async () => [],
       journalDir: journal,
     });
     try {
-      await g.call("echo__secret", {});
+      await g.call("mcp_echo__secret", {});
       // The next step masks `secret` out: the same server, the same channel, refused.
       open = [{ slug: "plan", attempt: 2 }];
-      const refused = await g.call("echo__secret", {}).catch((e: unknown) => e);
+      const refused = await g.call("mcp_echo__secret", {}).catch((e: unknown) => e);
       expect((refused as KodelError).code).toBe("CONNECTOR_NOT_IN_STEP");
       expect((refused as KodelError).message).toContain('step "plan"');
       const rows = await records();
@@ -207,12 +209,11 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => []),
-      granted: async () => ["echo"],
       journalDir: journal,
     });
     try {
       // Granted to the project, but a run's call is made from a step: none is worked, so none is made.
-      const refused = await g.call("echo__say", {}).catch((e: unknown) => e);
+      const refused = await g.call("mcp_echo__say", {}).catch((e: unknown) => e);
       expect((refused as KodelError).code).toBe("CONNECTOR_NOT_IN_STEP");
       expect((refused as KodelError).message).toContain(RUN);
       expect(source.opened).toBe(0);
@@ -234,16 +235,15 @@ describe("review the connector gateway", () => {
           { slug: "b", attempt: 1 },
         ],
         [
-          { slug: "a", refs: [] },
-          { slug: "b", refs: [] },
-          { slug: "c", refs: [{ name: "echo" }] },
+          { slug: "a", tools: [] },
+          { slug: "b", tools: [] },
+          { slug: "c", tools: ["mcp.echo.*"] },
         ],
       ),
-      granted: async () => ["echo"],
       journalDir: journal,
     });
     try {
-      const refused = await g.call("echo__say", {}).catch((e: unknown) => e);
+      const refused = await g.call("mcp_echo__say", {}).catch((e: unknown) => e);
       expect((refused as KodelError).code).toBe("CONNECTOR_NOT_IN_STEP");
       expect(source.opened).toBe(0);
       // With two open steps the call is not tied to one of them.
@@ -261,12 +261,11 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => [{ slug: "impl", attempt: 1 }]),
-      granted: async () => [],
       journalDir: journal,
     });
     try {
-      expect(await codeOf(g.call("echo__say", {}))).toBe("CONNECTOR_UNAVAILABLE");
-      await g.call("echo__say", {});
+      expect(await codeOf(g.call("mcp_echo__say", {}))).toBe("CONNECTOR_UNAVAILABLE");
+      await g.call("mcp_echo__say", {});
       expect(source.opened).toBe(2);
       const rows = await records();
       expect(rows.map((r) => r.status)).toEqual(["unavailable", "ok"]);
@@ -281,15 +280,14 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => [{ slug: "impl", attempt: 1 }]),
-      granted: async () => [],
     });
     try {
-      await g.call("echo__say", {});
+      await g.call("mcp_echo__say", {});
       source.callFailures.push(
         new KodelError("CONNECTOR_UNAVAILABLE", 'connector "echo": the process ended'),
       );
-      expect(await codeOf(g.call("echo__say", {}))).toBe("CONNECTOR_UNAVAILABLE");
-      await g.call("echo__say", {});
+      expect(await codeOf(g.call("mcp_echo__say", {}))).toBe("CONNECTOR_UNAVAILABLE");
+      await g.call("mcp_echo__say", {});
       expect(source.opened).toBe(2);
       expect(source.closed).toBe(1);
     } finally {
@@ -303,10 +301,9 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => [{ slug: "impl", attempt: 1 }]),
-      granted: async () => [],
       journalDir: journal,
     });
-    for (const name of ["say", "__say", "echo__", "Echo Bad__say"]) {
+    for (const name of ["say", "__say", "mcp_echo__", "Echo Bad__say"]) {
       expect(await codeOf(g.call(name, {}))).toBe("INVALID_ARGUMENTS");
     }
     expect(source.opened).toBe(0);
@@ -321,13 +318,12 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => [{ slug: "impl", attempt: 1 }]),
-      granted: async () => [],
       journalDir: journal,
       now: () => new Date("2026-12-11T10:00:00Z"),
     });
     try {
       await expect(
-        g.call("echo__say", { password: "hunter2-very-secret", text: "x" }),
+        g.call("mcp_echo__say", { password: "hunter2-very-secret", text: "x" }),
       ).rejects.toThrow("boom");
       const [row] = await records();
       expect(row?.status).toBe("error");
@@ -345,15 +341,14 @@ describe("review the connector gateway", () => {
       source,
       scope: SCOPE,
       run: runOf(() => [{ slug: "impl", attempt: 1 }]),
-      granted: async () => [],
     });
-    await Promise.all([g.call("echo__say", {}), g.call("echo__say", {})]);
+    await Promise.all([g.call("mcp_echo__say", {}), g.call("mcp_echo__say", {})]);
     expect(source.opened).toBe(1);
     await g.close();
     expect(source.closed).toBe(1);
     await g.close();
     expect(source.closed).toBe(1);
-    await g.call("echo__say", {});
+    await g.call("mcp_echo__say", {});
     expect(source.opened).toBe(2);
     await g.close();
   });
@@ -363,15 +358,62 @@ describe("review the connector gateway", () => {
     const plan = new ConnectorGateway({
       source,
       scope: SCOPE,
-      run: runOf(() => [], [{ slug: "plan", refs: [{ name: "echo", tools: ["say"] }] }]),
-      granted: async () => ["echo"],
+      run: runOf(() => [], [{ slug: "plan", tools: ["mcp.echo.say"] }]),
     });
-    expect((await plan.tools()).map((t) => t.name)).toEqual(["echo__say"]);
+    expect((await plan.tools()).map((t) => t.name)).toEqual(["mcp_echo__say"]);
     source.grant = ["secret"];
     // The grant narrows to `secret`, the step's mask to `say`: nothing is left.
     expect(await plan.tools()).toEqual([]);
-    const idle = new ConnectorGateway({ source, scope: SCOPE, granted: async () => [] });
+    // With no run, the implicit grant: nothing when the project grants nothing.
+    source.grant = undefined;
+    const idle = new ConnectorGateway({ source, scope: SCOPE });
     expect(await idle.tools()).toEqual([]);
     expect(source.opened).toBe(0);
+  });
+});
+
+/** The same `echo`, served as a trusted plugin whose `secret` is explicit. */
+class PluginSource extends FakeSource {
+  override async list() {
+    const facts = (await this.facts(["echo"]))[0] as ConnectorFacts;
+    return [
+      {
+        id: "echo",
+        transport: "plugin",
+        source: this.kind,
+        facts: { ...facts, explicit: ["secret"] },
+      },
+    ];
+  }
+}
+
+describe("papi5 the gateway serves a plugin's tools", () => {
+  test("papi5_gateway_names_a_plugins_tools_and_keeps_explicit_out_of_the_implicit_grant", async () => {
+    const source = new PluginSource();
+    const session = new ConnectorGateway({ source, scope: SCOPE, journalDir: journal });
+    try {
+      expect((await session.tools()).map((t) => [t.name, t.kind])).toEqual([
+        ["echo__say", "plugin"],
+      ]);
+      await session.call("echo__say", {});
+      expect(await codeOf(session.call("echo__secret", {}))).toBe("CONNECTOR_NOT_IN_STEP");
+      // The MCP form of the name never reaches a plugin of that id.
+      expect(await codeOf(session.call("mcp_echo__say", {}))).toBe("CONNECTOR_NOT_IN_STEP");
+    } finally {
+      await session.close();
+    }
+    const step = new ConnectorGateway({
+      source,
+      scope: SCOPE,
+      run: runOf(() => [{ slug: "fix", attempt: 1 }], [{ slug: "fix", tools: ["echo.*"] }]),
+      journalDir: journal,
+    });
+    try {
+      expect((await step.tools()).map((t) => t.name)).toEqual(["echo__say", "echo__secret"]);
+      await step.call("echo__secret", {});
+      expect(source.calls.map((c) => c.tool)).toEqual(["say", "secret"]);
+    } finally {
+      await step.close();
+    }
   });
 });

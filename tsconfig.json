@@ -11,7 +11,10 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["bun", "node"]
+    "types": ["bun", "node"],
+    "paths": {
+      "@kodel-ai/plugin-api": ["./packages/plugin-api/src/index.ts"]
+    }
   },
   "include": ["packages/*/src", "packages/*/test", "plugins", "scripts", "tests"],
   "exclude": ["packages/ui/src"]

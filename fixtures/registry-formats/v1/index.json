@@ -1,0 +1,182 @@
+{
+  "v": 1,
+  "generated_at": "2026-12-16T10:00:00Z",
+  "plugins": [
+    {
+      "id": "jira",
+      "title": "Jira",
+      "description": "Tasks from Jira next to your local ones: read, create and move issues.",
+      "author": "Kodel",
+      "official": true,
+      "repository": "https://github.com/kodelai/kodel-jira",
+      "homepage": "https://kodel.ai/plugins/jira",
+      "license": "Apache-2.0",
+      "categories": ["tasks"],
+      "keywords": ["jira", "atlassian"],
+      "icon": "a/cf0e6c023d0665d16cbe0a37d3c7709ee1d0ddc9338ee9f3e7fe696bba0e7775.png",
+      "screenshots": ["a/f729e4264aae2fbbf4eea1e931a7bc6d898726d24e97d66ee3cf8e99f0c3c194.png"],
+      "readme": "a/a35544bca892d5ea6a811143bf1710d6b5a854e0a3c1c22a28094a8d1a1f0d85.md",
+      "latest": "1.2.0",
+      "versions": [
+        {
+          "version": "1.2.0",
+          "tag": "v1.2.0",
+          "commit": "3f2a000000000000000000000000000000000000",
+          "tree": "c0ffeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "published_at": "2026-12-09",
+          "requires_kodel": "0.4",
+          "changelog": "a/18ad2feaf45ce6c794fb1fadbc5e07079c2e92b139f3a8c9af9374ee006a5a09.md",
+          "permissions": [
+            {
+              "key": "network:option:url",
+              "kind": "network",
+              "text": "Talks to the host the option url names",
+              "risk": "normal"
+            },
+            {
+              "key": "secret:token",
+              "kind": "secret",
+              "text": "Gets the secret API token (token)",
+              "risk": "normal",
+              "need": "it may send it to the host of the option url"
+            }
+          ],
+          "secrets": ["token"],
+          "options": [
+            {
+              "name": "url",
+              "title": "Jira address",
+              "required": true,
+              "network": true,
+              "scope": "node"
+            }
+          ],
+          "can": {
+            "tasks": true
+          }
+        },
+        {
+          "version": "1.1.0",
+          "tag": "v1.1.0",
+          "commit": "2e1a000000000000000000000000000000000000",
+          "tree": "b0ffeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "published_at": "2026-11-20",
+          "requires_kodel": "0.4",
+          "permissions": [
+            {
+              "key": "network:option:url",
+              "kind": "network",
+              "text": "Talks to the host the option url names",
+              "risk": "normal"
+            }
+          ],
+          "secrets": ["token"],
+          "can": {
+            "tasks": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "semgrep",
+      "title": "Semgrep checks",
+      "description": "Runs semgrep on the changed files of a run and fails the step on a finding.",
+      "author": "Jane Doe",
+      "official": false,
+      "repository": "https://github.com/janedoe/kodel-plugins",
+      "path": "plugins/semgrep",
+      "license": "MIT",
+      "categories": ["checks", "steps"],
+      "keywords": ["security", "lint"],
+      "icon": "a/3df62f972ad47db074bee6c7c1c3f97f12dc9767203e276dcad9cadab5dad3ad.png",
+      "screenshots": [],
+      "readme": "a/4bfb818a501c72dd1e11ada9ecea41b738903d31f3a41e60efad016b718ce4b2.md",
+      "latest": "0.3.0",
+      "versions": [
+        {
+          "version": "0.3.0",
+          "tag": "semgrep-v0.3.0",
+          "commit": "9abc111111111111111111111111111111111111",
+          "tree": "a1a1222222222222222222222222222222222222222222222222222222222222",
+          "published_at": "2026-12-01",
+          "requires_kodel": "0.5",
+          "permissions": [
+            {
+              "key": "read:**",
+              "kind": "read",
+              "text": "Reads the code of runs",
+              "risk": "normal"
+            },
+            {
+              "key": "exec:semgrep scan **",
+              "kind": "exec",
+              "text": "Runs code of the repository: semgrep scan **",
+              "risk": "high"
+            },
+            {
+              "key": "network:**",
+              "kind": "network",
+              "text": "Talks to any public host on the internet",
+              "risk": "high"
+            },
+            {
+              "key": "step:fix",
+              "kind": "step",
+              "text": "Drives the agent of its step semgrep.fix",
+              "risk": "normal"
+            }
+          ],
+          "secrets": [],
+          "can": {
+            "steps": ["fix"],
+            "checks": ["scan"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "sentry",
+      "title": "Sentry",
+      "description": "Read Sentry issues and events from an agent's step.",
+      "author": "Kodel",
+      "official": true,
+      "repository": "https://github.com/kodelai/kodel-plugins-extra",
+      "path": "sentry",
+      "homepage": "https://sentry.io",
+      "license": "Apache-2.0",
+      "categories": ["tools"],
+      "keywords": ["errors", "monitoring"],
+      "icon": "a/af7edc5c046fb0bac26c2400b2d2220ef05c6cdb63bf9b0de828309bb733ff0c.png",
+      "screenshots": [],
+      "latest": "2.0.0",
+      "versions": [
+        {
+          "version": "2.0.0",
+          "tag": "sentry-v2.0.0",
+          "commit": "5e57222222222222222222222222222222222222",
+          "tree": "d00d333333333333333333333333333333333333333333333333333333333333",
+          "published_at": "2026-12-12",
+          "permissions": [
+            {
+              "key": "network:sentry.io",
+              "kind": "network",
+              "text": "Talks to sentry.io",
+              "risk": "normal"
+            },
+            {
+              "key": "secret:token",
+              "kind": "secret",
+              "text": "Gets the secret Auth token (token)",
+              "risk": "normal",
+              "need": "it may send it to sentry.io"
+            }
+          ],
+          "secrets": ["token"],
+          "can": {
+            "tools": ["issues", "events"]
+          }
+        }
+      ]
+    }
+  ]
+}

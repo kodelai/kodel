@@ -86,7 +86,7 @@ describe("a run in its own worktree", () => {
 
     // The gate is decided by another process, as `kodel gate` does it; the end patch is its work.
     const other = (await hostFor().open(run.runId)) as LocalRun;
-    await other.decideHuman("approve", "approved");
+    await other.decideHuman({ node: "approve", attempt: 1 }, "approved");
     await other.waitForRest(30_000);
     expect((await other.state()).status).toBe("completed");
 
@@ -130,7 +130,7 @@ describe("a run in its own worktree", () => {
     await write(workdir, "first.txt", "first\n");
     await run.completeStep("impl", 1);
     await run.settle();
-    await run.decideHuman("approve", "rejected", "again");
+    await run.decideHuman({ node: "approve", attempt: 1 }, "rejected", "again");
     await run.settle();
     await write(workdir, "second.txt", "second\n");
     await run.completeStep("impl", 2);

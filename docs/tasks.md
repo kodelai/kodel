@@ -61,8 +61,9 @@ tasks:
   a password or a token in it is refused: credentials stay with the machine. A file of an older version is not
   read: version 2 had `tasks.adapter` and `tasks.adapters` in place of `tasks.sources`; set `version: 3` and
   write the prefix of `tasks.adapters.local` as `sources: [{ kind: local, prefix: ... }]`, keeping `project:`.
-- The desktop app and the page change them in the settings of the project (`GET` and
-  `POST /v1/projects/{id}/settings`, `docs/web.md`, open to a call from the node's machine only); you
+- The desktop app and the page change them in the settings of the project (`GET /v1/projects/{id}/settings`,
+  `POST /v1/projects/{id}/task-sources` and `POST /v1/settings`, `docs/web.md`, `docs/settings.md`; a person's
+  calls), and a manager may propose them in a card (`docs/settings.md`); you
   may edit the file yourself as well. The node opens the project again when the file changes; an MCP
   server reads them when it starts, so restart it (in Claude Code, reconnect with `/mcp`).
 - Settings that cannot be used (an unknown kind, a bad block, two sources with one prefix, a file that does not parse) do not stop
@@ -70,6 +71,25 @@ tasks:
   `kodel task doctor` shows the same.
 - Secrets never go in the settings. An adapter that needs a token reads it from an environment variable
   whose name you put in its block.
+
+## What a node's windows read
+
+A node keeps the last list of a project's tasks, and the last card of each task a window opened (up to 64 per project),
+and gives them to every window, tab and screen at once. So the calls the node makes to an external tracker follow the
+clock, not the number of windows open: at most one read of the list in 15 seconds for a project.
+
+- An answer older than 15 seconds is still given at once, and the node reads the tracker again in the background.
+  While it does, the answer carries `refreshing: true` and the window shows "Updating…", then asks again by itself
+  until the answer comes without it.
+- The node reads the list when it opens a project, so the first window finds it ready.
+- A comment, a new task, a publish, an approval or a start made from a window, and a task written through the node's
+  MCP, drop what the node kept of the list and of that task: the person sees the change at once.
+- A change made by another process (an agent's `task_update` in a run, `kodel task`) or in the tracker itself shows
+  after at most 15 seconds.
+- A failed read is never kept: the window gets the error when the node has nothing kept, and the node tries again
+  after 15 seconds. The terminal UI reads the tracker itself, as before.
+- What the node decides by itself reads the tracker past what it keeps: whether a task may go into the Queue, what the
+  cancel dialog says of the task, what the analyzer reads.
 
 ## Several task sources
 
@@ -289,7 +309,24 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
    `progress` and adds a comment ("started by run ..."). The key is kept in the run's state
    (`taskKey`), and `kodel status <run>` and `kodel report <run>` show it.
 2. **When the run completes** the engine moves the task to the state `done` and comments with the run id.
-   A run that fails or is canceled leaves the status alone and only adds a comment.
+   A run that fails leaves the status alone and only adds a comment. A run that is canceled moves the task back to a
+   status of the state `todo` ("run ... canceled: the task is open again"), so the board shows it in the Backlog with
+   Start on its card, not "in progress" with nothing at work. A run whose code-host step
+   (`github.pr`, say) left its pull request open or in draft has not put its work in the base yet: the task stays in
+   `progress` with a comment that names the pull request ("the task closes when it merges"), and the journal a
+   `task_link` line `awaits_merge`. The node asks the code host about those pull requests, every minute in the first
+   hour after the run, every 5 minutes in its first day and every 30 minutes after that, for 30 days. It settles the
+   task only when none of them is open any more (a closed one that is reopened is watched again): when one merged
+   the task is closed, as `tasks.on_run.mode` would have closed it at the end of the run (`ask` leaves it to you with
+   a comment); when they were all closed without a merge the task goes back to a `todo` status, as for a canceled
+   run, and the node holds it in the Queue so that Autostart does not do the turned-down work again on its own
+   (`docs/serve.md`, "Holds"). After 30 days the node stops asking, and the run's journal says so with a `task_link` line. A pull request the run saw merged before it
+   completed closes the task at the end as usual. The process that ends the run (often the agent's own server, which
+   goes away with the agent) waits for that line before it exits, and says on its stderr when it could not write it.
+   A run that still has no line about its end 2 minutes after it completed lost it all the same: the node then
+   watches the pull requests the journal shows open when the run ended, the ones the line would have named, when
+   the line would have named them (`tasks.on_run.mode: auto` and a source whose status the engine moves). A line
+   that comes after the node settled the run is not written.
 3. The status is chosen by **state**, not by name: the engine takes the tracker's status whose state is
    `progress` or `done` (and, where the tracker lists the moves allowed, one of those). The run is tied
    to the task however it ends: when you approve the last gate with `kodel gate`, the task is closed
@@ -299,8 +336,8 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
 
 | Mode | At the start | At the end |
 |---|---|---|
-| `auto` (default) | attaches the run, `progress` | `done`; a comment when the run fails or is canceled |
-| `ask` | the same | nothing: the agent is told to ask you whether to close the task and does it with `task_update` if you agree |
+| `auto` (default) | attaches the run, `progress` | `done` (when its pull request merges, if it left one open); `todo` when the run is canceled; a comment when it fails |
+| `ask` | the same | nothing when it completes: the agent is told to ask you whether to close the task and does it with `task_update` if you agree; `todo` when the run is canceled |
 | `disabled` | nothing; `pipeline_start` has no `task_key` | nothing |
 
 The engine moves a status only in a source whose `transition` is `agent` (see "Who may create and move"). In any

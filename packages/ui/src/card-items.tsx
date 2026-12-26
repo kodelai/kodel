@@ -22,7 +22,7 @@ import { useClient } from "./context";
 import { TitleText } from "./md";
 import type { NodeData } from "./node-data";
 import { StartButton } from "./start";
-import { pipelineHash, taskHash, workHash } from "./workspace-model";
+import { pipelineHash, runTitleOf, taskHash, workHash } from "./workspace-model";
 
 /** The words of a run's state, from the node's list of runs when it has the run, else from the run itself. */
 function runStateText(
@@ -108,7 +108,9 @@ export function RunBody(props: {
       : (shownState ?? runStateText(undefined, undefined));
   const moved = shownState !== undefined && (session || live) && shownState.text !== state.text;
   const now = live ? runNowOf(live) : undefined;
-  const title = session?.title ?? (taskKey === undefined ? `Run ${runId}` : "");
+  const title =
+    (session === undefined ? undefined : runTitleOf(session)) ??
+    (taskKey === undefined ? `Run ${runId}` : "");
   const steps = snap?.steps ?? [];
   const runRef = (
     <a class="uc-ref" href={workHash(project, runId)} title="Open the run">

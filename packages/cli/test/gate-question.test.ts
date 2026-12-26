@@ -88,10 +88,9 @@ describe("review: the gate and the agent are looked at again under the start loc
 });
 
 describe("t_gate_question a person's question at a gate", () => {
-  test("t_gate_question_the_agent_is_told_to_answer_and_change_nothing", () => {
+  test("t_gate_question_the_agent_is_told_to_answer_and_decide_nothing", () => {
     const text = gateQuestionText(RUN, "review", "Why round here?");
-    expect(text).toContain(`Kodel run ${RUN}: this is the person's question at the gate "review"`);
-    expect(text).toContain("Do not change any file");
+    expect(text).toContain(`Kodel run ${RUN}: this is the person's message at the gate "review"`);
     expect(text).toContain("pipeline_complete_step");
     expect(text).toContain("Then end your turn");
     expect(text.endsWith("The person's question:\nWhy round here?")).toBe(true);
@@ -106,7 +105,7 @@ describe("t_gate_question a person's question at a gate", () => {
     expect(text).toContain("Never give them a kodel command to decide");
     // Recording is the one thing it may do: completing and deciding stay forbidden.
     expect(text).toContain(
-      "do not call pipeline_complete_step or any other tool that completes or decides",
+      "Do not call pipeline_complete_step or any other tool that completes or decides",
     );
     expect(text).not.toContain("pipeline_complete_step, pipeline_report_result");
     expect(text.endsWith("The person's question:\nQ-1 B")).toBe(true);

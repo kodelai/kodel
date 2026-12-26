@@ -79,6 +79,7 @@ beforeAll(async () => {
       "app=1; Domain=localhost; Path=/",
       "kodel_device=planted; Path=/",
       "kodel_fwd=planted; Path=/",
+      "kodel_fwd_0123456789ab=planted; Path=/",
     ]);
     res.end(`app ${req.url}`);
   });
@@ -151,7 +152,9 @@ describe("TASK-WS the proxy of the ports of workspaces", () => {
     const first = await call(`/__kodel/login?t=${token}`, { host: hostOf(forward) });
     expect(first.status).toBe(302);
     const cookie = String((first.headers["set-cookie"] as string[])[0]);
-    expect(cookie).toMatch(/^kodel_fwd=[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Lax$/);
+    expect(cookie).toMatch(
+      /^kodel_fwd_[0-9a-f]{12}=[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Lax$/,
+    );
     expect(cookie).not.toContain("Domain");
     expect((await call(`/__kodel/login?t=${token}`, { host: hostOf(forward) })).status).toBe(403);
     // A link of one forward does not open another.

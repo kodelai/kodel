@@ -11,7 +11,9 @@ export type FeedEntryKind =
   | "task_offer"
   | "subagent"
   | "pipeline_step"
-  | "turn_failed";
+  | "turn_failed"
+  /** A line of kodel's about the session (background work began or ended): `decision` names it. */
+  | "note";
 
 /** The decision on a tool call that goes through approval, kept on the call's own line. */
 export interface FeedPermission {
@@ -61,6 +63,8 @@ export interface FeedEntry {
   between_turns?: boolean;
   /** The same message started a second turn (the step was handed back to the agent): a mark, not a new prompt. */
   repeat?: boolean;
+  /** The files a person's message came with, as the window shows them (never a path or the bytes). */
+  files?: Array<{ id: string; name: string; mime: string; kind: "image" | "file" }>;
 }
 
 export interface FeedEntryBody {
@@ -69,6 +73,8 @@ export interface FeedEntryBody {
   title: string;
   /** The body exists but the viewer may not read it: not the same as empty. */
   hidden?: boolean;
+  /** The id of the call's whole body, kept beside the session (the input and output here are capped): read on demand. */
+  ref?: string;
 }
 
 /** The class of an action, as the engine's classifier names it. */

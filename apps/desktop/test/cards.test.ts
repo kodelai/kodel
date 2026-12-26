@@ -314,6 +314,8 @@ describe("what a card line draws", () => {
       "ui://kodel/inbox",
       "ui://kodel/plugin-proposal",
       "ui://kodel/run",
+      "ui://kodel/settings-proposal",
+      "ui://kodel/skill-proposal",
       "ui://kodel/task",
       "ui://kodel/tasks",
     ]);
@@ -1028,5 +1030,130 @@ describe("notes of cards in the conversation", () => {
       ["turn", "Told of a decision"],
       ["note", text],
     ]);
+  });
+});
+
+describe("TASK-9W9E the card of a settings proposal", () => {
+  const PROPOSAL = {
+    id: "sp_0123456789ab",
+    title: "Isolate the runs of demo-shop",
+    scope: "project",
+    project: PROJECT,
+    state: "waits",
+    by: "manager",
+    proposed_at: NOW,
+    groups: [
+      {
+        scope: "project",
+        owner: PROJECT,
+        section: "runs",
+        section_label: "Runs",
+        rows: [
+          {
+            setting: "project.worktree.mode",
+            label: "Own worktree for each run",
+            help: "Each run works in a worktree of its own.",
+            effect: "next_run",
+            kind: "value",
+            control: {
+              kind: "choice",
+              as: "seg",
+              options: [
+                { value: "auto", label: "On" },
+                { value: "off", label: "Off" },
+              ],
+            },
+            was: "off",
+            to: "auto",
+          },
+        ],
+      },
+      {
+        scope: "node",
+        owner: "",
+        section: "sandbox",
+        section_label: "Sandbox",
+        rows: [
+          {
+            setting: "node.sandbox.mode",
+            label: "Sandbox",
+            help: "What an agent may touch.",
+            warning: "Applies to every project of this node.",
+            effect: "next_agent",
+            kind: "value",
+            control: {
+              kind: "choice",
+              as: "seg",
+              options: [
+                { value: "none", label: "None" },
+                { value: "disk", label: "Disk" },
+              ],
+            },
+            was: "none",
+            to: "disk",
+          },
+        ],
+      },
+    ],
+  };
+  const settingsShow = () =>
+    show({
+      tool: "show_settings_proposal",
+      uri: "ui://kodel/settings-proposal",
+      args: { proposal: PROPOSAL.id },
+      snapshot: PROPOSAL,
+    });
+
+  test("9w9e_the_settings_card_groups_rows_and_links_their_section", async () => {
+    const api = {
+      settingsProposal: async () => PROPOSAL,
+    } as unknown as NodeClient;
+    mount(api, cardOf(reduce([settingsShow()])), dataOf());
+    await settle();
+    const card = byClass("uc-setcard");
+    expect(card).toBeDefined();
+    expect(text()).toContain("Isolate the runs of demo-shop");
+    const heads = body.all((e) => (e.getAttribute("class") ?? "").split(" ").includes("uc-setgh"));
+    expect(heads.map((e) => e.textContent)).toEqual([
+      "Projectdemo-shop· RunsOpen in Settings ↗",
+      "Node· SandboxOpen in Settings ↗",
+    ]);
+    const links = body.all((e) => (e.getAttribute("class") ?? "") === "uc-open");
+    expect(links.map((e) => e.getAttribute("href"))).toEqual([
+      "#/settings/demo-shop/runs",
+      "#/node/sandbox",
+    ]);
+    expect(text()).toContain("Accept 2 changes");
+  });
+
+  test("9w9e_the_settings_card_turns_applied_after_accept", async () => {
+    const accepted: unknown[] = [];
+    const applied = {
+      ...PROPOSAL,
+      state: "applied",
+      decided_at: NOW,
+      groups: PROPOSAL.groups.map((g) => ({
+        ...g,
+        rows: g.rows.map((r) => ({ ...r, result: { to: r.to } })),
+      })),
+    };
+    const api = {
+      settingsProposal: async () => PROPOSAL,
+      acceptSettingsProposal: async (_id: string, body: unknown) => {
+        accepted.push(body);
+        return { applied: [], proposal: applied };
+      },
+    } as unknown as NodeClient;
+    mount(api, cardOf(reduce([settingsShow()])), dataOf());
+    await settle();
+    const accept = body.all((e) => (e.textContent ?? "") === "Accept 2 changes")[0];
+    accept?.fire("click");
+    await settle();
+    expect(accepted).toHaveLength(1);
+    expect(accepted[0]).toMatchObject({
+      seen: { "project.worktree.mode": "off", "node.sandbox.mode": "none" },
+    });
+    expect(byClass("uc-setcard")?.getAttribute("data-state")).toBe("applied");
+    expect(text()).toContain("accepted");
   });
 });

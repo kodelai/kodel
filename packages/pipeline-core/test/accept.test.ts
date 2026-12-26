@@ -61,7 +61,12 @@ const accept = (before: PipelineSpec, after: PipelineSpec, state: RunState, to =
 function atImpl(spec = V1): RunState {
   let state = step(spec, undefined, { type: "start", runId: "r", task: "t", specHash: "h" }).state;
   state = step(spec, state, { type: "agent_completed", node: "plan", attempt: 1 }).state;
-  state = step(spec, state, { type: "human_decided", node: "gate", decision: "approved" }).state;
+  state = step(spec, state, {
+    type: "human_decided",
+    node: "gate",
+    attempt: 1,
+    decision: "approved",
+  }).state;
   return state;
 }
 
@@ -396,7 +401,12 @@ describe("the report of a run whose pipeline changed", () => {
     };
     let state = run(V1, undefined, { type: "start", runId: "r", task: "t", specHash: "h" });
     state = run(V1, state, { type: "agent_completed", node: "plan", attempt: 1 });
-    state = run(V1, state, { type: "human_decided", node: "gate", decision: "approved" });
+    state = run(V1, state, {
+      type: "human_decided",
+      node: "gate",
+      attempt: 1,
+      decision: "approved",
+    });
     const after = specOf(TEXT.replace("write it", "write it carefully"));
     const accepted = ok(
       decide(

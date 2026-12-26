@@ -6,6 +6,8 @@
  *
  * GitHub may give a token that expires (8 hours) with a refresh token (6 months without use): `githubToken` then
  * trades the refresh token for a new pair before the token runs out, so the sign-in lasts as long as it is used.
+ * When GitHub refuses that trade, or answers 401 to a call made with the token, the refusal is kept in the file
+ * (`refused`): kodel stops asking, the window says the sign-in was refused and offers to connect again (F26).
  */
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -29,7 +31,17 @@ export interface GitHubCredential {
   expires_at?: number;
   refresh_token?: string;
   refresh_expires_at?: number;
+  /**
+   * When GitHub refused the sign-in, and how: `renewal`, it would not renew the token; `token`, it answered 401 to a
+   * call made with it. Cleared by a new connect, which writes a new sign-in.
+   */
+  refused_at?: number;
+  refused?: GitHubRefusal;
+  /** GitHub's own error code of a refused renewal (`bad_refresh_token`), one word. */
+  refused_error?: string;
 }
+
+export type GitHubRefusal = "renewal" | "token";
 
 /** What may be shown of the sign-in: everything but the token and the refresh token. */
 export type GitHubCredentialView = Omit<GitHubCredential, "token" | "refresh_token">;
@@ -68,6 +80,9 @@ export async function readGitHubCredential(base: string): Promise<GitHubCredenti
   const expiresAt = time(r.expires_at);
   const refreshToken = str(r.refresh_token);
   const refreshExpiresAt = time(r.refresh_expires_at);
+  const refusedAt = time(r.refused_at);
+  const refused = r.refused === "renewal" || r.refused === "token" ? r.refused : undefined;
+  const refusedError = errorWord(r.refused_error);
   return {
     token: r.token,
     login: r.login,
@@ -78,8 +93,41 @@ export async function readGitHubCredential(base: string): Promise<GitHubCredenti
     ...(expiresAt === undefined ? {} : { expires_at: expiresAt }),
     ...(refreshToken === undefined ? {} : { refresh_token: refreshToken }),
     ...(refreshExpiresAt === undefined ? {} : { refresh_expires_at: refreshExpiresAt }),
+    ...(refusedAt === undefined || refused === undefined
+      ? {}
+      : {
+          refused_at: refusedAt,
+          refused,
+          ...(refusedError === undefined ? {} : { refused_error: refusedError }),
+        }),
   };
 }
+
+/** GitHub's error code as kept and logged: a short lower-case word, else nothing (never GitHub's free text). */
+const errorWord = (v: unknown): string | undefined =>
+  typeof v === "string" && /^[a-z0-9_]{1,64}$/.test(v) ? v : undefined;
+
+/**
+ * How the sign-in stands, from the file alone: `refused` once GitHub refused it, `expired` once its token ran out and
+ * nothing renews it, `ok` otherwise (a token due for renewal is renewed by the next call).
+ */
+export function githubSignInState(c: GitHubCredential, now: number): "ok" | "expired" | "refused" {
+  if (c.refused_at !== undefined) {
+    // A renewal refused leaves the token working until it runs out.
+    if (c.refused === "renewal" && c.expires_at !== undefined && now < c.expires_at) return "ok";
+    return c.refused === "renewal" ? "expired" : "refused";
+  }
+  if (c.expires_at !== undefined && now >= c.expires_at && !githubTokenRenewable(c, now))
+    return "expired";
+  return "ok";
+}
+
+/** Whether there is what renews the token: a refresh token still good, the app it is of, and no refusal. */
+export const githubTokenRenewable = (c: GitHubCredential, now: number): boolean =>
+  c.refresh_token !== undefined &&
+  c.client_id !== undefined &&
+  c.refused_at === undefined &&
+  (c.refresh_expires_at === undefined || now < c.refresh_expires_at);
 
 /**
  * The changes of the sign-in a person made in this process (a connect, a disconnect), counted per file: a renewal
@@ -97,7 +145,7 @@ const changed = (file: string): number => {
 async function writeCredentialFile(
   base: string,
   credential: GitHubCredential,
-  still: () => boolean = () => true,
+  still: () => boolean | Promise<boolean> = () => true,
 ): Promise<boolean> {
   const file = githubCredentialFile(base);
   await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
@@ -108,7 +156,7 @@ async function writeCredentialFile(
       flag: "wx",
     });
     await chmod(tmp, 0o600);
-    if (!still()) return false;
+    if (!(await still())) return false;
     await rename(tmp, file);
     return true;
   } finally {
@@ -175,10 +223,8 @@ export interface GitHubTokenOptions {
 export function githubTokenDue(c: GitHubCredential, now: number): boolean {
   return (
     c.expires_at !== undefined &&
-    c.refresh_token !== undefined &&
-    c.client_id !== undefined &&
     now >= c.expires_at - GITHUB_REFRESH_MARGIN_MS &&
-    (c.refresh_expires_at === undefined || now < c.refresh_expires_at)
+    githubTokenRenewable(c, now)
   );
 }
 
@@ -189,6 +235,108 @@ const renewedListeners = new Set<Renewed>();
 export function onGitHubTokenRenewed(listener: Renewed): () => void {
   renewedListeners.add(listener);
   return () => renewedListeners.delete(listener);
+}
+
+/** Why GitHub refused the sign-in, for the node's log: kodel's words and GitHub's error code, never a token. */
+export interface GitHubRefused {
+  refused: GitHubRefusal;
+  /** GitHub's error code of a refused renewal, when it gave one. */
+  error?: string;
+  login: string;
+}
+type Refused = (why: GitHubRefused) => void | Promise<void>;
+const refusedListeners = new Set<Refused>();
+
+/** Called once when this process finds GitHub refused the sign-in (the node logs it); gives the call that stops it. */
+export function onGitHubSignInRefused(listener: Refused): () => void {
+  refusedListeners.add(listener);
+  return () => refusedListeners.delete(listener);
+}
+
+/** The line the node logs for a refusal. */
+export function githubRefusedLine(why: GitHubRefused): string {
+  const what =
+    why.refused === "renewal"
+      ? `GitHub refused to renew the node's GitHub sign-in (${why.login})${why.error === undefined ? "" : `: ${why.error}`}`
+      : `GitHub no longer accepts the node's GitHub sign-in (${why.login}): it answered 401`;
+  return `${what}; connect GitHub again in the node's settings`;
+}
+
+/** The refusals told to the listeners in this process: by the sign-in (when it was made) and the refusal. */
+const told = new Set<string>();
+
+async function tellRefused(why: GitHubRefused, key: string): Promise<void> {
+  if (told.has(key)) return;
+  told.add(key);
+  for (const listener of refusedListeners) {
+    await Promise.resolve()
+      .then(() => listener(why))
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Tell the listeners of a refusal kept in `c` that this process has not told of: one found by another process (a
+ * command, a plugin's check) is logged by the node when it reads the sign-in.
+ */
+export async function noteGitHubRefusal(c: GitHubCredential): Promise<void> {
+  if (c.refused_at === undefined || c.refused === undefined) return;
+  await tellRefused(
+    {
+      refused: c.refused,
+      login: c.login,
+      ...(c.refused_error === undefined ? {} : { error: c.refused_error }),
+    },
+    `${c.set_at}:${c.login}:${c.refused}:${c.refused_at}`,
+  );
+}
+
+/** The sign-in on disk is still `kept` (no connect or disconnect since, in any process). */
+async function stillKept(base: string, kept: GitHubCredential): Promise<boolean> {
+  const current = await readGitHubCredential(base).catch(() => undefined);
+  return current !== undefined && current.token === kept.token && current.set_at === kept.set_at;
+}
+
+/**
+ * GitHub answered 401 to a call made with `token`: keep that the sign-in is refused, unless the sign-in changed since
+ * (a new connect, a renewal) or the refusal is already kept. Whether it was kept now.
+ */
+export async function markGitHubTokenRefused(
+  base: string,
+  token: string,
+  o: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<boolean> {
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const file = githubCredentialFile(base);
+  const kept = await readGitHubCredential(base).catch(() => undefined);
+  if (kept === undefined || kept.token !== token || kept.refused === "token") return false;
+  // A token that ran out and can still be renewed is renewed by the next call, not refused (a node that slept).
+  if (githubTokenDue(kept, now())) return false;
+  const lock = `${file}.lock`;
+  if (!(await takeLock(lock, sleep))) return false;
+  let marked: GitHubCredential | undefined;
+  try {
+    const before = changeOf(file);
+    const current = await readGitHubCredential(base).catch(() => undefined);
+    if (
+      current === undefined ||
+      current.token !== token ||
+      current.refused === "token" ||
+      githubTokenDue(current, now())
+    ) {
+      return false;
+    }
+    const { refused_error: _e, ...rest } = current;
+    marked = { ...rest, refused_at: now(), refused: "token" };
+    const was = current;
+    const still = async () => changeOf(file) === before && (await stillKept(base, was));
+    if (!(await writeCredentialFile(base, marked, still))) return false;
+  } finally {
+    await rm(lock, { recursive: true, force: true });
+  }
+  await noteGitHubRefusal(marked);
+  return true;
 }
 
 // One renewal at a time in a process: a refresh token works once, so a second one at the same time would fail.
@@ -254,8 +402,21 @@ async function renewLocked(base: string, o: GitHubTokenOptions): Promise<string 
     const kept = await readGitHubCredential(base).catch(() => undefined);
     if (kept === undefined) return undefined;
     if (!githubTokenDue(kept, now())) return kept.token;
-    const renewed = await askRenewal(kept, o, now);
-    if (renewed === undefined) return kept.token;
+    const answer = await askRenewal(kept, o, now);
+    if (answer === undefined) return kept.token;
+    if ("refused" in answer) {
+      // GitHub said no: keep it, so nothing asks again and the window says so; the token works until it runs out.
+      const marked: GitHubCredential = {
+        ...kept,
+        refused_at: now(),
+        refused: "renewal",
+        ...(answer.error === undefined ? {} : { refused_error: answer.error }),
+      };
+      const still = async () => changeOf(file) === before && (await stillKept(base, kept));
+      if (await writeCredentialFile(base, marked, still)) await noteGitHubRefusal(marked);
+      return (await readGitHubCredential(base).catch(() => undefined))?.token;
+    }
+    const renewed = answer.renewed;
     // The person may have disconnected or connected again while GitHub answered: then that stands.
     const current = await readGitHubCredential(base).catch(() => undefined);
     const same =
@@ -278,12 +439,16 @@ const WORD = /^[\x21-\x7e]{1,1024}$/;
 const seconds = (v: unknown) =>
   typeof v === "number" && Number.isInteger(v) && v > 0 ? v * 1000 : undefined;
 
-/** GitHub's new pair for the refresh token, or undefined when it gave none (refused, out of reach, a bad answer). */
+/**
+ * GitHub's new pair for the refresh token; `refused` when GitHub answered with an error (it will not renew this one:
+ * a refresh token used or revoked, an app that wants its client secret); undefined when it could not be asked or gave
+ * an answer that is neither.
+ */
 async function askRenewal(
   kept: GitHubCredential,
   o: GitHubTokenOptions,
   now: () => number,
-): Promise<GitHubCredential | undefined> {
+): Promise<{ renewed: GitHubCredential } | { refused: true; error?: string } | undefined> {
   const get = o.fetch ?? fetch;
   let answer: unknown;
   try {
@@ -302,19 +467,33 @@ async function askRenewal(
       }).toString(),
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
+    // A server error or a rate limit is not GitHub's answer about this refresh token: asked again later.
+    if (response.status >= 500 || response.status === 429) return undefined;
     answer = await response.json();
   } catch {
     return undefined;
   }
   const a = (answer ?? {}) as Record<string, unknown>;
-  if (typeof a.access_token !== "string" || !WORD.test(a.access_token)) return undefined;
+  if (typeof a.access_token !== "string" || !WORD.test(a.access_token)) {
+    if (typeof a.error !== "string") return undefined;
+    const error = errorWord(a.error);
+    return { refused: true, ...(error === undefined ? {} : { error }) };
+  }
   const at = now();
   const expiresIn = seconds(a.expires_in);
   const refreshIn = seconds(a.refresh_token_expires_in);
   const refresh =
     typeof a.refresh_token === "string" && WORD.test(a.refresh_token) ? a.refresh_token : undefined;
-  const { expires_at: _e, refresh_token: _r, refresh_expires_at: _x, ...rest } = kept;
-  return {
+  const {
+    expires_at: _e,
+    refresh_token: _r,
+    refresh_expires_at: _x,
+    refused_at: _ra,
+    refused: _rf,
+    refused_error: _re,
+    ...rest
+  } = kept;
+  const renewed: GitHubCredential = {
     ...rest,
     token: a.access_token,
     ...(typeof a.scope === "string" ? { scope: a.scope } : {}),
@@ -324,4 +503,5 @@ async function askRenewal(
       ? {}
       : { refresh_expires_at: at + refreshIn }),
   };
+  return { renewed };
 }

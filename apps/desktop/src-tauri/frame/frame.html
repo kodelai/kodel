@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><script>(() => {
+  let done = false;
+  addEventListener("message", (e) => {
+    if (done || e.source !== window.parent || typeof e.data !== "object" || e.data === null) return;
+    if ((e.data.t !== "page" && e.data.t !== "document") || typeof e.data.html !== "string") return;
+    done = true;
+    clearInterval(ask);
+    if (e.data.t === "document") {
+      const inner = document.createElement("iframe");
+      inner.setAttribute("sandbox", "");
+      inner.referrerPolicy = "no-referrer";
+      inner.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0;background:#fff;color-scheme:light";
+      // The sandbox alone stops scripts; the policy says it a second time, before anything of the document.
+      // A link away would leave an error in place of the document; as a new window the sandbox refuses it quietly.
+      // The parser runs nothing.
+      const doc = new DOMParser().parseFromString(e.data.html, "text/html");
+      for (const a of doc.querySelectorAll("a[href], area[href]")) {
+        const to = a.getAttribute("href");
+        // A place in the document itself: by its full address, as "#x" alone is read against the host's.
+        if (to.startsWith("#")) { a.setAttribute("href", "about:srcdoc" + to); a.removeAttribute("target"); }
+        else a.setAttribute("target", "_blank");
+      }
+      inner.srcdoc = "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:\">" + doc.documentElement.outerHTML;
+      document.body.append(inner);
+      return;
+    }
+    const head = "<style>" + "\n:root { color-scheme: light dark; --k-text: #1c1b19; --k-muted: #8f8b84; --k-line: #e8e5e0; --k-band: #f3f1ed;\n  --k-ok: #2f9e5b; --k-bad: #d8453b; --k-wait: #c9781a; --k-run: #3f7fe0;\n  --k-mono: ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace;\n  --k-sans: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Inter, Roboto, sans-serif; }\n:root[data-theme=\"dark\"] { --k-text: #ededee; --k-muted: #86868c; --k-line: #232326; --k-band: #151517;\n  --k-ok: #4cc38a; --k-bad: #ff6b5f; --k-wait: #f0a04b; --k-run: #6aa1ff; }\nhtml, body { margin: 0; padding: 0; background: transparent; color: var(--k-text); font: 13px/1.5 var(--k-sans); }\nbody { padding: 8px 10px; }\na { color: var(--k-run); cursor: pointer; }\ncode, .k-mono { font-family: var(--k-mono); font-size: 0.92em; }\ncode { padding: 0 3px; border-radius: 3px; background: var(--k-band); }\n.k-muted { color: var(--k-muted); }\n.k-badge { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 9px; font-size: 0.85em; }\n.k-badge--ok { color: var(--k-ok); } .k-badge--bad { color: var(--k-bad); } .k-badge--wait { color: var(--k-wait); }\n.k-badge--run { color: var(--k-run); } .k-badge--off { color: var(--k-muted); }\n.k-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--k-line); }\n.k-list { list-style: none; margin: 0; padding: 0; }\n" + "</style><script>" + "(() => {\n  const P = window.parent;\n  let seq = 0;\n  const waiting = new Map();\n  const onData = [];\n  const onTheme = [];\n  let hello;\n  const ready = new Promise((r) => { hello = r; });\n  let last;\n  addEventListener(\"message\", (e) => {\n    if (e.source !== P || typeof e.data !== \"object\" || e.data === null) return;\n    const m = e.data;\n    if (m.t === \"hello\") hello(m);\n    else if (m.t === \"data\") { last = m.data; for (const f of onData) try { f(m.data); } catch (x) { console.error(x); } }\n    else if (m.t === \"theme\") { document.documentElement.dataset.theme = m.theme; for (const f of onTheme) try { f(m.theme); } catch (x) { console.error(x); } }\n    else if (m.t === \"result\" && waiting.has(m.id)) { waiting.get(m.id)(m.answer); waiting.delete(m.id); }\n  });\n  const send = (m) => P.postMessage(m, \"*\");\n  const kodel = Object.freeze({\n    async connect(o) {\n      send({ t: \"connect\", kit: Number(o && o.kit) || 1 });\n      const h = await ready;\n      document.documentElement.dataset.theme = h.theme;\n      return Object.freeze({\n        kit: h.kit,\n        args: Object.freeze({ ...(h.args || {}) }),\n        theme: h.theme,\n        onData(f) { onData.push(f); if (last !== undefined) f(last); },\n        onTheme(f) { onTheme.push(f); },\n        callTool(name, args) {\n          const id = ++seq;\n          return new Promise((r) => { waiting.set(id, r); send({ t: \"call\", id, tool: String(name), args: args || {} }); });\n        },\n        openLink(url) { send({ t: \"open\", url: String(url) }); },\n        setTitle(text) { send({ t: \"title\", text: String(text) }); },\n        hide() { send({ t: \"hide\" }); },\n        show() { send({ t: \"show\" }); },\n        resize(h) { send({ t: \"resize\", h: Number(h) }); },\n      });\n    },\n  });\n  Object.defineProperty(window, \"kodel\", { value: kodel, writable: false, configurable: false });\n  new ResizeObserver(() => send({ t: \"size\", h: document.documentElement.scrollHeight })).observe(document.documentElement);\n})();" + "<\/script>";
+    const html = e.data.html;
+    const m = /<head[^>]*>/i.exec(html);
+    const page = m ? html.slice(0, m.index + m[0].length) + head + html.slice(m.index + m[0].length) : "<!doctype html><html><head>" + head + "</head><body>" + html + "</body></html>";
+    document.open();
+    document.write(page);
+    document.close();
+  });
+  // Asked again until the page comes: the window may not listen yet when this runs (the script is inline). It takes
+  // the first ask only.
+  const hello = () => window.parent.postMessage({ t: "host" }, "*");
+  let tries = 0;
+  const ask = setInterval(() => (++tries > 50 ? clearInterval(ask) : hello()), 200);
+  hello();
+})();</script></head><body></body></html>

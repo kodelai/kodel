@@ -206,7 +206,20 @@ for (const fixture of FIXTURES) {
           const run = await host.open(runId);
           for (const at of now.at.filter((a) => a.endsWith(":human"))) {
             const node = at.slice(0, at.lastIndexOf(":"));
-            expect((await run?.decideHuman(node, "approved"))?.ok, `gate ${node}`).toBe(true);
+            expect(
+              (
+                await run?.decideHuman(
+                  {
+                    node,
+                    attempt:
+                      now.state?.active.find((v) => v.node === node && v.phase === "human")
+                        ?.attempt ?? 0,
+                  },
+                  "approved",
+                )
+              )?.ok,
+              `gate ${node}`,
+            ).toBe(true);
           }
           await run?.waitForRest(30_000);
           turn = await runAgentTurn({

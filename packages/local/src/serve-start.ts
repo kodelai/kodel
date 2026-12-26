@@ -4,6 +4,7 @@
  * config, its comments included, stays as the person wrote it, and the result is checked by the one parser of the
  * config before it is written, through a temporary file and a rename.
  */
+import { createHash } from "node:crypto";
 import { lstat, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
@@ -21,6 +22,15 @@ export interface ServeStartRule {
     approval?: "required" | "any";
   };
 }
+
+/**
+ * What a save of the window names as the rules it read (`base` of `POST /v1/projects/{id}/serve-start`): a save made
+ * from rules that changed since, in another window or by hand, is refused instead of writing over them.
+ */
+export const serveStartHash = (rules: readonly ServeStartRule[] | undefined): string =>
+  createHash("sha256")
+    .update(JSON.stringify(rules ?? null))
+    .digest("hex");
 
 const invalid = (message: string) => new KodelError("CONFIG_INVALID", message);
 

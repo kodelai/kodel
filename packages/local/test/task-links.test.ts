@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { KodelError, needsApproval, type Task, TaskService } from "@kodel-ai/pipeline-core";
 import { buildTaskTools, invokeTaskTool } from "@kodel-ai/pipeline-core/mcp";
 import { parse, stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { LocalTaskAdapter, TASKS_DIR } from "../src";
 
 const FIXTURES = join(import.meta.dir, "..", "..", "..", "fixtures", "task-formats", "v1");

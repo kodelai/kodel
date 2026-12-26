@@ -519,6 +519,11 @@ export interface TaskAdapterCapabilities {
 
 export interface CallOptions {
   signal: AbortSignal;
+  /**
+   * `code.getPr` only: say how the review stands as well (`reviews`), which costs the host more requests. Asked by the
+   * run's card, which keeps the answer a while; never by the engine's own reads (a merge, a push, a watch).
+   */
+  reviews?: boolean;
 }
 
 export interface TaskAdapter {

@@ -3,3 +3,4 @@ export * from "./daemon";
 export * from "./drive";
 export * from "./files";
 export * from "./gather";
+export * from "./tasks-pace";

@@ -6,6 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import type { NextStep } from "../src";
 import {
+  FINISH_QUIET_MS,
+  FINISH_WAIT_MAX_MS,
   HOST_TURNS_PER_ATTEMPT,
   hostTurnOver,
   planHostTurn,
@@ -75,11 +77,58 @@ describe("planHostTurn", () => {
     });
   });
 
+  test("psjr_no_turn_while_a_change_of_the_pipeline_waits_and_one_after_the_decision", () => {
+    const change = {
+      changes: [],
+      redo: [],
+      standing: "",
+      apply: "kodel pipeline changes apply r_1",
+      hash: "h",
+    };
+    const held = planHostTurn({
+      runId: "r_1",
+      step: node("impl", 1, { pipeline_change: change }),
+      agent: live,
+      given: () => 1,
+    });
+    expect(held).toEqual({ kind: "none", why: "changing" });
+    // A change the engine refused holds nothing: the step is given as always.
+    const refused = planHostTurn({
+      runId: "r_1",
+      step: node("impl", 1, { pipeline_change: { ...change, refused: "it breaks a gate" } }),
+      agent: live,
+      given: () => 1,
+    });
+    expect(refused).toMatchObject({ kind: "turn" });
+    // Decided: the first turn was the only one spent, so the agent is told the step is still open.
+    const after = planHostTurn({ runId: "r_1", step: node("impl"), agent: live, given: () => 1 });
+    expect(after).toMatchObject({ kind: "turn", text: expect.stringContaining("still open") });
+  });
+
   test("v13_the_host_lets_the_agent_of_a_run_that_is_over_go", () => {
     const done = { done: true, run_status: "completed" } as NextStep;
     expect(planHostTurn({ runId: "r", step: done, agent: live, given: () => 0 })).toEqual({
       kind: "finish",
     });
+  });
+
+  test("f14_the_agent_of_a_run_that_is_over_ends_its_turn_before_its_session", () => {
+    // The engine closed the run while the agent was still in its turn: its session is ended once it went quiet, or
+    // after the longest wait, never in the middle of what it says.
+    const done = { done: true, run_status: "completed" } as NextStep;
+    const plan = (quietMs: number | undefined, overForMs: number) =>
+      planHostTurn({
+        runId: "r",
+        step: done,
+        agent: { ...live, ...(quietMs === undefined ? {} : { quietMs }) },
+        given: () => 0,
+        overForMs,
+      }).kind;
+    expect(plan(1_000, 5_000)).toBe("none");
+    expect(plan(FINISH_QUIET_MS, 5_000)).toBe("finish");
+    expect(plan(1_000, FINISH_WAIT_MAX_MS)).toBe("finish");
+    // A record that does not say when the agent last spoke: ended as before.
+    expect(plan(undefined, 0)).toBe("finish");
   });
 
   test("v13_an_agent_the_host_does_not_drive_or_that_is_gone_is_left_alone", () => {

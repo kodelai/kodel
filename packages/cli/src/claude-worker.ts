@@ -8,6 +8,7 @@
  * `claudeProfile`, the `claude` entry of `agent-profiles.ts`; another agent is another entry there, and
  * `WorkerLauncher`, the TUI and `kodel mcp`'s flags do not know which agent runs.
  */
+
 import { sep } from "node:path";
 import {
   parseTerminalCommand,
@@ -24,12 +25,15 @@ import {
   redactText,
   validateSpec,
 } from "@kodel-ai/pipeline-core";
+import { type AutomationRef, automationRefText } from "@kodel-ai/pipeline-core/automations";
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import type { AgentProfile, ProfileSessionArgv, ProfileWorkerArgv } from "./agent-profiles";
 import { digest } from "./claude-stream";
 import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
+import { DICTATION_HUMAN_COMMANDS } from "./dictation-command";
 import { plain } from "./plain";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
+import { QUEUE_HUMAN_COMMANDS } from "./queue-command";
 import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launcher";
 
 /** The tools the worker may use besides its kodel server. `Bash` whole: `dev.yaml` needs tests, git and gh. */
@@ -58,7 +62,10 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "resume*",
   "migrate*",
   "run stop*",
+  "run override*",
+  "run skip*",
   "run cancel*",
+  "run intervene*",
   "run link*",
   // Not a person's command: a `-p` worker's turn ends at a wait, so it has nothing to watch.
   WAIT_COMMAND_PATTERN,
@@ -67,6 +74,9 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "pipeline changes restore*",
   "pipeline proposals apply*",
   "pipeline proposals discard*",
+  "skill accept*",
+  "skill proposals apply*",
+  "skill proposals discard*",
   "task approve*",
   "task publish*",
   "web pair*",
@@ -88,9 +98,11 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "project repo rm*",
   // Not a person's command, but a worker never starts a node of its own (it refuses under KODEL_ENGINE too).
   "daemon run*",
+  ...QUEUE_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...PLUGIN_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...CONNECTOR_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
+  ...DICTATION_HUMAN_COMMANDS.map((command) => `${command}*`),
 ];
 
 /**
@@ -134,10 +146,23 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REASON_CHARS = 200;
 
+/**
+ * The allow list of kodel's tools: `mcp__kodel__<tool>` for each, or, when one names a plugin of dynamic tools
+ * (`<plugin>__*`, part 8), the whole server (`mcp__kodel`): claude lets a tool that came later be called only under a
+ * rule for its server (spike 2026-12-16, claude 2.1.345). The deny list still refuses what it names.
+ */
+export function kodelAllowlist(served: readonly string[]): string[] {
+  if (served.some((name) => name.endsWith("__*"))) return [KODEL_SERVER_RULE];
+  return served.map((name) => `mcp__kodel__${name}`);
+}
+
+/** Claude's rule for every tool of kodel's server, the ones it lists later included. */
+export const KODEL_SERVER_RULE = "mcp__kodel";
+
 /** Every `mcp__kodel__<tool>` the worker's server serves, then the plain tools. */
 export function workerAllowlist(served: readonly string[]): string[] {
   const denied = new Set<string>(WORKER_DENIED);
-  const kodel = served.map((name) => `mcp__kodel__${name}`).filter((name) => !denied.has(name));
+  const kodel = kodelAllowlist(served).filter((name) => !denied.has(name));
   return [...kodel, ...WORKER_TOOLS];
 }
 
@@ -192,6 +217,11 @@ export interface McpConfigInput {
   /** `KODEL_STATE_DIR` of the TUI's environment, when set: the worker's server keeps the history where the TUI reads it. */
   stateDir?: string;
   /**
+   * `KODEL_NODE` of the starter's environment, when set: the Node the worker's server runs the plugins of the run's
+   * steps on. The agent's environment has no `KODEL_*`, so without it the server would take `node` of `PATH`.
+   */
+  node?: string;
+  /**
    * The command the server's answers offer (`workerWaitCommand`), for a worker that stays alive at a wait.
    * Without it the server offers none: a `-p` worker's turn ends there.
    */
@@ -207,11 +237,14 @@ export interface McpConfigInput {
    * (`--session-task`): its agent is told the key, or offered once to create or link a task.
    */
   manual?: { task?: string };
+  /** The start of an automation the session works (`--automation`): its server serves the tools of that start. */
+  automation?: AutomationRef;
 }
 
 /**
  * The `--mcp-config` JSON: one server, this binary, `--role worker --no-decisions` and either
- * `--no-wait-hint` or the worker's own wait command. No task text.
+ * `--no-wait-hint` or the worker's own wait command, and in `env` the starter's `KODEL_STATE_DIR` and `KODEL_NODE`.
+ * No task text.
  */
 export function workerMcpConfig(input: McpConfigInput): string {
   const wait =
@@ -238,8 +271,18 @@ export function workerMcpConfig(input: McpConfigInput): string {
                 "--manual-session",
                 ...(input.manual.task === undefined ? [] : ["--session-task", input.manual.task]),
               ]),
+          ...(input.automation === undefined
+            ? []
+            : ["--automation", automationRefText(input.automation)]),
         ],
-        ...(input.stateDir === undefined ? {} : { env: { KODEL_STATE_DIR: input.stateDir } }),
+        ...(input.stateDir === undefined && input.node === undefined
+          ? {}
+          : {
+              env: {
+                ...(input.stateDir === undefined ? {} : { KODEL_STATE_DIR: input.stateDir }),
+                ...(input.node === undefined ? {} : { KODEL_NODE: input.node }),
+              },
+            }),
       },
     },
   });
@@ -652,6 +695,7 @@ const KIND_WORDS: Record<WorkerDecision["kind"], string> = {
   pause: "pause",
   pipeline_change: "pipeline change",
   question: "question",
+  intervention: "intervention in",
 };
 
 /** The reason of a decision as the question and the prompt show it: redacted, plain, cut. */

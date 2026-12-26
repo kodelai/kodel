@@ -417,7 +417,8 @@ function keptPath(path: string): boolean {
   if (path === "" || path.startsWith("/") || path.includes("\0")) return false;
   const parts = path.split("/");
   if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
-  const first = parts[0] ?? "";
+  // Compared without case: on a file system that ignores it (macOS), `.Claude` is the engine's `.claude`.
+  const first = (parts[0] ?? "").toLowerCase();
   return !STRIPPED_FROM_COPY.includes(first) && first !== REVIEW_DIR;
 }
 

@@ -43,7 +43,8 @@ kodel web pair
 ```
 
 prints a one-time code as a QR code and a link (so does `kodel daemon run` at a terminal, at each start). The code
-works once, for five minutes. Opening it asks
+works once, for five minutes (`kodel daemon run --pairing-ttl <minutes|never>` changes that for the code shown at
+its start; `scripts/try-node.ts` passes `never` for an isolated stand). Opening it asks
 for a name for the device and pairs it: the browser keeps a long random token in a cookie (`HttpOnly`,
 `SameSite=Strict`, `Secure` when the address is `https:`). There are no passwords.
 
@@ -113,7 +114,10 @@ and then asks for a second tap ("Tap again to cancel"): only that second request
 cancels. It is the same cancel as `kodel run cancel`: the run ends as `canceled` with your reason, its
 background agents and the engine session of its step are stopped, and its worktree and branch stay. The
 answer says what is left: a task that stays open (its key), the branch, the worktree, the commands that
-remove them, and any agent that could not be stopped. A finished run cannot be canceled. Each cancel is a
+remove them, and any agent that could not be stopped. The second tap says what becomes of the task as its tracker
+has it then: one closed there while the run went on (an issue closed on GitHub, say) "stays closed". Such a run is
+not canceled on its own: its window says, over the feed and in its panel, that its task was closed in its tracker,
+and leaves the cancel to the person. A finished run cannot be canceled. Each cancel is a
 line of the server's audit log with the device and the reason, redacted.
 
 ## Stopping a run after its step
@@ -125,6 +129,39 @@ and the run holds until it is resumed. The page then says "Stops after its curre
 its end, and "Stopped after its step" once the run stands; a stopped run waits like a paused one, and its Resume
 lets it go on. Each stop is a line of the server's audit log.
 
+## Intervening in a step
+
+When an agent step is at work, the run's actions have **Intervene** (except with `--demo`): say what the agent is to do
+outside the step, confirm, and the agent works on that instead of the step's instruction (`docs/decisions.md`,
+"Intervene"). The feed then pins **Intervening** with what you asked and for how long; **Resume step**, confirmed, gives
+the agent its step back. It is `POST /v1/projects/{id}/runs/{run}/intervene` (`{reason, node?}` or `{end: true,
+node?}`): the first request checks and answers `confirm` with a `flow`, the same device's second one with that `flow`
+writes; `Me.canIntervene` says whether this device may. Each is a line of the server's audit log.
+
+## Overriding a check
+
+A paused run's pin has **Override check…** beside Resume when a check of the step failed, except with `--demo`
+(`Me.canOverride`), and so does each outdated result in the gate's pin. It asks the node what the override would do
+(`POST /v1/projects/{id}/runs/{run}/override/check` with the pause's node, or with the check's id); the person writes a
+reason and confirms; `POST .../override` with the check's flow and the reason overrides it, as `kodel run override`
+does (`docs/decisions.md`, "Overriding a check"). A flow is the same device's and run's only, and of the pause or gate
+and attempt it was asked at: a run that moved on since refuses the override (`OVERRIDE_STALE`) and the flow is spent. The final gate lists every
+override of the run ("Overrides · N"). Each override is a line of the server's audit log with the reason, redacted.
+
+## Skipping a step at a pause
+
+A paused run's pin has **Skip step…** beside Resume, except with `--demo` (`Me.canSkip`). It asks the node what the skip
+would do (`POST /v1/projects/{id}/runs/{run}/skip/check` with the pause's node, or with the step): the step the pause
+names, where the run goes next and the later steps that read what the step keeps. The person writes a reason and
+confirms; `POST .../skip` with the check's flow and the reason skips the step, as `kodel run skip` does (`docs/decisions.md`,
+"Skipping a step at a pause"). A flow is the same device's and run's only. Each skip is a line of the server's audit log
+with the reason, redacted.
+
+A future step of the step rail has **Skip…** (`Me.canMarkSkip`): `POST .../skip/check` with `{node, mark: true}` says
+where the run will go instead and what reads the step, and `POST .../skip` with that flow and the reason marks the step
+to be skipped when the run comes to it, as `kodel run skip --mark` does. A marked step reads **Will skip** on the rail,
+with **Undo**: `POST .../skip` with `{node, clear: true}` lifts the mark. Marks and lifts are lines of the audit log.
+
 ## Starting a task and stopping an agent
 
 Three buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's
@@ -133,7 +170,7 @@ tools (`docs/mcp-roles.md`):
 - **Start** on a task's card (with a choice of pipeline when there are several) starts the task's run and a background
   agent, as `s` does. It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own
   (`docs/tasks.md`). The page asks to confirm first; the confirmation is kept by the server, and only a second call that
-  names it starts anything. The confirmation lists the warnings that apply (the limits `agents.max_runs` and
+  names it starts anything. The confirmation lists the warnings that apply (the limits `agents.max_open` and
   `agents.max` of the project and the executor's `max_agents`, a task it waits for, a task it conflicts with); a start you confirm goes ahead of exactly those
   and the journal records them (`run_started.origin`, `docs/run-formats.md`). A task that already has a run, a closed
   task and an environment that cannot start it are refused with the reason, with no second step.
@@ -146,8 +183,12 @@ tools (`docs/mcp-roles.md`):
   without `flow`, then with it). It is the same engine and mechanism, in a new conversation told to go on with the run
   (`pipeline_next_step`), under the name of the record that ended; the run and its task are kept, and nothing is
   written to the journal. The engine's preflight is asked first, so a refusal (an engine too old, not signed in) comes
-  back in its words. A run that waits for a decision, an agent that is alive, one that ended at a wait (the decision
-  resumes it) and one a person stopped are refused. The card and the run's screen offer it beside **Cancel run**.
+  back in its words. A run that waits for a decision, an agent that is alive and one that ended at a wait (the decision
+  resumes it) are refused. An agent a person stopped (`kodel agent stop`, Stop agent) or a manager stopped for them
+  (`manager_stop_agent`) while its run works a step is started again too: the daemon leaves it stopped, and this
+  button is how the person brings it back. On a node the
+  restart goes through the node's executor like any start. The card and the run's window ("The agent stopped") offer it
+  beside **Cancel run**.
 
 None of these buttons needs a key of `decisions.agent`: those keys (`start_task`, `stop_agent`, `docs/decisions.md`) are for an
 agent, and a paired person is not one. The buttons work with the keys off, and the keys do not change them. They are
@@ -179,6 +220,7 @@ The routes (a paired device's cookie; a token of the MCP endpoint opens none of 
 | Route | Answer |
 | --- | --- |
 | `GET /v1/projects/<project>/runs/<id>/agent` | `{"ok":true,"agentSession":{id, name, mode:"sdk", engine, state, capabilities}}`; `404 no_agent` when the run's latest agent is not an sdk one |
+| `GET /v1/projects/<project>/runs/<id>/agent/screen/<plugin>` (WebSocket) | the live screen of a plugin's sidecar beside the run's live agent (`docs/plugins.md`, "The screen"): JSON messages both ways (`ScreenIn` from the window, checked by the node; `ScreenOut` to it, redacted but for a frame's JPEG). The window sends `watch` first; frames come only while it watches. The `Origin` is checked as on a write. `404 no_screen` when the session is not running |
 | `GET /v1/projects/<project>/runs/<id>/agent/events[?from=<session>:<seq>][&native=1]` | `text/event-stream` of the run's latest session: first `event: agent` (the same view), then each event with `id: <session>:<seq>`, and `event: end` when the session's stream ends. `Last-Event-ID` wins over `from`; a cursor of another session, or one older than the feed keeps, starts at its beginning (or at `log.truncated`). The engine's raw events only with `native=1`, and only those the holder releases (`docs/session-formats.md`). `404 no_agent` |
 | `POST /v1/projects/<project>/runs/<id>/agent/interrupt` | `{"ok":true}`; `409 not_running` when no session of the agent runs |
 | `POST /v1/projects/<project>/runs/<id>/agent/send` `{"text": "…"}` | `{"ok":true}`; `400 bad_request` for an empty text or one over 16000 characters; `409 not_running` |
@@ -208,6 +250,7 @@ same name) with the events their holders kept. It writes nothing and decides not
 | --- | --- |
 | `GET /v1/projects/<project>/runs/<id>/feed` | `{"ok":true, run, start, events, turns, cursor, truncated?}`: `run` the rail (`RunView`), `start` the "pipeline started" block, `events` the feed of every session of the run and the journal's steps, ascending by a `seq` the node assigns (unique across the sessions), `turns` the messages of those sessions, `changes` (when the run kept trees, in git) what each gate changed since the gate before and each agent hand-in since the one before (`packages/run-feed/README.md`); `404 not_found` for a run that is not there |
 | `GET /v1/projects/<project>/runs/<id>/feed/events[?from=<cursor>]` | `text/event-stream` of `RunFeedStreamEvent` frames, the event name the frame's `event`: `run` (the whole rail, when it changed) and `turns` first, `events` with `id: <cursor>`, `delta` (a piece of an answer being written, never kept), `reset` (the cursor is not one of this feed: read the answer again; the stream goes on from now) and `end` (the run is over and no session of it runs). `Last-Event-ID` wins over `from`; without either it starts at the beginning. `404 not_found` |
+| `GET /v1/projects/<project>/runs/<id>/checks/<node>/<attempt>/<index>/output` | All one check of a step printed, as the node kept it (`{ok, output: {text, bytes, truncated}}`, redacted): `<index>` is the check's place among the step's checks (`CheckItem.index`), or `command` for a command step's own command. The step's card shows a tail of it and offers this as the full log. `400 bad_request` for an attempt or an index that is none, `404 not_found` when that check kept nothing |
 
 What each step carries: an agent's attempt its status, the session that worked it (`this_session` for the run's
 latest session, else the record's name), its summary from `pipeline_complete_step`, its duration, tokens and cost from
@@ -223,9 +266,9 @@ A person can start a coding agent by hand, with no run, no pipeline and no gate:
 first message and, as it likes, a task, an engine and a branch (`same` or `own`); the agent works in a worktree and the page
 shows its stream, takes messages, interrupts a turn and stops it, as for the agent of a run. The session is the record
 `kx-<wid>` of `kodel agent ls` (`<wid>` is `w` and eight characters of `[0-9a-z]`, also the branch `kodel/<wid>` and the
-folder of its worktree). While it lives it holds a place of the executor's `max_agents` and of the project's `agents.max`
-(`docs/serve.md`, "The limits"): it never waits for one, and the daemon starts fewer agents on its own meanwhile. It holds no
-`agents.max_runs` place, and the daemon neither starts nor wakes it. Starting one is never refused for a limit: there is
+folder of its worktree). While it lives it holds a place of the executor's `max_agents`, and of the project's `agents.max` when you set one
+(`docs/serve.md`, "The limits"; unset, the default of one agent counts only the agents of runs): it never waits for one,
+and the daemon starts fewer agents on its own meanwhile. It is not an open run (`agents.max_open`), and the daemon neither starts nor wakes it. Starting one is never refused for a limit: there is
 no ceiling on how many a person has alive.
 
 - **Which worktree.** With a task and `same`, the session works in the worktree of the task's one open run (even while
@@ -275,7 +318,18 @@ no ceiling on how many a person has alive.
 | `POST /v1/projects/<project>/workers` `{text, task?, engine?, branch?, flow?, request_id?}` | `{"ok":true,"worker":WorkerView}`, or `{"ok":true,"step":"confirm","flow","diffs":[EngineDiff]}`; `400 bad_request`; `404 not_found` (the task); `409 run_ambiguous`, `no_worktree`, `refused`, `flow_stale`, `request_id_reused`; `403 read_only` |
 | `GET /v1/projects/<project>/workers/<wid>` | `{"ok":true,"worker"}`; `404 not_found` for an unknown one and for a session of a run |
 | `GET /v1/projects/<project>/workers/<wid>/events[?from=<id>:<seq>][&native=1]` | the stream as of a run's agent; its `event: agent` frame is the `WorkerView` and the cursor's first half is the record's id |
-| `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued) |
+| `GET /v1/projects/<project>/workers/<wid>/screen/{plugin}` (WebSocket) | the live screen of a plugin's sidecar in the session, as a run's agent's (below) |
+| `GET /v1/projects/<project>/workspaces/<ws>/screens` | the screens a workspace's sessions share (a plugin's `sidecar.scope: "workspace"`, `docs/plugins.md`, "A workspace's sidecar"): `{ plugin, title, running }` each |
+| `POST /v1/projects/<project>/workspaces/<ws>/screens/{plugin}/start` | starts the workspace's sidecar for the person, with no session (its host, then its process); journaled in the audit |
+| `GET /v1/projects/<project>/workspaces/<ws>/screen/{plugin}` (WebSocket) | the live screen of a workspace's sidecar, through its host; as a run's agent's otherwise. `404 no_screen` when its host does not run |
+| `GET /v1/projects/<project>/workspaces/<ws>/terminals` | a person's shells in the workspace (TASK-7GGE, `docs/workspaces.md`, "Terminal"), in the order they were opened: `{"ok":true,"terminals":[{id, name, state, since?, exit_code?}]}` |
+| `POST /v1/projects/<project>/workspaces/<ws>/terminals` `{cols?, rows?}` | opens a shell in the workspace's folder and sandbox: `{"ok":true,"terminal","sandbox"}`; `404 unknown_workspace`, `409 not_here` (the project's own checkout), `409 terminal_off` (`terminal: false` in the registry), `409 too_many` (8 run), `502 not_started`; audited |
+| `DELETE /v1/projects/<project>/workspaces/<ws>/terminals/<term>` | stops a shell of that workspace and forgets it: `{"ok":true}`; `404 unknown_terminal`; audited |
+| `GET /v1/projects/<project>/workspaces/<ws>/terminals/<term>/io[?cols=&rows=]` (WebSocket) | the shell itself: keys in and the terminal's bytes out as binary messages, a resize in and its end out as text; `404 no_terminal` when it does not run. Checked as a write: a page of another site is refused |
+| `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued). `send` takes `{text, attachments?}`: the ids of up to five uploaded files, and the text may then be empty |
+| `POST /v1/projects/<project>/workers/<wid>/attachments` (the bytes of a file, `Content-Type: application/octet-stream`, the name in `X-Kodel-Filename`, percent-encoded), `GET` the same path, `DELETE /v1/projects/<project>/workers/<wid>/attachments/{att}` | a file for the next message: `{"ok":true,"attachment":{id, name, mime, size, kind}}`; the list of the files that wait; the file taken back. `413 too_large` (over 20 MB, or the waiting files together over 50 MB), `409 too_many` (10 wait), `409 unsupported` (the session's engine or holder takes no files), `400 bad_name`, `404 not_found`. The same three calls for a manager's conversation: `/v1/managers/<manager>/attachments` (`docs/attachments.md`, "Files in a chat") |
+| `POST /v1/drafts/<draft>/attachments` (the bytes of a file, as above), `GET` the same path, `DELETE /v1/drafts/<draft>/attachments/{att}` | a file for the first message of a session not started yet, under a draft id the window made (32 hex digits); the same answers and limits as a session's. `POST /v1/managers` and `POST /v1/projects/<project>/workers` take `draft` and `attachments` (up to five ids); files with no draft are `400 bad_request` (`docs/attachments.md`, "The first message") |
+| `GET /v1/projects/<project>/workers/<wid>/attachments/{att}/content`, `GET /v1/managers/<manager>/attachments/{att}/content` | the bytes of a file of that chat, waiting or sent, while the node keeps it (7 days after it was sent): a picture as its own type (`Content-Disposition: inline`), any other file as `application/octet-stream` with `Content-Disposition: attachment` and its name in `filename*`, always with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`; `404 not_found` for one that is gone, one whose picture's bytes are not of its type and one of another chat |
 | `POST /v1/projects/<project>/workers/<wid>/model` `{model}` | `{"ok":true}`: the model from the next turn on, told to the session's holder (the feed says `session.model`), or kept for the session that continues one that is over; `409 not_supported` for an engine that cannot change it |
 | `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?, installed, version?, signed_in, login?, ready, why?, models?, models_at?}]}`: the engines whose `worker` is `sdk` in the working copy, installed or not; `signed_in` (`yes`, `no`, `unknown`) as `kodel agent doctor` checks it (for the sandbox of the agents when there is one); `default` the first one `ready`; `login` the command that signs it in for what was checked; `models` as the engine itself listed them to the node's managers, absent until it did (the list does not wait more than a moment for a probe that runs) |
 | `GET /v1/projects/<project>/workers/<wid>/task/draft` | `{"ok":true,"draft":{title, body}}`: a task drafted from what the person asked in the session (TS5) |
@@ -301,10 +355,12 @@ outside git), the folder in full, and each repository's branch, base, `HEAD` and
 | `POST /v1/projects/<project>/repositories/<name>` | Changes how a repository comes into a workspace, a person's action (audited): `{"lazy"?,"add"?}` (`add`: `ask` or `agent`), nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for `lazy` on the checkout or an unknown name |
 | `DELETE /v1/projects/<project>/repositories/<name>` | Takes a repository out, a person's action (audited); the checkout stays (`400 bad_request`). Its clones in workspaces that exist stay |
 | `GET /v1/projects/<project>/forwards` | `{"ok":true,"forwards":ForwardItemView[]}`: the forwarded ports of the project's workspaces (`docs/workspaces.md`, "Ports"), the newest first |
-| `POST /v1/projects/<project>/forwards/<forward>/link` | A one-time link (a minute) that opens the port in a browser of the node's machine, a person's action (audited): `{"ok":true,"url"}`; `409 not_here` when the node is reached only at an https address |
+| `POST /v1/projects/<project>/forwards/<forward>/link` | A one-time link (a minute) that opens the port, a person's action (audited): `{"ok":true,"url","local","via"}`. Where it opens is by who asks (`docs/workspaces.md`, "Ports"): a browser of the node's machine its host (`"host"`, never the program's own port, which would get the node's cookies), the desktop's client its tunnel (`"tunnel"`, `local: false`), another browser the way of `node.forwards.remote` (`"path"` or `"ports"`); `409 not_here` when that is `off`, `409 no_free_port` when every port of the range is in use |
 | `POST /v1/projects/<project>/forwards/<forward>/close` | Closes it, a person's action (audited): `{"ok":true,"forward"}` |
-| `POST /v1/projects/<project>/forwards/<forward>/share` | Shares it with anyone who has the link, a person's action (audited): `{"ok":true,"url"}`, shown once |
+| `POST /v1/projects/<project>/forwards/<forward>/share` | Shares it with anyone who has the link, a person's action (audited): `{"ok":true,"url","via"}`; a forward keeps its link until it closes, so sharing it again (after `unshare`, which only pauses the link) answers the same one; where it opens as for `link` |
 | `POST /v1/projects/<project>/forwards/<forward>/unshare` | Takes the share back, a person's action (audited): `{"ok":true,"forward"}`; the browsers that came by it are out |
+| `GET /fwd/<forward>` | Not an API route: the link an agent gives the person. A paired browser (its device cookie) is sent on (`302`) to a fresh login link of the forward, where `link` would send it; any other gets a short page that says to open it from Kodel (`401`), `404` for a port that is not open, `409` when it does not open from that browser. Audited |
+| `GET /fwd/<forward>/login?t=…`, `/fwd/<forward>/k/<secret>/…` | Not API routes: a forward opened under a path (`node.forwards.remote: path`), a sandboxed preview; `404` while the node does not open ports so. Nothing under `/fwd/` is ever one of the node's routes |
 | `GET /v1/projects/<project>/forwards/<forward>/tunnel` | An upgrade (`Upgrade: kodel-tunnel`) only, from a paired device's client (`Authorization`, no `Origin`): two-way bytes served as a connection that knows only that open forward. The desktop's way to a forward of a node on another machine; `101`, else `401`, `403`, `404`, `421` |
 | `GET /v1/projects/<project>/workspaces` | `{"ok":true,"workspaces":WorkspaceItemView[]}`: the project's workspaces from the node's records (`docs/workspaces.md`), with who works in each (`in_use_by`); the ones taken away are not listed |
 | `DELETE /v1/projects/<project>/workspaces/ws:<id>` | Takes a workspace away, a person's action (audited): `?force=1` even while a run or a session works there, `?delete_branch=1` with its branch. `{"ok":true,"removed":true}`; `400 bad_request` for a `<ws>` that is not `ws:<id>`; `404 unknown_workspace` for one of another project or none; `409 in_use` while someone works there without `force` |
@@ -467,9 +523,17 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 
 The version is one constant, `NODE_API_VERSION` of `@kodel-ai/node-client`. What the clients read from the answers of
 the main scenario is a check of its own, `checkContract` of `@kodel-ai/node-client/contract-check`: the node, its
-projects, the inbox, the managers, a project's rights (`me`), tasks, runs and sessions, a run's feed, the event stream
-and the refusal of another version, each answer held to a zod schema that the typecheck keeps in step with the types of
-`contract.ts`. It only reads, takes an address, a device's credential, a project and a run, and lists what does not
+projects with their Queue and Autostart, the inbox (with the stage and roles of a step and a proposal's id), the
+managers, a project's rights (`me`), tasks, runs and sessions (what waits in a run, its questions, the last decision and
+whether an agent made it through a manager, a stop after a step, an intervention), the project's Queue, its pipelines
+(each step's stage and owner, the stages and hand-offs) and a proposal that waits (its id and the roles that approve
+it, group by group), a run's detail (who decided each gate, the freshness of its results) and feed (each step's holder,
+stage and skip marks, the run's stages), the event stream, the MCP endpoint and the refusal of another version. Each
+answer is held to a zod schema that the typecheck keeps in step with the types of `contract.ts`. The MCP endpoint
+must name the API's version too: without a token it must refuse as MCP does (`401` with a Bearer challenge and a
+JSON-RPC error) or be off (`404`); with a token of the node's MCP access the check sends `initialize`, reads the
+server's answer and closes the session it opened, and calls no tool. Besides that session it only reads; it takes an
+address, a device's credential, a project, a run and an MCP token (the last two optional), and lists what does not
 hold. The end-to-end test of a remote node (`packages/cli/test/remote-node-e2e.test.ts`) runs it against a real node;
 any other host of this API (Kodel Server, once it serves it) is held to the same check.
 
@@ -479,15 +543,23 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
-| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/checks/<node>/<attempt>/<index>/output`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/runs/<id>/pipeline-change`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/override/check`, `/override`, `/rerun/check`, `/rerun`, `/skip/check`, `/skip`, `/pipeline-change/accept`, `/pipeline-change/discard`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
+| `/v1/projects/<project>/runs/<id>/agent/screen/<plugin>`, `/workers/<wid>/screen/<plugin>`, `/workspaces/<ws>/screen/<plugin>` (WebSockets) | GET | a device |
+| `/v1/projects/<project>/workspaces/<ws>/screens`, `…/screens/<plugin>/start` | GET, POST | a device |
+| `/v1/projects/<project>/workspaces/<ws>/terminals`, `…/terminals/<term>`, `…/terminals/<term>/io` (WebSocket) | GET, POST, DELETE | a device |
 | `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
 | `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
-| `/v1/node/mcp-access` (MCP access: the switch, the groups, the tokens) | GET, POST | a device |
+| `/v1/node/mcp-access` (MCP access: the switch, the groups, the tokens; the switch is changed as the setting `node.mcp.enabled`) | GET | a device |
+| `/v1/settings` (the settings of the node or a project, `docs/settings.md`), `/v1/settings/proposals`, `/v1/settings/proposals/<id>` | GET | a device |
+| `/v1/settings` (a change, each value from what was shown), `/v1/settings/proposals/<id>/accept`, `/v1/settings/proposals/<id>/discard` | POST | a device |
+| `/v1/automations`, `/v1/automations/<id>[?before=<start>]`, `/starts/<start>`, `/starts/<start>/artifacts/<file>/content[?version=&offset=&bytes=]` | GET | a device |
+| `/v1/automations` (create), `/v1/automations/<id>` (change, from a revision), `/enabled`, `/run`, `/starts/<start>/stop`, `/starts/<start>/seen` | POST | a device |
+| `/v1/automations/<id>` | DELETE | a device |
 | `/v1/node/mcp-tokens` (make one; the secret comes back once), `/v1/node/mcp-tokens/<id>` (change one) | POST | a device |
 | `/v1/node/mcp-tokens/<id>` (revoke one) | DELETE | a device |
 | `/v1/node/mcp` (while MCP access is on) | POST, GET, DELETE | a token |
@@ -540,14 +612,15 @@ sends back), and `event: node` with the projects when they change; a page that c
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
 person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,
-below). A project is added, removed or set up only by the calls of "Projects of this machine" below.
+below): the node's settings, Devices, show it as a link (`<address>/#pair=<code>`, with a copy button) that a
+browser opens and the desktop app takes pasted whole, and Refresh makes a new one. A project is added, removed or set up only by the calls of "Projects of this machine" below.
 
 `/v1/projects` says for each project whether the node starts its ready tasks on its own, and why not (TASK-ZDXQ,
 `docs/daemon.md`, "Autostart and the pause"): `autostart` is `{on, setting, node_paused?, paused?, why?, queue?,
 full?}`: `setting` is the node's `autostart`, `node_paused` and `paused` a pause of the node's queue and of the
 project's (`{by, at}`: the device's name, `local` or `terminal`, and when), `why` one line in kodel's words when
 nothing starts (redacted like a reason), `queue` the keys of the tasks the node would start, in its order, and `full`
-the counts when a limit holds them (`{workers, max_workers, runs, max_runs}`).
+the counts when a limit holds them (`{workers, max_workers, waiting, max_open}`).
 
 Two calls pause and resume a queue, from any paired device, here or from afar (a remote node's board has them too);
 an MCP token opens neither, and no MCP tool or config key makes them an agent's:
@@ -560,6 +633,27 @@ an MCP token opens neither, and no MCP tool or config key makes them an agent's:
 The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into its registry, reads it at its next look (5
 s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
 gate resumes after your decision.
+
+### Automations
+
+The automations of the node (`docs/automations.md`) are the person's: the routes take a paired device or the node's local
+socket, never a token, and every change is in the audit. The list is sent on the event stream as `event: automations`
+when anything in it changed. A change names the revision it was made from (`rev`); another one now answers `409 conflict`.
+The content of an artifact is always an attachment, at most 8 MB an answer, with a type only for pictures and videos.
+
+### The Queue of a project
+
+`GET /v1/projects/<project>/queue` gives the project's Queue (TASK-NBWQ, `docs/serve.md`, "The Queue"): the record (its
+entries, pins, holds, releases and "Hold new tasks"), Autostart's settings (`readable: false` when they cannot be read,
+then it is off), the members in order with what holds each back, why Autostart does not take each task of the Backlog
+(`why_not`), the Backlog's order (`places`) and `version`, the hash of the record.
+
+`POST /v1/projects/<project>/queue` takes one of `{"op","keys","expect"?}` (`op`: `add`, `remove` (holds the task),
+`pin`, `unpin`, `pin_next` (in and pinned), `hold`, `release`, `dismiss_after`; 1 to 100 keys), `{"autostart":
+{"enabled"?,"size"?,"min"?}}` or `{"hold_new": true|false}`, and answers as the `GET`. A task put in must be an open
+task of the project; `expect` that no longer names the record is `409 queue_changed`; a change the rules refuse is
+`409 refused`. Each change wakes the node and goes to its audit. Both routes are a paired device's (a person's);
+a token of an MCP client reaches neither.
 
 ### The pipelines of a project
 
@@ -580,6 +674,24 @@ redaction; a pipeline whose text it changed is answered with `redacted: true` an
 | `POST /v1/projects/<project>/proposals/<name>/discard` | `{"ok":true}`; `404 not_found` |
 
 Each save and accept is one line in the audit, with the device.
+
+### The change of a run's pipeline
+
+A run stops at the end of its step while a change of its own pipeline waits: the agent's proposal (`pipeline_propose_change`
+with a run), or an edit of the run's pipeline file. The run's page shows it as one line, with Open, Discard (for an
+edited file, Put the file back) and Accept; Open shows what the agent says, what changes, what runs again and the
+text as a diff in a panel beside the run. These are the window's way of `kodel pipeline changes apply|discard`:
+
+| Call | Answer |
+|---|---|
+| `GET /v1/projects/<project>/runs/<id>/pipeline-change` | `{"ok":true,"change":{source (`proposal` or `file`), watched?, summary?, pipeline, changes, total, redo, refused?, hash, standing, yaml, base_yaml, file_edited, file_hash?, redacted?}}`; `404 not_found` when none waits |
+| `POST …/pipeline-change/accept` `{source, hash, standing, file_hash?}` | `{"ok":true}`; `409 modified` (the change, where the run stands or the pipeline file is not what was shown), `409 refused` (the engine's reason), `409 redacted` (part of the text is shown redacted: accept it at the node's machine), `404 not_found` |
+| `POST …/pipeline-change/discard` `{source, hash}` | `{"ok":true}`: the proposal is dropped, or the file is put back as the run has it; `409 modified`, `404 not_found` |
+
+Only what was shown is decided. `file_edited` says a proposal waits and the pipeline file was also edited by hand:
+accepting writes the proposal over the file, so the window asks first, and the accept sends `file_hash` back so that a
+file changed since is not written over. An accept is in the run's history as a decision of the person (`web`, or `local`
+over the node's socket); a discard is one line in the audit.
 
 ### Pairing another device from the window
 
@@ -603,6 +715,32 @@ the secret to the node's GitHub sign-in, read each time it is used and shown as 
 names the device and the secret, never the value (`device <id> (remote) set the secret GITHUB_TOKEN`). What a secret
 is used for: `docs/plugins.md`, "Secrets" (TASK-PSBC).
 
+### The sandbox of the node and the workspace setups
+
+These calls are the person's (any paired device and the node's socket; an MCP token may not), and every change is
+audited without a password (TASK-8K3T, `docs/sandbox.md`, `docs/workspaces.md`):
+
+| Call | What it does |
+|---|---|
+| `GET /v1/node/sandbox` | `{"sandbox":{"mode","available","overridden"?,"docker_image"?,"read_paths","write_paths","workspace_paths","backends","engines"}}`: whether each mode works here (and what to do when not), whether each engine is signed in for the sandbox. The mode, the default image and the shared folders change through the settings (`node.sandbox.*`, `docs/settings.md`), which ask to confirm what widens an agent's reach; `available` only on the node's machine |
+| `GET /v1/node/registries` | the node's sign-ins to image registries, `{host, username, set_by, set_at}`, never a password |
+| `POST /v1/node/registries` | `{"host","username","password"}`: `docker login` tries it first with a client config of its own, thrown away after; only a sign-in that works is kept (`secrets/node/registries.json`), and its password joins the node's redaction. A refusal is `registry_sign_in_refused` 422 |
+| `DELETE /v1/node/registries/<host>` | removes it |
+| `GET /v1/node/engines/{engine}/login` | where the engine's sign-in for the sandbox stands: `{"flow":{"engine","state","url"?,"code"?,"expires_at"?,"message"?}}` (`none`, `waiting` for a device code, `done`, `failed`, `expired`, `cancelled`) |
+| `POST /v1/node/engines/{engine}/login` | `{"method":"device"}` for codex and opencode (OpenAI): the engine's own login runs on the node and answers its link and one-time code, valid 15 minutes; `{"method":"token","token"}` for claude (a token of `claude setup-token`, made on any computer); `{"method":"key","provider","key"}` for another provider of opencode. The audit line says how, never what was pasted |
+| `DELETE /v1/node/engines/{engine}/login` | stops a device code under way |
+| `GET /v1/projects/<project>/workspace-setups` | `{"setups":[{"setup","workspaces","before_clone_s"?}]}`: each setup as its file has it, its live workspaces, how long its `before_clone` took on average |
+| `POST /v1/projects/<project>/workspace-setups` | `{"setup"}`: adds one (`setup_exists` 409 for a slug that is taken) |
+| `POST /v1/projects/<project>/workspace-setups/<slug>` | `{"setup"}`: replaces it (its slug does not change) |
+| `DELETE /v1/projects/<project>/workspace-setups/<slug>` | removes it, the Default too |
+| `POST /v1/projects/<project>/workspace-setups/try` | `{"setup"}`: Try it. A real workspace is made with the setup as given (saved or not), the way a session's is, marked `trial`; it takes no place among the node's agents; one at a time per project, two per node (`try_running` 409). Answers `{"try":{"id","state","started_at"}}` |
+| `GET /v1/projects/<project>/workspace-setups/try/<id>` | how it goes: `state` (`running`, `done`, `failed`, `stopped`), the workspace's stages, the end of its log, the failure's message, and at the end `check` (git and the engines that answer inside its sandbox); the window asks every two seconds |
+| `DELETE /v1/projects/<project>/workspace-setups/try/<id>` | ends it and takes the workspace away (at once, or when the command under way ends); the node's sweep takes away a trial older than an hour |
+| `GET /v1/projects/<project>/workspaces/<id>/setup-log` | `{"log"}`: the output of the workspace's preparation, redacted; `?tail=<lines>` for its end |
+
+A setup is checked as a start would check it: its format, and its volumes against the node's shared folders now (a
+folder outside `workspace_paths` is `config_invalid` 422).
+
 ### Projects of this machine
 
 The desktop app's first start walks from the node to its engines, to a project, to its settings. The calls below are for it,
@@ -615,7 +753,6 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | --- | --- | --- |
 | GET | `/v1/engines` | which of claude, codex and opencode the node can start |
 | GET | `/v1/node/settings` | the node's own settings: its projects folder and its GitHub sign-in (never the token) |
-| POST | `/v1/node/settings` | changes the projects folder |
 | GET | `/v1/node/github` | how the node's sign-in to GitHub stands, a sign-in under way included |
 | POST | `/v1/node/github/connect` | starts a GitHub device sign-in: a code for the person to type at GitHub |
 | POST | `/v1/node/github/disconnect` | forgets the node's GitHub token |
@@ -627,7 +764,8 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
 | GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents, its `serve.start` rules) |
-| POST | `/v1/projects/<project>/settings` | changes them; `{"serve":{"start":[...]}}` replaces the rules in their order (`[]`: start nothing; `null`: no rule), `docs/serve.md` |
+| POST | `/v1/projects/<project>/task-sources` | changes the list of its task sources (the other settings change through `POST /v1/settings`, `docs/settings.md`) |
+| POST | `/v1/projects/<project>/serve-start` | replaces its `serve.start` rules in their order (`{"start":[...]}`; `[]`: start nothing; `null`: no rule), `docs/serve.md` |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
 the only path in one is the project root a refusal names (`not_project_root`, `check`'s `problem`).
@@ -641,10 +779,9 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
 - **`GET /v1/node/settings`** answers `{"ok":true,"settings":{"projects_folder","projects_folder_path","projects_folder_default","github"}}`:
   `projects_folder` is where a clone goes by default as it is set (`~/Projects` unless the person changed it; `~` is the
   home folder of the node's machine), `projects_folder_path` the same with `~` expanded there, and `github` as
-  `GET /v1/node/github` answers it. **`POST /v1/node/settings`** takes `{"projects_folder"}` (an absolute path or one
-  that starts with `~/`; `null` goes back to `~/Projects`), writes it into the registry (`docs/daemon.md`, "The
-  registry") and answers as the `GET` does. The folder need not exist: the first clone makes it. Codes: `bad_request`
-  400, `path_not_usable` 422, `registry_busy` and `registry_unreadable` 503.
+  `GET /v1/node/github` answers it. The folder is changed as a setting of the node, `node.projects_folder` through
+  `POST /v1/settings` (`docs/settings.md`): an absolute path or one that starts with `~/`, `null` back to
+  `~/Projects`. The folder need not exist: the first clone makes it.
 - **`GET /v1/node/github`** answers `{"ok":true,"github":{"available","connected","login"?,"connected_at"?,"flow"?}}`:
   `available` says whether the node has the client id of a GitHub OAuth app (`docs/daemon.md`, "Connect GitHub");
   `flow` is a sign-in under way, `{"state","user_code","verification_uri","expires_at","message"?}`, with `state`
@@ -756,20 +893,26 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   node's disk: its folder and 2 worktrees`), with no path. `kodel project rm` has no such flag: delete the folder
   yourself after it.
 - **`GET /v1/projects/<project>/settings`** answers
-  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"},"pipelines":{"store","chosen"},"sync":{"enabled","interval_s"}},"folder","tasks_folder","adapters":[...]}`: your settings of
+  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_open","max_parallel"},"pipelines":{"store","chosen"},"sync":{"enabled","interval_s"}},"folder","tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
   kept"; the defaults when there is no file), the project's folder and the folder the task files are in (the home folder written `~`), and the
   kinds of source this node knows (`adapters`). Codes: `unknown_project` 404, `settings_invalid` 422 (a file that does
   not read; the message names the key), `registry_unreadable` 503.
-- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"sources"?,"default_create"?},"agents":{"max"?,"max_runs"?,"max_parallel"?},"pipelines":{"store","bring"?},"repositories":[{"name","default_branch"}],"sync":{"enabled"?,"interval_s"?}}`
-  (at least one of them; `repositories` sets the branch work starts from of each repository named, `sync` keeps the checkout up to date with `origin`, `interval_s` from 10 to 86400, `docs/workspaces.md`) and answers as the `GET` does, with what was written. Only the keys given change; `sources`
-  replaces the whole list (each entry `{"kind","name"?,"prefix"?,"options"?}`, the local one added when it is not in it); each limit is 1 to 64, and `"max": null` takes the project's cap away
-  (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one prefix)
-  before the file is written, with a rename. Changing `store` moves no file. It never touches the project's config or
-  its repository. Codes: `bad_request` 400 (an empty body, an unknown key, a value of the wrong kind),
-  `unknown_project` 404, `settings_invalid` 422, `settings_unusable` 422 (the folder cannot be
-  written) and `registry_unreadable` 503. The node does not announce the change: it opens the project again at its
-  next look (it watches the file), so a client reads `GET /v1/projects/<project>/tasks` again.
+- **`POST /v1/projects/<project>/task-sources`** takes `{"sources":[{"kind","name"?,"prefix"?,"options"?}]}` (1 to 16;
+  the local one added when it is not in it) and answers as the `GET` does, with what was written. The result is checked
+  as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one
+  prefix) before the file is written, under the lock every writer of the settings takes; the policies of a source are
+  not changed here. It never touches the project's config or
+  its repository. The other settings of the project (where its tasks and pipelines are kept, the limits of its agents,
+  the branch work starts from, sync) are settings of the catalog, changed through `POST /v1/settings`
+  (`docs/settings.md`). Codes: `bad_request` 400, `unknown_project` 404, `settings_invalid` 422, `settings_unusable`
+  422 and `registry_unreadable` 503. The node does not announce the change: it opens the project again at its next look
+  (it watches the file), so a client reads `GET /v1/projects/<project>/tasks` again.
+- **`POST /v1/projects/<project>/serve-start`** takes `{"start":[{"pipeline","engine"?,"match"?}] | null}` (64 rules at
+  most) and answers as the `GET` does. Each rule is checked as the parser of the config reads it and must name a
+  pipeline of the place the project keeps them in, under the settings' lock, before the rules are written. A list,
+  not one value, so not a setting of the catalog. Codes: `bad_request` 400, `unknown_project` 404, `settings_invalid`
+  422 and `registry_unreadable` 503.
 
 **Where a call comes from** is written in its audit line, and decides nothing: the socket is `local`; **this
 machine** is a TCP call whose peer address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), with none of the
@@ -786,7 +929,7 @@ id it does not hold is `404 unknown_project`).
   looks like this machine: its calls are written `device <id> (this machine) ...`. A test pins this
   (`onboard_known_gap_tcp_forward_without_headers_is_local`) and turns red when the gap is closed.
 - Every call, done or refused, is a line of the audit (`local checked a folder`, `local added project <id>`,
-  `local changed the settings of <id>`; `device <id> (this machine) ...` or `device <id> (remote) ...` over TCP; a
+  `local changed the task sources of <id>`; `device <id> (this machine) ...` or `device <id> (remote) ...` over TCP; a
   refusal is `... was refused: <code> (<what>)`, with the call in words, for example `(list engines)`). The path is
   never written there.
 

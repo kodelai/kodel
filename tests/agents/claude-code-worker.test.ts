@@ -231,7 +231,7 @@ describe("task_9pns a background agent with the real claude", () => {
       expect(digest.some((l) => l.startsWith("init ·"))).toBe(true);
 
       // The person approves through the host (what `kodel gate` and the TUI call).
-      await run.decideHuman("approve", "approved");
+      await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
       await run.waitForRest(5_000);
       // task_9pns_live_worker_offer_and_resume
       const sessions = await loadSessions(host, Date.now());

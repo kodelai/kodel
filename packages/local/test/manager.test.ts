@@ -254,7 +254,7 @@ describe("vakc the watch and the inbox over real runs", () => {
     time.onSleep(async (count) => {
       if (count !== 1) return;
       const run = await states.reader().open(states.runs.gate);
-      expect((await run?.decideHuman("approve", "approved"))?.ok).toBe(true);
+      expect((await run?.decideHuman({ node: "approve", attempt: 1 }, "approved"))?.ok).toBe(true);
     });
     const moved = await call(reads, "manager_watch", { cursor: first.cursor, wait_s: 12 });
     expect(moved).toMatchObject({ ok: true, events: [], timed_out: true });

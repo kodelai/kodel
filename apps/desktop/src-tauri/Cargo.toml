@@ -21,6 +21,9 @@ tauri-build = { version = "~2.7.6", features = [] }
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The bytes of a file a person attaches to a chat, and of a picture the node gives back, over the IPC, which carries
+# text (`commands/node_fetch.rs`). Already in the tree through tauri, at this version; MIT OR Apache-2.0.
+base64 = "0.23"
 # Already in the tree through tauri; named here for `process` and `time` (spawning kodel with a timeout) and `net`
 # (the node's unix socket), `macros` for `select!`, `io-util` for the tunnel of a forwarded port (`copy_bidirectional`).
 tokio = { version = "1", features = ["process", "time", "net", "rt", "macros", "io-util"] }

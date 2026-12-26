@@ -72,8 +72,21 @@ export function servedUnderKeys(
   );
 }
 
+/**
+ * The manager's tools that change a project's Queue, its Autostart and its Dispatcher (TASK-NBWQ): served only to a
+ * manager, never to a worker, and under rights of their own in the window's MCP access.
+ */
+export const QUEUE_ACTION_TOOLS: readonly string[] = [
+  "manager_queue_change",
+  "manager_dispatcher_rules",
+];
+
 /** The tools a worker is never given: they decide or act for the person. */
-const NEVER_WORKER: readonly string[] = [...DECISION_TOOLS, ...AGENT_ACTION_TOOLS];
+const NEVER_WORKER: readonly string[] = [
+  ...DECISION_TOOLS,
+  ...AGENT_ACTION_TOOLS,
+  ...QUEUE_ACTION_TOOLS,
+];
 
 /** The task tools (`mcp/task-tools.ts`); a test keeps the list equal to the registry for every adapter profile. */
 export const TASK_TOOL_NAMES: readonly string[] = [
@@ -111,6 +124,8 @@ export const MANAGER_TOOL_NAMES: readonly string[] = [
   "manager_watch",
   "manager_sessions",
   "manager_session_log",
+  "manager_queue",
+  ...QUEUE_ACTION_TOOLS,
   ...WORKSPACE_TOOL_NAMES,
 ];
 
@@ -157,6 +172,7 @@ export const ROLE_TOOLS: Readonly<Record<ServerRole, readonly string[]>> = {
     "pipeline_ask",
     "pipeline_propose_change",
     "pipeline_propose_plugin",
+    "pipeline_skill_read",
     ...ATTACHMENT_TOOL_NAMES,
     ...CODE_TOOL_NAMES,
     "task_get",
@@ -275,7 +291,11 @@ export function resolveToolSet(input: {
   if (input.role === "worker") wanted = worker;
   else if (input.role === "manager") wanted = manager;
   else {
-    wanted = [...new Set([...worker, ...manager])];
+    // The Queue's changes are served only to a server with the manager's role (TASK-NBWQ): a server with no role (a
+    // project's `.mcp.json`) is what any agent of the project gets.
+    wanted = [...new Set([...worker, ...manager])].filter(
+      (name) => !QUEUE_ACTION_TOOLS.includes(name),
+    );
     for (const role of SERVER_ROLES) {
       for (const name of overrides[role]?.remove ?? []) {
         if (wanted.includes(name)) {
@@ -326,3 +346,54 @@ export function resolveToolSet(input: {
   }
   return { names, unapplied };
 }
+
+/** The tools a session of an automation has besides its role's (`docs/automations.md`). */
+export const AUTOMATION_TOOLS = [
+  "automation_finish",
+  "artifact_write",
+  "artifact_list",
+  "artifact_read",
+] as const;
+
+/**
+ * All that a manager started by an automation is served, whatever `decisions.agent` allows: nobody is in its chat to
+ * ask for more. It reads, works with tasks and proposes; a tool that starts, stops, decides, runs a command, changes a
+ * queue or publishes outside is not here, and a new tool is not either until it is named.
+ */
+export const AUTOMATION_MANAGER_TOOLS: readonly string[] = [
+  "manager_projects",
+  "manager_inbox",
+  "manager_run_report",
+  "manager_gate_changes",
+  "manager_serve_status",
+  "manager_agents",
+  "manager_agent_log",
+  "manager_sessions",
+  "manager_session_log",
+  "manager_queue",
+  "manager_workspaces",
+  "manager_files",
+  "manager_file_read",
+  "manager_file_search",
+  "manager_git_log",
+  "manager_git_diff",
+  "manager_git_show",
+  ...HISTORY,
+  "pipeline_list",
+  "pipeline_resolve",
+  "pipeline_docs",
+  "pipeline_attachment_read",
+  "pipeline_attachment_list",
+  "skill_read",
+  "settings_docs",
+  "settings_get",
+  "task_schema",
+  "task_list",
+  "task_get",
+  "task_create",
+  "task_update",
+  "pipeline_propose_change",
+  "manager_propose_plugin",
+  "skill_propose_change",
+  "settings_propose_change",
+];

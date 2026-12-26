@@ -34,9 +34,9 @@ describe("the main window", () => {
     expect(error).not.toBe("allowed");
   });
 
-  it("sets the waiting count of the tray", async () => {
-    expect(await call("tray_set_waiting", { count: 2 })).toBe("ok");
-    expect(await call("tray_set_waiting", { count: 0 })).toBe("ok");
+  it("leaves the waiting count of the tray to the app", async () => {
+    // The app counts what waits on every node itself (node/watch.rs); a page has no command to set it.
+    expect(await call("tray_set_waiting", { count: 2 })).toContain("not allowed");
   });
 
   it("refuses a notification without a title", async () => {

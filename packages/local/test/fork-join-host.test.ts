@@ -322,8 +322,18 @@ describe("t40 repair in a fork on the host", () => {
     });
     expect(accepted.ok).toBe(true);
     await run.completeStep("plan", 1);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const open = await run.state();
+    // the command of `c` has ended: while it stands there, the restore is refused for that reason instead
+    const deadline = Date.now() + 10_000;
+    let open = await run.state();
+    while (
+      open.forks?.f1 === undefined ||
+      !open.active.some((v) => v.node === "b") ||
+      open.active.some((v) => v.node === "c")
+    ) {
+      if (Date.now() > deadline) throw new Error("the command of c did not end");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      open = await run.state();
+    }
     expect(open.forks?.f1?.branches).toEqual(["a", "b", "c"]);
     expect(open.active.map((v) => v.node)).toContain("b");
 

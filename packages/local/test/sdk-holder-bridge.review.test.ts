@@ -5,9 +5,11 @@
  * binds nothing and a bridge the test stands in for; the engine's program is a real `sleep`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { decodeEvents } from "@kodel-ai/pipeline-core";
 import { FakeEngineAdapter } from "../../testkit/src/fake-engine-adapter";
+import { ChatFileStore } from "../src/chat-files";
 import { type HolderInput, runHolder } from "../src/session-holder";
 import { readStatus } from "../src/session-records";
 import type {
@@ -81,7 +83,11 @@ function bridgeOf(fail = false): Bridge {
   return b;
 }
 
-function start(engine: SpyEngine, bridge: Bridge | undefined) {
+function start(
+  engine: SpyEngine,
+  bridge: Bridge | undefined,
+  more: Partial<NonNullable<HolderInput["sdk"]>> = {},
+) {
   const lines: string[] = [];
   const signals: (() => void)[] = [];
   const bind: SocketBinder = async (list) => {
@@ -108,6 +114,7 @@ function start(engine: SpyEngine, bridge: Bridge | undefined) {
       permissions: "dontAsk",
       prompt: "go",
       mcp: { argv: ["kodel", "mcp", "--role", "worker"], env: { KODEL_STATE_DIR: "/state" } },
+      ...more,
     },
     socket: { runDir: join(base, "run"), uid, checkoutKey: "abcdef012345", id: ID },
     timeoutMs: 60_000,
@@ -195,5 +202,37 @@ describe("review the MCP endpoint of an sdk session", () => {
     expect(world.lines.join("\n")).toContain("HOLDER_BOOT_FAILED:no such engine here");
     expect(engine.started?.mcp?.token).toBe(TOKEN);
     expect(bridge.closed).toBe(1);
+  });
+
+  test("wsbr_a_file_a_plugin_shows_is_kept_with_the_chat_and_put_in_the_feed", async () => {
+    const engine = new SpyEngine();
+    const bridge = bridgeOf();
+    const root = join(base, "chat-files");
+    const world = start(engine, bridge, { agent_files: { root, wid: "w1" } });
+    await eventually(() => world.lines.includes("ready"));
+    // A one-pixel PNG, as a browser's screenshot comes.
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    bridge.asked[0]?.onFile?.({ plugin: "browser", name: "page.png", bytes: png });
+    const shared = () => {
+      const read = decodeEvents(readFileSync(join(dir, "events.jsonl"), "utf8"));
+      return read.ok ? read.events.find((e) => e.type === "files.shared") : undefined;
+    };
+    await eventually(() => shared() !== undefined);
+    const event = shared();
+    if (event?.type !== "files.shared") throw new Error("no files.shared");
+    expect(event.from).toBe("browser");
+    expect(event.files[0]).toMatchObject({ name: "page.png", mime: "image/png", kind: "image" });
+    // The node serves it as the session's, by its id: what the window opens and saves.
+    const kept = await new ChatFileStore({ root }).content(
+      { kind: "agent", wid: "w1" },
+      event.files[0]?.id ?? "",
+    );
+    expect(kept?.mime).toBe("image/png");
+    expect(kept?.bytes.equals(Buffer.from(png, "base64"))).toBe(true);
+    // A message that is not a file of a plugin is dropped.
+    bridge.asked[0]?.onFile?.({ plugin: 1, name: "x", bytes: "" });
+    world.signal();
+    await world.done;
   });
 });

@@ -1,0 +1,70 @@
+{
+  "v": 1,
+  "plugin": "jira",
+  "source": {
+    "from": "git:https://github.com/acme/kodel-jira#3f9c2b7e1d0a4c5b6e7f8091a2b3c4d5e6f70812",
+    "ref": "v1.2.0"
+  },
+  "trust": {
+    "trusted_at": "2026-12-18T10:00:00.000Z",
+    "via": {
+      "kind": "device",
+      "device": "d_1"
+    },
+    "version": "1.2.0",
+    "hashes": {
+      "tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "manifest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "config": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "off": ["network:api.example.com"],
+  "options": {
+    "url": "https://acme.atlassian.net"
+  },
+  "connector": {
+    "name": "jira",
+    "title": "Jira",
+    "timeout_s": 120,
+    "log": "args_off",
+    "allow": ["search_*", "get_*"]
+  },
+  "projects": {
+    "checkouts/0a1b2c3d4e5f": {
+      "parts": {
+        "tasks": {
+          "on": false,
+          "reason": "the plugin came from /Users/me/jira (1.1.0) here; turn it on to use git:https://github.com/acme/kodel-jira#3f9c2b7e1d0a4c5b6e7f8091a2b3c4d5e6f70812"
+        }
+      }
+    },
+    "projects/p_8k2": {
+      "parts": {
+        "tasks": {
+          "on": true
+        },
+        "tools": {
+          "on": true,
+          "allow": ["search_*"]
+        },
+        "steps": {
+          "on": false,
+          "reason": "the plugin was 1.1.0 here; turn it on to move to 1.2.0"
+        },
+        "code": {
+          "on": false,
+          "reason": "not trusted"
+        }
+      },
+      "options": {
+        "space": "ENG"
+      },
+      "config": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  },
+  "migrated": {
+    "at": "2026-12-18T09:00:00.000Z",
+    "from": ["tasks:checkouts/0a1b2c3d4e5f", "tasks:projects/p_8k2", "connector:jira"],
+    "secrets_merged": "2026-12-18T09:00:01.000Z"
+  }
+}

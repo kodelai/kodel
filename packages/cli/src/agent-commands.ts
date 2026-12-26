@@ -42,6 +42,8 @@ import {
   runAttachClient,
   terminalSizeOf,
 } from "./attach-client";
+import { BUILD_TEXT } from "./build-info";
+import { forgetSessionFiles } from "./chat-files-send";
 import type { Exec } from "./claude-worker";
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
@@ -363,10 +365,10 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
     : state === "exited";
   // A print worker never waits alive: a stop of one found it at work, like any other kill.
   if (mayHaveWaited && entry.status.stoppedVia === "manager" && stoppedByPerson(entry.status)) {
-    return `${head} that a manager stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision. kodel agent start --resume does not continue it`;
+    return `${head} that a manager stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision; if the run still works a step, Restart agent in the run's window starts it again there. kodel agent start --resume does not continue it`;
   }
   if (mayHaveWaited && staysAtWait && stoppedByPerson(entry.status)) {
-    return `${head} that you stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision`;
+    return `${head} that you stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision; if the run still works a step, Restart agent in the run's window starts it again there`;
   }
   return mayHaveWaited
     ? `${head}: if it ended at a wait and the run still goes, kodel daemon or s in kodel tui resumes it after your decision`
@@ -479,6 +481,8 @@ export function pipesAdapter(options: {
     ...(options.environment === undefined ? {} : { baseEnv: options.environment }),
     holder: { exec: launcher.exec, args: [...launcher.args, "session-holder", "holder"] },
     intermediate: { exec: launcher.exec, args: [...launcher.args, "session-holder"] },
+    // Kept in the status record of every session it starts: a node on another build tells the agent runs an older one (F35).
+    build: BUILD_TEXT,
     ...(options.rules === undefined ? {} : { rules: options.rules }),
     ...(options.bootTimeoutMs === undefined ? {} : { bootTimeoutMs: options.bootTimeoutMs }),
     // The starter's side of "can a terminal session run here"; the holder checks again when it loads the module.
@@ -851,7 +855,17 @@ export function registerAgentCommands(
         ctx.out(`${plain(line)}\n`);
       }
       await ctx.mustConfirm(`Remove agent ${plain(targetLabel(target))}?`);
+      const gone = (await all.list()).find((r) => r.id === id);
       await guard(() => all.remove(id));
+      // A list that cannot be read, or still names the removed record, never takes files of a conversation that goes on.
+      const left = await all.list().catch(() => undefined);
+      if (left !== undefined) {
+        await forgetSessionFiles(
+          resolveBase(ctx.environment),
+          gone,
+          left.filter((r) => r.id !== id),
+        );
+      }
       ctx.out(`${plain(id)}: removed\n`);
     });
 

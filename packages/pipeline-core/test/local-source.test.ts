@@ -88,8 +88,9 @@ describe("lsok the source of a person's decision in the journal", () => {
     gate.send({
       type: "human_decided",
       node: "plan-approval",
+      attempt: 1,
       decision: "approved",
-      source: "local",
+      source: { via: "local" },
     });
     expect(last(gate.journal, "gate_decided")).toMatchObject({
       decision: "approved",
@@ -100,7 +101,7 @@ describe("lsok the source of a person's decision in the journal", () => {
 
     const cancel = host(feature, passAll);
     cancel.send(START);
-    cancel.send({ type: "cancel", reason: "a duplicate", source: "local" });
+    cancel.send({ type: "cancel", reason: "a duplicate", source: { via: "local" } });
     expect(last(cancel.journal, "run_finished")).toMatchObject({
       status: "canceled",
       decided_via: "local",
@@ -108,16 +109,16 @@ describe("lsok the source of a person's decision in the journal", () => {
 
     const paused = host(feature, failBuild);
     paused.send(START);
-    paused.send({ type: "human_decided", node: "plan-approval", decision: "approved" });
+    paused.send({ type: "human_decided", node: "plan-approval", attempt: 1, decision: "approved" });
     expect(paused.state().pauses.length).toBeGreaterThan(0);
-    paused.send({ type: "resume", source: "local" });
+    paused.send({ type: "resume", source: { via: "local" } });
     expect(last(paused.journal, "run_resumed")).toMatchObject({ decided_via: "local" });
   });
 
   test("lsok_a_decision_without_the_source_has_no_mark", () => {
     const gate = host(feature, passAll);
     gate.send(START);
-    gate.send({ type: "human_decided", node: "plan-approval", decision: "approved" });
+    gate.send({ type: "human_decided", node: "plan-approval", attempt: 1, decision: "approved" });
     expect(last(gate.journal, "gate_decided")).not.toHaveProperty("decided_via");
   });
 
@@ -127,9 +128,10 @@ describe("lsok the source of a person's decision in the journal", () => {
     gate.send({
       type: "human_decided",
       node: "plan-approval",
+      attempt: 1,
       decision: "approved",
       byAgent: { instruction: "approve it", viaManager: true },
-      source: "local",
+      source: { via: "local" },
     });
     expect(last(gate.journal, "gate_decided")).toMatchObject({
       decided_by: "agent",
@@ -143,15 +145,23 @@ describe("lsok the source of a person's decision in the journal", () => {
     run.send({
       type: "human_decided",
       node: "plan-approval",
+      attempt: 1,
       decision: "approved",
-      source: "local",
+      source: { via: "local" },
     });
     const stripped = run.journal.map((r) => {
       const { decided_via: _via, ...rest } = r;
       return rest as JournalRecord;
     });
     expect(stripped).not.toEqual(run.journal);
-    // A report that reads the decisions of the agent sees none either way.
-    expect(summarizeRun(run.state(), stripped)).toEqual(summarizeRun(run.state(), run.journal));
+    // A report that reads the decisions of the agent sees none either way; it only says who decided.
+    const marked = summarizeRun(run.state(), run.journal);
+    const plain = summarizeRun(run.state(), stripped);
+    const decisionOf = (report: typeof marked) =>
+      report.nodes.find((n) => n.node === "plan-approval")?.attempts[0]?.decision;
+    expect(decisionOf(marked)?.by).toBe("person via local");
+    expect(decisionOf(plain)?.by).toBe("person");
+    expect({ ...plain, nodes: [] }).toEqual({ ...marked, nodes: [] });
+    expect(plain.agent_decisions).toEqual(marked.agent_decisions);
   });
 });

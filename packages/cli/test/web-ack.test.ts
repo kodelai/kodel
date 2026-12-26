@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DecidedVia, Decision, RunState } from "@kodel-ai/pipeline-core";
+import type { Decider, Decision, RunState } from "@kodel-ai/pipeline-core";
 import { type AckSource, handEditApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import {
@@ -50,7 +50,7 @@ const bodyOf = (r: WebResponse) => JSON.parse(String(r.body)) as Record<string, 
 
 /** Runs as `kodel ack` reads them: their state, whether it is as kodel wrote it, and what accepting it wrote. */
 function fakeRuns() {
-  const accepted: { runId: string; note?: string; source?: DecidedVia }[] = [];
+  const accepted: { runId: string; note?: string; source?: Decider }[] = [];
   const runs = new Map<
     string,
     { status: RunState["status"]; modified: boolean; note?: string; unreadable?: boolean }
@@ -73,7 +73,7 @@ function fakeRuns() {
           } as unknown as RunState;
         },
         integrityStatus: async () => (run.modified ? "modified" : "ok"),
-        acknowledge: async (note?: string, source?: DecidedVia): Promise<Decision> => {
+        acknowledge: async (note?: string, source?: Decider): Promise<Decision> => {
           accepted.push({
             runId,
             ...(note === undefined ? {} : { note }),
@@ -155,7 +155,9 @@ describe("e2e_ux_17 a state changed outside kodel, accepted from the web UI", ()
     const flow3 = bodyOf(await look(cookie, "r_hand")).flow;
     const done = await ack(cookie, "r_hand", flow3, "fixed the step by hand");
     expect(done.status).toBe(200);
-    expect(accepted).toEqual([{ runId: "r_hand", note: "fixed the step by hand" }]);
+    expect(accepted).toMatchObject([
+      { runId: "r_hand", note: "fixed the step by hand", source: { via: "web" } },
+    ]);
     expect(audit.some((l) => l.includes("ack r_hand") && l.includes("written"))).toBe(true);
     const again = await ack(cookie, "r_hand", flow3);
     expect(bodyOf(again).code).toBe("not_checked");
@@ -178,7 +180,7 @@ describe("e2e_ux_17 a state changed outside kodel, accepted from the web UI", ()
     const again = bodyOf(await look(cookie, "r_hand")) as { flow: number; look: { state: string } };
     expect(again.look.state).toContain("after the look");
     expect((await ack(cookie, "r_hand", again.flow)).status).toBe(200);
-    expect(accepted).toEqual([{ runId: "r_hand" }]);
+    expect(accepted).toMatchObject([{ runId: "r_hand", source: { via: "web" } }]);
   });
 
   test("review_ack_a_state_that_no_longer_reads_after_the_look_is_not_accepted", async () => {

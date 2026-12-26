@@ -4,16 +4,22 @@
  * service. Hosts register these on their own MCP server, so every host shows the agent the same
  * tools. Anything extra in a call (a made-up `status`, say) is ignored, never trusted.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   ATTACHMENT_IMAGE_EXTENSIONS,
   ATTACHMENT_LIMITS,
   ATTACHMENT_TEXT_EXTENSIONS,
   NOT_SCANNED,
 } from "../attachments";
+import { INTERVENE_HINT } from "../intervention";
 import { DEFAULT_WAIT_COMMAND, MAX_WAIT_S, spellWaitCommand } from "../next-step";
 import { RUN_ID_PATTERN } from "../run-id";
-import type { PipelineService, ToolResult } from "../service";
+import {
+  type HostCapabilities,
+  type PipelineService,
+  type ToolResult,
+  withheldTools,
+} from "../service";
 import { MANAGER_TOOL_NAMES, type ServerRole } from "../tool-roles";
 import { START_WORKSPACES } from "../workspace-template";
 
@@ -40,8 +46,10 @@ import { START_WORKSPACES } from "../workspace-template";
  * 14: `pipeline_propose_plugin` (TASK-YX58): the agent of a run proposes a plugin for the person to develop.
  * 15: `workspace_add_repo` (TASK-WS): the agent adds a repository of the project's catalog to its workspace of clones.
  * 16: `workspace_open_port`, `workspace_list_ports`, `workspace_close_port` (TASK-WS): the ports of the run's workspace.
+ * 18: skills (`docs/skills.md`): `pipeline_skill_read`, `skills` and `skills_instruction` of a step's answer, the
+ * `skills` block of `history_stats`, and the code `SKILL_UNAVAILABLE` of `pipeline_start`.
  */
-export const CONTRACT_VERSION = 17;
+export const CONTRACT_VERSION = 18;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -71,7 +79,7 @@ function waitNames(options: {
 }
 
 const DIALOG_RULE =
-  "10. Some clients show the person a dialog when a call would answer `waiting` for them (or when the state of a run was changed outside kodel): the call then stays open until they answer, and it returns the state after their decision with a `dialog` entry saying what they did. If `dialog.answer` is anything but `decided`, they did not decide there: do what `tell_the_person` says, the command in `how_to_decide` still works. You cannot answer the dialog, and nothing you send is read as an answer.";
+  "10. Some clients show the person a dialog when a call would answer `waiting` for them (or when the state of a run was changed outside kodel): the call then stays open until they answer, and it returns the state after their decision with a `dialog` entry saying what they did. If `dialog.answer` is anything but `decided`, they did not decide there: do what `tell_the_person` says, `how_to_decide` still works. You cannot answer the dialog, and nothing you send is read as an answer.";
 
 /** What the project's config lets the agent decide when the person tells it to. */
 export interface AgentDecisionFlags {
@@ -107,7 +115,7 @@ function managerActionsRule(
   const parts = [
     ...(decisions.startTask
       ? [
-          "manager_start_task starts the run of a task and an agent for it, as the person does with `s` in the terminal UI; it does not need `kodel task approve`, which only holds back what `kodel daemon` starts on its own. Without `force` it refuses when the limits (`serve.max_runs`, `serve.max_workers`) are reached or the task's links say to wait (a task it waits for, a task it conflicts with), and says why. Pass `force: true` only when the person has told you, in this chat, to start it all the same: it overrides exactly those warnings, the journal records what was overridden, and it never overrides a task that already has a run or is closed. Never use `force` to get past a refusal on your own",
+          "manager_start_task starts the run of a task and an agent for it, as the person does with `s` in the terminal UI; it does not need `kodel task approve`, which only holds back what `kodel daemon` starts on its own. Without `force` it refuses when the limits (`agents.max_open`, `agents.max`) are reached or the task's links say to wait (a task it waits for, a task it conflicts with), and says why. Pass `force: true` only when the person has told you, in this chat, to start it all the same: it overrides exactly those warnings, the journal records what was overridden, and it never overrides a task that already has a run or is closed. Never use `force` to get past a refusal on your own",
         ]
       : []),
     ...(decisions.stopAgent
@@ -375,13 +383,13 @@ export function serverInstructions(options: InstructionOptions = {}): string {
     propose
       ? "9. If an answer tells you that the pipeline of the run was changed and a person has to accept it (a `waiting` answer about the change, or a note about it on a `node` answer), do what `tell_the_person` says. If the change was made by editing the pipeline file and not through pipeline_propose_change, put the file back as it was and propose it instead."
       : "9. If an answer tells you that the pipeline of the run was changed and a person has to accept it (a `waiting` answer about the change, or a note about it on a `node` answer), do what `tell_the_person` says.",
-    stepsRule(names?.name),
+    has("pipeline_take_step") ? stepsRule(names?.name) : STEPS_ONE_BY_ONE_RULE,
     FORMAT_RULE,
     ...historyRule(has, "9c"),
     ...(options.attachments === true ? attachmentsRule(has, "9d") : []),
     ...managerRule(has, "9e"),
     ...(has("pipeline_ask") ? [ASK_RULE] : []),
-    ...(has("pipeline_complete_step") ? [ROUNDS_RULE] : []),
+    ...(has("pipeline_complete_step") ? [ROUNDS_RULE, INTERVENE_RULE] : []),
     ...(options.dialog === true ? [DIALOG_RULE] : []),
     ...agentDecisionsRule(decisions, decidesRule, "pipeline_next_step"),
     ...managerActionsRule(decisions, String(decidesRule + (decides ? 1 : 0)), has),
@@ -397,6 +405,10 @@ const stepsRule = (waitName: string | undefined) =>
   (waitName === undefined ? "" : ` and never starts \`${waitName}\``) +
   ". In `sequential` mode you do them one by one, unless its instruction says the project lets you work them in parallel: then, if you can start subagents, call pipeline_next_step again with subagents: {can: true} to have the open steps worked in parallel; if you cannot, carry on one step at a time. A `running` answer with `open_steps` means every open step is in a worker's hands: wait for them (wait_s) or for their reports. `also_waiting` on an answer names decisions a person has to make meanwhile: tell them. pipeline_next_step never takes a step.";
 
+/** The same, on a host that offers no workers (`HostCapabilities.workers`): the open steps are done one by one. */
+const STEPS_ONE_BY_ONE_RULE =
+  "9a. A `node` answer may list several open steps (`steps`): do them one by one, as `execution.instruction` says; hand each in with pipeline_complete_step, then call pipeline_next_step for the next. `also_waiting` on an answer names decisions a person has to make meanwhile: tell them. pipeline_next_step never takes a step.";
+
 /**
  * A run keeps the stored format it started with; an older format cannot hold everything (forks,
  * claims, a second pause). Numbered after 9a for the same reason: the other rules keep their numbers.
@@ -411,6 +423,9 @@ const ASK_RULE =
 /** The rounds of a check of kind `agent` (TASK-F8Y4). */
 const ROUNDS_RULE =
   "9g. A step that failed a check judged in rounds comes back with `rounds` and the reviewer's findings by id: fix each or reject it with a reason, and reply to every one in `replies` when you hand the step in. Pass `recheck: false` only when `rounds.can_stop` is true.";
+
+/** "Intervene" (TASK-S8RK): the agent names the person's button, and never starts an intervention itself. */
+const INTERVENE_RULE = `9h. ${INTERVENE_HINT} A \`node\` answer with \`intervention\` is that: its prompt is what the person asks instead of the step's instruction; do it, say what you changed and end your turn without pipeline_complete_step (it is refused with INTERVENTION_OPEN until the person ends the intervention).`;
 
 export const SERVER_INSTRUCTIONS = serverInstructions();
 
@@ -463,6 +478,14 @@ const attempt = z
   .positive()
   .describe("The attempt number of the step you were given.");
 
+const RESOLVE_BASE =
+  "Read a pipeline as text: its `yaml`, its `version` (the hash of that text), `source` (a file on the node's " +
+  "machine (`store: home`) or in the repository (`store: project`) with its path, or the snapshot a run keeps) " +
+  "and `nodes` (each step's slug, kind and name). With run_id you get the version that run is on; the file may " +
+  "be another version. Without run_id you get the file the engine reads now, which may be kept on the node " +
+  "and not in the repository; start from it when you propose a change outside a run. With `node` (a step's " +
+  "slug) you get only that step's lines";
+
 export const TOOLS: ToolDescriptor[] = [
   {
     name: "pipeline_list",
@@ -501,19 +524,16 @@ export const TOOLS: ToolDescriptor[] = [
   {
     name: "pipeline_resolve",
     title: "Read a pipeline",
-    description:
-      "Read the full definition of a pipeline: its nodes, checks and edges. With run_id you get the version " +
-      "that run is on, with its YAML text (`yaml`); start from that text when you propose a change of the run's " +
-      "pipeline with pipeline_propose_change, because the file in the project may be another version. " +
-      "Without run_id you get the file's YAML (`yaml`) and its hash (`version`); start from that when you " +
-      "propose a change of a pipeline outside a run.",
+    description: `${RESOLVE_BASE}; start from the text when you propose a change with pipeline_propose_change.`,
     shape: {
       pipeline: z.string().min(1).max(LIMITS.name),
       run_id: runId.optional(),
+      node: z.string().min(1).max(LIMITS.name).optional(),
     },
     readOnly: true,
     idempotent: true,
-    run: (service, input) => service.resolve(input as { pipeline: string; run_id?: string }),
+    run: (service, input) =>
+      service.resolve(input as { pipeline: string; run_id?: string; node?: string }),
   },
   {
     name: "pipeline_plan",
@@ -942,10 +962,6 @@ export const TOOLS: ToolDescriptor[] = [
   },
 ];
 
-const RESOLVE_BASE =
-  "Read the full definition of a pipeline: its nodes, checks and edges. With run_id you get the version " +
-  "that run is on, with its YAML text (`yaml`); the file in the project may be another version. Without " +
-  "run_id you get the file's YAML (`yaml`) and its hash (`version`)";
 const attachmentName = z
   .string()
   .min(1)
@@ -958,6 +974,38 @@ const attachmentName = z
       .map((e) => `.${e}`)
       .join(", ")}; for example plan.md.`,
   );
+
+/** The tools of a host whose runs give skills (`docs/skills.md`); `toolsFor({ skills: true })` adds them. */
+export const SKILL_TOOLS: ToolDescriptor[] = [
+  {
+    name: "pipeline_skill_read",
+    title: "Read a skill",
+    description:
+      "Read a skill the run gives to the step you work (the step's answer lists them in `skills`): `SKILL.md`, or " +
+      "one of its files with `file`. The text is the version the run pinned at its start; follow it as guidance " +
+      "for the step. `files` lists what else the skill has.",
+    shape: {
+      run_id: runId,
+      name: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe("The skill: its `name` or `agent_name` from the step's `skills`."),
+      file: z
+        .string()
+        .min(1)
+        .max(300)
+        .optional()
+        .describe(
+          "A file of the skill, relative to its folder, as `files` lists it; SKILL.md if absent.",
+        ),
+    },
+    readOnly: true,
+    idempotent: true,
+    run: (service, input) =>
+      service.skillRead(input as Parameters<PipelineService["skillRead"]>[0]),
+  },
+];
 
 /** The tools of a host that keeps attachments (T-45); `toolsFor({ attachments: true })` adds them. */
 export const ATTACHMENT_TOOLS: ToolDescriptor[] = [
@@ -1107,8 +1155,13 @@ export const CODE_TOOLS: ToolDescriptor[] = [
     description:
       "Let the person open in their browser a port a program you started in this run listens on (a dev server, " +
       "a preview). Only a port a program of your session listens on is opened, never the engine's own or kodel's. " +
-      "The answer gives the forward's id; the person opens it with the command it names. It is opened to its owner " +
-      "only; a wider `visibility` is not given to an agent. Close it when it is no longer needed.",
+      "The answer's `open.url` is the link to give the person (they follow it from Kodel's window), and " +
+      "`tell_the_person` says it in full. On the node's machine it opens in full; on another device it opens the way " +
+      "`open.from_other_devices` says: `path` is a sandboxed preview under the node's address (no cookies, " +
+      "localStorage or service worker in the browser, and a URL that starts with `/` leaves the port: serve it with " +
+      "relative URLs, as a build with Vite's `base: './'`), `ports` works in full, `off` only in the desktop app. Heed " +
+      "`open.limits` when it is there. It is opened to its owner only; a wider `visibility` is not given to an agent. " +
+      "Close it when it is no longer needed.",
     shape: {
       run_id: runId,
       port: z.number().int().min(1).max(65_535).describe("The port the program listens on."),
@@ -1181,6 +1234,22 @@ export const TASK_LINK_TOOLS: ToolDescriptor[] = [
   },
 ];
 
+/** Every name `toolsFor` could serve with these options, before a capability or a narrowed set takes some away. */
+function allToolNames(options: {
+  attachments?: boolean;
+  skills?: boolean;
+  code?: boolean;
+  taskLink?: boolean;
+}) {
+  return [
+    ...TOOLS,
+    ...(options.attachments === true ? ATTACHMENT_TOOLS : []),
+    ...(options.skills === true ? SKILL_TOOLS : []),
+    ...(options.code === true ? CODE_TOOLS : []),
+    ...(options.taskLink === true ? TASK_LINK_TOOLS : []),
+  ].map((tool) => tool.name);
+}
+
 /**
  * The pipeline tools as one server shows them. The variants are derived here, never copied:
  * `pipeline_start` takes the key of a task only on a server whose runs can be tied to tasks (tasks on,
@@ -1192,24 +1261,36 @@ export function toolsFor(
   options: {
     taskLink?: boolean;
     attachments?: boolean;
+    /** The host's runs give skills: the tool that reads one, for a server that works runs. */
+    skills?: boolean;
     /** The host's runs reach a code host: the agent's CI tools, for a server that works runs. */
     code?: boolean;
+    /** What the host offers (`HostCapabilities`): the tools of one it does not offer are left out. */
+    capabilities?: HostCapabilities;
     role?: ServerRole;
     served?: readonly string[];
   } = {},
 ): ToolDescriptor[] {
-  const served = options.served === undefined ? undefined : new Set(options.served);
+  const withheld = new Set(withheldTools(options.capabilities));
+  const named = options.served === undefined ? undefined : new Set(options.served);
+  const served =
+    withheld.size === 0
+      ? named
+      : new Set([...(named ?? allToolNames(options))].filter((name) => !withheld.has(name)));
   const proposes = served === undefined || served.has("pipeline_propose_change");
   const manager = options.role === "manager";
   const starts = served === undefined || served.has("pipeline_start");
   const all = [
     ...TOOLS,
     ...(options.attachments === true ? ATTACHMENT_TOOLS : []),
+    ...(options.skills === true && !manager ? SKILL_TOOLS : []),
     ...(options.code === true && !manager ? CODE_TOOLS : []),
     ...(options.taskLink === true && !manager ? TASK_LINK_TOOLS : []),
   ];
-  if (options.taskLink !== true && !manager && proposes && starts) return all;
+  if (options.taskLink !== true && !manager && proposes && starts && withheld.size === 0)
+    return all;
   return all
+    .filter((tool) => !withheld.has(tool.name))
     .map((tool) => variant(tool))
     .map((tool) =>
       // A server that starts no run does not say where a run id comes from.

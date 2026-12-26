@@ -4,7 +4,7 @@
  * every tracker alike; a plugin takes no part in it. A task it does not take stays in the backlog: a person still
  * starts it by hand. It comes on top of the approval rule (`needsApproval`), never in place of it.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import { TASK_LIMITS } from "./tasks";
 

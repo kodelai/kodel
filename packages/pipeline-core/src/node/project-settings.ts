@@ -10,10 +10,11 @@
  */
 
 import { stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
 import { type ProjectIdentity, parseProjectIdentity } from "../project";
+import type { SkillSourceKind } from "../skills";
 import {
   checkConditions,
   checkOrder,
@@ -24,6 +25,13 @@ import {
 } from "../tasks";
 
 export const PROJECT_SETTINGS_VERSION = 3;
+/**
+ * The version of a file whose plugin sources live in the plugins' records (TASK-Y5R7, task 6): a source `plugin:<id>`
+ * names its plugin and keeps its name, prefix, selection and policies, never its code (`from`) or its options. Only a
+ * file the migration or a person's command of a newer kodel touched is of this version; an older kodel refuses it
+ * with "upgrade kodel" instead of losing the plugin.
+ */
+export const PROJECT_SETTINGS_RECORD_VERSION = 4;
 export const PROJECT_SETTINGS_FILE = "settings.yaml";
 
 /** Where the files of the `local` task adapter are kept: under the state base, or in the project's `.kodel`. */
@@ -136,16 +144,26 @@ export const AGENT_LIMIT_MAX = 64;
 export interface ProjectAgentLimits {
   /**
    * The cap of the project's agents at work at once (runs' agents and sessions started by hand), on top of the
-   * executor's `max_agents`; absent: only the executor's limit holds.
+   * executor's `max_agents`. Absent: the node starts and resumes at most `DEFAULT_RUN_AGENTS` agents of runs, and the
+   * sessions a person started by hand do not count against it (TASK-NBWQ).
    */
   max?: number;
-  /** Open runs of the project that have an agent, waiting ones too: how many gates may pile up. Default 1. */
-  max_runs: number;
+  /**
+   * Open runs of the project, at work (Running) and waiting for the person (a gate, a pause, a question) together: no
+   * new task starts while this many are open. Default 2: one at work and one that waits (TASK-NBWQ).
+   */
+  max_open: number;
   /** Steps of one fork held at once by the subagents of one session (`pipeline_take_step`). Default 8. */
   max_parallel: number;
 }
 
-export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = { max_runs: 1, max_parallel: 8 };
+export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = {
+  max_open: 2,
+  max_parallel: 8,
+};
+
+/** Agents of runs at work at once when `agents.max` is not set (TASK-NBWQ). */
+export const DEFAULT_RUN_AGENTS = 1;
 
 export interface PipelineSettings {
   /**
@@ -154,6 +172,24 @@ export interface PipelineSettings {
    * else the state base.
    */
   store?: PipelineStore;
+}
+
+/**
+ * The skills of the project (`docs/skills.md`): where its own are kept, which source wins a name two give, which
+ * skills the person turned off, and whether the agents of worker sessions keep the engine's built-in skills and the
+ * person's own (both on). The person's: under the state base, out of an agent's reach.
+ */
+export interface SkillSettings {
+  /** Where the project's own skills are kept; absent: found, as the pipelines' place is. */
+  store?: PipelineStore;
+  /** The order of the sources when two give one name; absent: project, node, plugin, kodel. */
+  precedence?: SkillSourceKind[];
+  /** References of skills no agent of the project is given. */
+  disabled?: string[];
+  /** Whether worker sessions keep the skills their engine ships (`/review` of claude, the system skills of codex). */
+  engine_builtin: boolean;
+  /** Whether worker sessions keep the person's own skills (`~/.claude/skills`, the repository's `.claude/skills`). */
+  personal: boolean;
 }
 
 /** The bounds of `sync.interval_s`. */
@@ -177,6 +213,7 @@ export interface ProjectSettings {
   tasks: TaskSettings;
   agents: ProjectAgentLimits;
   pipelines: PipelineSettings;
+  skills: SkillSettings;
   sync: SyncSettings;
   /**
    * The connectors of the node's catalog this project's agents may call, each with its masks (every approved tool
@@ -194,6 +231,7 @@ export const defaultProjectSettings = (): ProjectSettings => ({
   },
   agents: { ...DEFAULT_AGENT_LIMITS },
   pipelines: {},
+  skills: { engine_builtin: true, personal: true },
   sync: { enabled: false, interval_s: DEFAULT_SYNC_INTERVAL_S },
 });
 
@@ -270,7 +308,10 @@ const sourceSchema = z
 
 const settingsSchema = z
   .object({
-    version: z.literal(PROJECT_SETTINGS_VERSION),
+    version: z.union([
+      z.literal(PROJECT_SETTINGS_VERSION),
+      z.literal(PROJECT_SETTINGS_RECORD_VERSION),
+    ]),
     // read apart, by the codec of the identity, so a refusal names its key the same way everywhere
     project: z.unknown().optional(),
     tasks: z
@@ -285,11 +326,34 @@ const settingsSchema = z
       .strict()
       .optional(),
     agents: z
-      .object({ max: limit.optional(), max_runs: limit.optional(), max_parallel: limit.optional() })
+      .object({
+        max: limit.optional(),
+        max_open: limit.optional(),
+        // The limit before TASK-NBWQ, of open runs at work and waiting: passed over, `max_open` replaces it.
+        max_runs: z.unknown().optional(),
+        // `max_open` replaced it (TASK-NBWQ), counting the runs at work too: passed over, so a node's settings still load.
+        max_waiting: z.unknown().optional(),
+        max_parallel: limit.optional(),
+      })
       .strict()
       .optional(),
     pipelines: z
       .object({ store: z.enum(PIPELINE_STORES).optional() })
+      .strict()
+      .optional(),
+    skills: z
+      .object({
+        store: z.enum(PIPELINE_STORES).optional(),
+        precedence: z
+          .array(z.enum(["project", "node", "plugin", "kodel"]))
+          .min(1)
+          .max(4)
+          .refine((list) => new Set(list).size === list.length, "a source is listed twice")
+          .optional(),
+        disabled: z.array(z.string().min(3).max(120)).max(500).optional(),
+        engine_builtin: z.boolean().optional(),
+        personal: z.boolean().optional(),
+      })
       .strict()
       .optional(),
     sync: z
@@ -323,7 +387,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     throw invalid(`version: missing; add "version: ${PROJECT_SETTINGS_VERSION}"`);
   }
   if (typeof version === "number" && Number.isInteger(version)) {
-    if (version > PROJECT_SETTINGS_VERSION) {
+    if (version > PROJECT_SETTINGS_RECORD_VERSION) {
       throw invalid(`version ${version}: written by a newer kodel, upgrade kodel`);
     }
     if (version === 2) {
@@ -333,7 +397,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     }
     if (version < PROJECT_SETTINGS_VERSION) {
       throw invalid(
-        `version ${version}: this kodel reads version ${PROJECT_SETTINGS_VERSION} only; remove the file and set the project up again`,
+        `version ${version}: this kodel reads versions ${PROJECT_SETTINGS_VERSION} and ${PROJECT_SETTINGS_RECORD_VERSION} only; remove the file and set the project up again`,
       );
     }
   }
@@ -350,7 +414,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
   const tasks = parsed.data.tasks;
   const agents = parsed.data.agents;
   const defaults = defaultProjectSettings().tasks;
-  const sources = taskSources(tasks?.sources);
+  const sources = taskSources(tasks?.sources, parsed.data.version);
   const defaultCreate = tasks?.default_create ?? defaults.default_create;
   const target = sources.find((source) => source.name === defaultCreate);
   if (target === undefined) {
@@ -375,11 +439,22 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     },
     agents: {
       ...(agents?.max === undefined ? {} : { max: agents.max }),
-      max_runs: agents?.max_runs ?? DEFAULT_AGENT_LIMITS.max_runs,
+      max_open: agents?.max_open ?? DEFAULT_AGENT_LIMITS.max_open,
       max_parallel: agents?.max_parallel ?? DEFAULT_AGENT_LIMITS.max_parallel,
     },
     pipelines:
       parsed.data.pipelines?.store === undefined ? {} : { store: parsed.data.pipelines.store },
+    skills: {
+      ...(parsed.data.skills?.store === undefined ? {} : { store: parsed.data.skills.store }),
+      ...(parsed.data.skills?.precedence === undefined
+        ? {}
+        : { precedence: parsed.data.skills.precedence }),
+      ...(parsed.data.skills?.disabled === undefined || parsed.data.skills.disabled.length === 0
+        ? {}
+        : { disabled: [...new Set(parsed.data.skills.disabled)] }),
+      engine_builtin: parsed.data.skills?.engine_builtin ?? true,
+      personal: parsed.data.skills?.personal ?? true,
+    },
     sync: {
       enabled: parsed.data.sync?.enabled ?? false,
       interval_s: parsed.data.sync?.interval_s ?? DEFAULT_SYNC_INTERVAL_S,
@@ -407,6 +482,7 @@ function taskSources(
         select?: z.infer<typeof selectSchema>;
       }[]
     | undefined,
+  version: number,
 ): TaskSourceSettings[] {
   const listed: TaskSourceSettings[] = (raw ?? []).map((source, n) => {
     const select =
@@ -418,6 +494,19 @@ function taskSources(
       throw invalid(
         `tasks.sources: from is for a plugin's source (kind: plugin:<id>), not ${source.kind}`,
       );
+    }
+    if (plugin && version >= PROJECT_SETTINGS_RECORD_VERSION) {
+      const given = {
+        from: source.from !== undefined,
+        options: source.options !== undefined && Object.keys(source.options).length > 0,
+      };
+      for (const key of ["from", "options"] as const) {
+        if (given[key]) {
+          throw invalid(
+            `tasks.sources[${n}].${key}: lives in the plugin's record (Plugins), not in a settings file of version ${version}`,
+          );
+        }
+      }
     }
     return {
       kind: source.kind,
@@ -510,7 +599,7 @@ function storedSelection(
 function agentsText(agents: ProjectAgentLimits): Partial<ProjectAgentLimits> | undefined {
   const out: Partial<ProjectAgentLimits> = {
     ...(agents.max === undefined ? {} : { max: agents.max }),
-    ...(agents.max_runs === DEFAULT_AGENT_LIMITS.max_runs ? {} : { max_runs: agents.max_runs }),
+    ...(agents.max_open === DEFAULT_AGENT_LIMITS.max_open ? {} : { max_open: agents.max_open }),
     ...(agents.max_parallel === DEFAULT_AGENT_LIMITS.max_parallel
       ? {}
       : { max_parallel: agents.max_parallel }),
@@ -526,11 +615,13 @@ export function projectSettingsText(settings: ProjectSettings): string {
     tasks: settings.tasks,
     ...(settings.agents === undefined ? {} : { agents: settings.agents }),
     ...(settings.pipelines?.store === undefined ? {} : { pipelines: settings.pipelines }),
+    ...(settings.skills === undefined ? {} : { skills: settings.skills }),
     ...(settings.sync === undefined ? {} : { sync: settings.sync }),
     ...(settings.connectors === undefined ? {} : { connectors: settings.connectors }),
   });
   const agents = agentsText(checked.agents);
   const sync = syncText(checked.sync);
+  const skills = skillsText(checked.skills);
   return stringify({
     version: checked.version,
     ...(checked.project === undefined ? {} : { project: identityText(checked.project) }),
@@ -554,9 +645,24 @@ export function projectSettingsText(settings: ProjectSettings): string {
     ...(checked.pipelines.store === undefined
       ? {}
       : { pipelines: { store: checked.pipelines.store } }),
+    ...(skills === undefined ? {} : { skills }),
     ...(sync === undefined ? {} : { sync }),
     ...(checked.connectors === undefined ? {} : { connectors: checked.connectors }),
   });
+}
+
+/** The `skills` block as written: only what differs from the defaults. */
+function skillsText(skills: SkillSettings): Partial<SkillSettings> | undefined {
+  const out: Partial<SkillSettings> = {
+    ...(skills.store === undefined ? {} : { store: skills.store }),
+    ...(skills.precedence === undefined ? {} : { precedence: skills.precedence }),
+    ...(skills.disabled === undefined || skills.disabled.length === 0
+      ? {}
+      : { disabled: skills.disabled }),
+    ...(skills.engine_builtin ? {} : { engine_builtin: false }),
+    ...(skills.personal ? {} : { personal: false }),
+  };
+  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 /** The `sync` block as written: only what differs from the defaults. */

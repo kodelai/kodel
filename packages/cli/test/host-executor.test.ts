@@ -126,6 +126,35 @@ describe("ph1exec the executor in the node's process", () => {
     ).rejects.toThrow("does not run agents of app");
   });
 
+  test("f8_a_person_s_restart_of_a_run_s_agent_goes_through_the_executor", async () => {
+    // F8 of the GitHub e2e: the node's launcher had no restart, so Restart agent was never offered there.
+    const queue = new HostQueue(() => 4);
+    const executor = new InProcessExecutor({ maxAgents: () => 4, engines: async () => [], queue });
+    const events: ExecutorEvent[] = [];
+    executor.events((event) => events.push(event));
+    const { launcher, calls } = fakeLauncher();
+    expect(executor.launcherFor("app", launcher).restart).toBeUndefined();
+    const restarting = {
+      ...launcher,
+      restart: async (input: { runId: string }) => {
+        calls.push(`restart ${input.runId}`);
+        return { name: `kw-${input.runId}` };
+      },
+    } as WorkerLauncher;
+    const facade = executor.launcherFor("app", restarting);
+    expect(
+      await facade.restart?.({
+        runId: "r9",
+        workdir: dir,
+        title: "R",
+        startedBy: { by: "person", via: "web" },
+      }),
+    ).toEqual({ name: "kw-r9" });
+    expect(calls).toEqual(["restart r9"]);
+    expect(queue.load().projects).toEqual({ app: 1 });
+    expect(events.at(-1)).toMatchObject({ kind: "started", agent: "kw-r9", runId: "r9" });
+  });
+
   test("ph1exec_the_node_writes_the_executor_load_and_forgets_a_project_taken_away", async () => {
     const queue = new HostQueue(() => 3);
     const records: { agents?: unknown; projects?: { id: string; working?: number }[] }[] = [];
@@ -321,7 +350,7 @@ describe("ph1exec a start by hand and the limits at the host", () => {
     started_runs: 0,
   };
   const limits = (over: Partial<ManualLimits> = {}): ManualLimits => ({
-    project: { max_runs: 3, max_parallel: 8 },
+    project: { max_open: 3, max_parallel: 8 },
     sessions: 0,
     executor: { max_agents: 4, others: 0 },
     ...over,
@@ -339,12 +368,12 @@ describe("ph1exec a start by hand and the limits at the host", () => {
     });
     // The project's cap counts its sessions too.
     expect(
-      runPlaces(limits({ project: { max: 2, max_runs: 3, max_parallel: 8 }, sessions: 1 })),
+      runPlaces(limits({ project: { max: 2, max_open: 3, max_parallel: 8 }, sessions: 1 })),
     ).toEqual({ max: 1, bound: "cap" });
   });
 
   test("ph1exec_full_names_the_limit_as_the_person_finds_it", () => {
-    const counts = { runs: 1, max_runs: 3, workers: 1, max_workers: 1 };
+    const counts = { waiting: 1, max_open: 3, workers: 1, max_workers: 1 };
     const full = { why: "full" as const, limit: "max_workers" as const, counts };
     expect(warningOf(task, full, limits({ executor: { max_agents: 4, others: 3 } })).reason).toBe(
       "the executor is full: 4 of max_agents 4 agents are at work over every project",
@@ -353,13 +382,16 @@ describe("ph1exec a start by hand and the limits at the host", () => {
       warningOf(
         task,
         full,
-        limits({ project: { max: 2, max_runs: 3, max_parallel: 8 }, sessions: 1 }),
+        limits({ project: { max: 2, max_open: 3, max_parallel: 8 }, sessions: 1 }),
       ).reason,
     ).toBe("the project's agents.max is reached: 2 of 2 of its agents are at work");
     expect(
-      warningOf(task, { why: "full", limit: "max_runs", counts: { ...counts, runs: 3 } }, limits())
-        .reason,
-    ).toBe("the project's agents.max_runs is reached: 3 of 3 runs with an agent are open");
+      warningOf(
+        task,
+        { why: "full", limit: "max_open", counts: { ...counts, waiting: 3 } },
+        limits(),
+      ).reason,
+    ).toBe("the project's agents.max_open is reached: 4 of 3 runs are open (3 wait for you)");
   });
 
   test("ph1exec_a_live_session_started_by_hand_holds_a_place", () => {

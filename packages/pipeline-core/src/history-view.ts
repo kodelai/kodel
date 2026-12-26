@@ -1033,8 +1033,8 @@ export interface StatsInput {
 }
 
 /** The blocks of the statistics; `versions` is left out unless it is asked for by name. */
-export const STATS_FIELDS = ["runs", "attempts", "seconds", "nodes", "versions"] as const;
-const STATS_DEFAULT_BLOCKS = ["runs", "attempts", "seconds", "nodes"] as const;
+export const STATS_FIELDS = ["runs", "attempts", "seconds", "nodes", "versions", "skills"] as const;
+const STATS_DEFAULT_BLOCKS = ["runs", "attempts", "seconds", "nodes", "skills"] as const;
 /** What the statistics may take of the answer: more than the head of a run, since the nodes are the point. */
 const STATS_BYTES = 56 * 1024;
 const STATS_OUTCOMES = 20;
@@ -1128,6 +1128,25 @@ export async function statsAnswer(host: HistoryHost, input: StatsInput): Promise
         usd: x.usage.usd,
       })),
     })),
+    // How the attempts given each skill went, and per version of it (`docs/skills.md`).
+    ...(stats.skills === undefined
+      ? {}
+      : {
+          skills: stats.skills.slice(0, STATS_NODES).map((k) => ({
+            skill: k.ref,
+            runs: k.runs,
+            attempts: k.attempts,
+            invoked: k.invoked,
+            failed: k.failed,
+            first_try: k.firstTry,
+            versions: k.versions.slice(-STATS_REASONS).map((v) => ({
+              version: v.hash.slice(0, 12),
+              first_seen: iso(v.firstSeen),
+              attempts: v.attempts,
+              failed: v.failed,
+            })),
+          })),
+        }),
   };
   let kept = scrub(
     Object.fromEntries(Object.entries(answer).filter(([name]) => blocks.includes(name))),

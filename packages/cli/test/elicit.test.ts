@@ -345,7 +345,7 @@ describe("t_elicit: nothing is decided unless the person accepts a form that fit
   test("a step decided elsewhere while the dialog was open is not decided twice", async () => {
     let runId = "";
     const s = await connect(async () => {
-      await (await s.host.open(runId))?.decideHuman("approve", "approved");
+      await (await s.host.open(runId))?.decideHuman({ node: "approve", attempt: 1 }, "approved");
       return approve;
     });
     runId = await start(s);
@@ -763,7 +763,11 @@ describe("t_elicit: time, attempts, and one question at a time", () => {
     expect(s.forms).toHaveLength(1);
 
     // The person sends it back in a terminal; the agent works on and reaches the gate again.
-    await (await s.host.open(runId))?.decideHuman("approve", "rejected", "redo it");
+    await (await s.host.open(runId))?.decideHuman(
+      { node: "approve", attempt: 1 },
+      "rejected",
+      "redo it",
+    );
     await writeFile(join(dir, "out.txt"), "second try\n");
     const again = await s.call("pipeline_complete_step", {
       run_id: runId,

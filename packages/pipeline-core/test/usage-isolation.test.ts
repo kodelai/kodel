@@ -98,8 +98,9 @@ describe("t9jrs usage never feeds a check, a route or a gate", () => {
     };
     visit(source, "<top>");
     // `start` switches the section on from the run's frozen config; the other two keep the account, and
-    // `reviewerUsage` journals what a reviewer of a check judged in rounds used (TASK-F8Y4), as given.
-    const allowed = new Set(["start", "usageRecorded", "usageFailed", "reviewerUsage"]);
+    // `reviewerUsage` journals what a reviewer of a check judged in rounds used (TASK-F8Y4), as given, and `gateTurn`
+    // what the agent's turn at a gate cost (TASK-S8RK), as given.
+    const allowed = new Set(["start", "usageRecorded", "usageFailed", "reviewerUsage", "gateTurn"]);
     const outside = [...readers].filter((name) => !allowed.has(name));
     expect(outside, `.usage read in ${outside.join(", ")}`).toEqual([]);
     expect(readers.size).toBeGreaterThan(0);
@@ -204,10 +205,16 @@ function trace(mode: Mode): unknown[] {
   };
   pass(1);
   send({ type: "agent_completed", node: "write", attempt: 1 });
-  send({ type: "human_decided", node: "approve", decision: "rejected", reason: "again" });
+  send({
+    type: "human_decided",
+    node: "approve",
+    attempt: 1,
+    decision: "rejected",
+    reason: "again",
+  });
   pass(2);
   send({ type: "agent_completed", node: "write", attempt: 2 });
-  send({ type: "human_decided", node: "approve", decision: "approved" });
+  send({ type: "human_decided", node: "approve", attempt: 2, decision: "approved" });
   return out;
 }
 

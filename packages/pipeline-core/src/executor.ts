@@ -3,7 +3,7 @@
  * from the agent's own word: the agent's tool arguments are never read for it, so a model that lies
  * about itself cannot reach the history.
  */
-import type { z } from "zod";
+import type { z } from "zod/v3";
 import { stableJson } from "./canonical";
 import type { ExecutorRole } from "./tool-roles";
 

@@ -116,7 +116,7 @@ describe("gate_comments: recording the person's comments at a human step", () =>
     });
     // no verdict at a gate: a step's findings still need a completeness
     await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -137,7 +137,7 @@ describe("gate_comments: recording the person's comments at a human step", () =>
     const h = host();
     const run = await atGate(h);
     await run.reportResult("approval", 1, { rows: [comment("a", `the key is ${secret}`)] });
-    await run.decideHuman("approval", "rejected");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected");
     for (const file of ["state.json", "journal.jsonl", join("reports", "approval-1.json")]) {
       const text = await readFile(join(h.store.runDir(run.runId), file), "utf8");
       expect(text, file).not.toContain(secret);
@@ -151,7 +151,7 @@ describe("gate_comments: rejecting", () => {
     await run.reportResult("approval", 1, {
       rows: [comment("plan.md:3", "too vague"), comment("plan.md:9", "no tests")],
     });
-    expect((await run.decideHuman("approval", "rejected")).ok).toBe(true);
+    expect((await run.decideHuman({ node: "approval", attempt: 1 }, "rejected")).ok).toBe(true);
     await run.settle();
     const step = await run.nextStep();
     if (!("node" in step)) throw new Error("expected the plan step again");
@@ -165,7 +165,7 @@ describe("gate_comments: rejecting", () => {
   test("gate_comments_the_persons_own_reason_comes_first", async () => {
     const run = await atGate();
     await run.reportResult("approval", 1, { rows: [comment("a", "b")] });
-    await run.decideHuman("approval", "rejected", "start from the API");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected", "start from the API");
     await run.settle();
     const reason = (await run.state()).nodes.plan?.lastFailure?.reason ?? "";
     expect(
@@ -177,7 +177,7 @@ describe("gate_comments: rejecting", () => {
 
   test("gate_comments_a_rejection_with_nothing_to_say_is_as_before", async () => {
     const run = await atGate();
-    await run.decideHuman("approval", "rejected");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected");
     await run.settle();
     expect((await run.state()).nodes.plan?.lastFailure?.reason).toBe("rejected without a reason");
   });
@@ -185,12 +185,12 @@ describe("gate_comments: rejecting", () => {
   test("gate_comments_each_attempt_has_its_own_comments", async () => {
     const run = await atGate();
     await run.reportResult("approval", 1, { rows: [comment("a", "old")] });
-    await run.decideHuman("approval", "rejected");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected");
     await run.settle();
     await run.completeStep("plan", 2);
     await run.settle();
     expect(await run.gateResults("approval")).toBeUndefined();
-    await run.decideHuman("approval", "rejected", "again");
+    await run.decideHuman({ node: "approval", attempt: 2 }, "rejected", "again");
     await run.settle();
     expect((await run.state()).nodes.plan?.lastFailure?.reason).toBe("again");
   });
@@ -234,7 +234,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
   test("t_approve_comments_an_approval_must_say_what_becomes_of_them", async () => {
     const run = await atGate();
     await run.reportResult("approval", 1, { rows: [comment("plan.md:3", "too vague")] });
-    const refused = await run.decideHuman("approval", "approved");
+    const refused = await run.decideHuman({ node: "approval", attempt: 1 }, "approved");
     if (refused.ok) throw new Error("expected a refusal");
     expect(refused.error.code).toBe("GATE_COMMENTS_UNDECIDED");
     expect(refused.error.details).toEqual({ count: 1 });
@@ -244,7 +244,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
 
   test("t_approve_comments_without_comments_an_approval_needs_no_choice", async () => {
     const run = await atGate();
-    expect((await run.decideHuman("approval", "approved")).ok).toBe(true);
+    expect((await run.decideHuman({ node: "approval", attempt: 1 }, "approved")).ok).toBe(true);
     await run.settle();
     expect((await run.state()).trail).toEqual(["plan", "approval", "impl"]);
     expect((await prompts(run)).impl).toBe("build it");
@@ -255,7 +255,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
     const run = await atGate(h);
     await run.reportResult("approval", 1, { rows: [comment("plan.md:3", "too vague")] });
     const done = await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -280,7 +280,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
     const run = await atGate();
     await run.reportResult("approval", 1, { rows: [comment("plan.md:3", "too vague")] });
     await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -300,7 +300,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
     const run = await atGate(host(parsePipeline(FORKED)));
     await run.reportResult("approval", 1, { rows: [comment("plan.md:3", "too vague")] });
     await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -319,7 +319,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
     const run = await atGate(h);
     await run.reportResult("approval", 1, { rows: [comment("plan.md:3", "too vague")] });
     const done = await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -339,7 +339,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
     const run = await atGate(host(parsePipeline(FORKED)));
     await run.reportResult("approval", 1, { rows: [comment("a", "b")] });
     await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -356,7 +356,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
     const run = await atGate(h);
     await run.reportResult("approval", 1, { rows: [comment("a", `the key is ${secret}`)] });
     await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -393,7 +393,7 @@ describe("t_review: the quote of a comment reaches the agent", () => {
         rows: [quoted, { location: "src/cart.js", description: "more cases" }],
       }),
     ).toEqual({ ok: true });
-    await run.decideHuman("approval", "rejected", "Not yet.");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected", "Not yet.");
     await run.settle();
     const step = await run.nextStep();
     if (!("node" in step)) throw new Error("expected the plan step again");
@@ -415,7 +415,7 @@ describe("t_review: the quote of a comment reaches the agent", () => {
     const run = await atGate(host(parsePipeline(REVIEWED)));
     await run.reportResult("approval", 1, { rows: [quoted] });
     await run.decideHuman(
-      "approval",
+      { node: "approval", attempt: 1 },
       "approved",
       undefined,
       undefined,

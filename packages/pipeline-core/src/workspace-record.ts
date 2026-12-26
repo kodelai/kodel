@@ -6,16 +6,13 @@
  *
  * Pure: the shape, its codec and the rules of an id. Where records are kept is an adapter's (`@kodel-ai/local`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import { SESSION_WID_PATTERN } from "./manager-view";
 import { REPOSITORY_NAME, UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
-import {
-  TEMPLATE_SLUG,
-  type TemplateSandboxLayer,
-  templateLayerSchema,
-} from "./workspace-template";
+import { SANDBOX_MODES, type SandboxMode } from "./sandbox";
+import { type SetupSandbox, setupSandboxSchema, TEMPLATE_SLUG } from "./workspace-template";
 
 export const WORKSPACE_RECORD_VERSION = 1;
 
@@ -58,16 +55,54 @@ export interface WorkspaceRecord {
   /** The template it was prepared with. */
   template?: string;
   /**
-   * The node's layer of that template as it was when the folder was made: its sandbox is the node's narrowed by this
-   * one, so a later edit of the template does not change a workspace that exists.
+   * What the workspace kept of its setup when it was made (TASK-8K3T, `pinnedSetupOf`): the block of each mode. The
+   * mode and the shared folders are the node's, read at every start.
    */
-  sandbox_layer?: TemplateSandboxLayer;
+  setup_pinned?: SetupSandbox;
+  /** The sandbox mode it was prepared in: a start in another mode is refused (`WORKSPACE_MODE_CHANGED`). */
+  setup_mode?: SandboxMode;
+  /** The image `before_clone` made for this workspace (docker), removed with it. */
+  prepared_image?: string;
+  /** How its preparation went, stage by stage, as the window shows it. */
+  setup?: WorkspaceSetupStage[];
+  /** A workspace made by the window's Try it: not a task's, removed when the check ends or after an hour. */
+  trial?: true;
   repos: WorkspaceRecordRepo[];
   /** Everyone who works or worked in it; the owner first. */
   users: WorkspaceUser[];
   created_at: string;
   last_activity_at: string;
 }
+
+export const SETUP_STAGES = ["image", "before_clone", "clone", "after_clone"] as const;
+export type SetupStageName = (typeof SETUP_STAGES)[number];
+export const SETUP_STAGE_STATES = ["waiting", "running", "done", "failed", "skipped"] as const;
+export type SetupStageState = (typeof SETUP_STAGE_STATES)[number];
+
+/** One step of a workspace's preparation: a stage, or one command of it. */
+export interface WorkspaceSetupStage {
+  stage: SetupStageName;
+  /** The command, for a stage of commands; redacted. */
+  command?: string;
+  state: SetupStageState;
+  started_at?: string;
+  ended_at?: string;
+  exit?: number;
+  /** Words on the stage as the window shows them ("4 of 7 layers", "on the node"). */
+  note?: string;
+}
+
+const setupStage = z
+  .object({
+    stage: z.enum(SETUP_STAGES),
+    command: z.string().max(4_000).optional(),
+    state: z.enum(SETUP_STAGE_STATES),
+    started_at: z.string().datetime().optional(),
+    ended_at: z.string().datetime().optional(),
+    exit: z.number().int().optional(),
+    note: z.string().max(200).optional(),
+  })
+  .strict();
 
 const user = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("run"), runId: z.string().regex(RUN_ID_PATTERN) }).strict(),
@@ -106,7 +141,11 @@ const record = z
     owner: user,
     task: z.string().min(1).max(200).optional(),
     template: z.string().regex(TEMPLATE_SLUG).optional(),
-    sandbox_layer: templateLayerSchema.optional(),
+    setup_pinned: setupSandboxSchema.optional(),
+    setup_mode: z.enum(SANDBOX_MODES).optional(),
+    prepared_image: z.string().min(1).max(512).optional(),
+    setup: z.array(setupStage).max(64).optional(),
+    trial: z.literal(true).optional(),
     repos: z.array(repo).max(64),
     users: z.array(user).max(1_000),
     created_at: z.string().datetime(),

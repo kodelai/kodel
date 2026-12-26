@@ -935,7 +935,7 @@ Fixed:
    back late; the writer over a full pipe; and on a real terminal: 96 MiB typed into `sleep`, the holder grows
    by less than 32 MiB, the client stays paused, another client attaches).
 3. **The holder ended with the `BYE` still queued.** It now waits for its clients' connections to close
-   (`BoundSocket.flushed`, at most `ATTACH_FLUSH_MS`, 1.5 s) before it writes the final record and ends.
+   (`BoundSocket.flushed`, at most `ATTACH_FLUSH_MS`, 5.5 s) before it writes the final record and ends.
    `tA_bye_flushed_before_holder_ends` (the holder's order, the bound socket, and a real client that reads late).
 4. **Bracketed paste set together with other modes** (`ESC[?1049;2004h`) is followed, also across a chunk
    border. `tA_track_bracketed_paste_combined_modes`.

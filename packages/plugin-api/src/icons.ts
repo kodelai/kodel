@@ -1,0 +1,22 @@
+/** The icons a tool's row may carry (`host.tools.result({ icon })`); another name shows no icon. */
+export const TOOL_ICONS = [
+  "alert",
+  "check",
+  "clock",
+  "download",
+  "edit",
+  "eye",
+  "file-text",
+  "git-branch",
+  "git-commit",
+  "git-merge",
+  "git-pull-request",
+  "globe",
+  "link",
+  "play",
+  "refresh",
+  "search",
+  "terminal",
+  "upload",
+  "x",
+] as const;

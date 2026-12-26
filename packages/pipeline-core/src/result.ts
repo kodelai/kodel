@@ -3,7 +3,7 @@
  * declared columns (what `pipeline_report_result` does at once) and the verdict (what the check
  * does when the node completes).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { CheckVerdict } from "./checks";
 import type { ErrorCode } from "./errors";
 

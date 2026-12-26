@@ -19,9 +19,12 @@ describe("starting a task", () => {
 
   it("asks before it starts past what the node says, and the run is then on the board", async () => {
     // T-3: the fake node answers its check with a warning (the node is full).
-    await $('[data-card="T-3"] [data-start="T-3"]').click();
+    // A card's actions are in its menu (⋯), which shows on hover or focus (TASK-NBWQ).
+    await $('[data-card="T-3"]').moveTo();
+    await $('[data-card="T-3"] [data-card-menu="T-3"]').click();
+    await $('.ws-cmenu [data-act="start"]').click();
     const sheet = $(".modal");
-    await expect(sheet).toHaveText(expect.stringContaining("serve.max_runs is reached"));
+    await expect(sheet).toHaveText(expect.stringContaining("serve.max_open is reached"));
     await sheet.$("button*=Start anyway").click();
     await expect($('[data-column="running"] [data-card="r-T-3"]')).toBeDisplayed();
     await expect($('[data-card="T-3"]')).not.toBeExisting();

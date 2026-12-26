@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "plugin": "github",
+  "source": {
+    "from": "builtin:github"
+  },
+  "projects": {
+    "projects/etude": {
+      "parts": {
+        "tasks": {
+          "on": true
+        },
+        "code": {
+          "on": true
+        }
+      }
+    }
+  }
+}

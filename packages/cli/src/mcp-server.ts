@@ -1,13 +1,23 @@
-import { KILL_GRACE_MS } from "@kodel-ai/local";
 import {
+  endSidecarSteps,
+  KILL_GRACE_MS,
+  screenHub,
+  shownFiles,
+  stopSidecars,
+} from "@kodel-ai/local";
+import {
+  FILE_OUT_METHOD,
   type KodelError,
   type ManagerHost,
   type PipelineHost,
   PipelineService,
+  parseScreenIn,
   type ResolvedToolSet,
   type RoleOverrides,
   type RunTaskLink,
   resolveToolSet,
+  SCREEN_IN_METHOD,
+  SCREEN_OUT_METHOD,
   type ServerRole,
   servedUnderKeys,
   type TaskService,
@@ -35,7 +45,14 @@ import {
 import { HOST_DRIVES_INSTRUCTION } from "@kodel-ai/pipeline-core/serve";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod/v3";
 import { createAgentDecider } from "./agent-decisions";
+import {
+  type AutomationServer,
+  automationInstructions,
+  recordCreated,
+  registerAutomationTools,
+} from "./automation-tools";
 import type { CancelInput, CancelResult } from "./cancel-run";
 import {
   connectorInstructions,
@@ -108,6 +125,8 @@ export function serverToolSet(input: {
   agentDecisions?: AgentDecisionFlags;
   /** The host keeps attachments: only then can their tools be served. */
   attachments?: boolean;
+  /** The host's runs give skills: only then can `pipeline_skill_read` be served. */
+  skills?: boolean;
   /** The host's runs reach a code host: only then can the agent's CI tools be served. */
   code?: boolean;
 }): ResolvedToolSet {
@@ -120,6 +139,7 @@ export function serverToolSet(input: {
       ...toolsFor({
         taskLink,
         attachments: input.attachments === true,
+        skills: input.skills === true,
         code: input.code === true,
       }),
       ...(input.agentDecisions?.gate === true
@@ -202,6 +222,8 @@ export interface ServerOptions {
   sessionTask?: SessionTaskHint;
   /** The connectors' tools this server serves, and the gateway each call goes through (TASK-YX58). */
   connectors?: ServedConnectors;
+  /** The start of an automation the session works: its tools, its rules, and the record of what it creates. */
+  automation?: AutomationServer;
 }
 
 /**
@@ -225,6 +247,8 @@ export function createServer(
   const agentDecisions = humans === undefined ? {} : (options.agentDecisions ?? {});
   // The attachment tools, and the rule about them, only on a host whose runs keep attachments.
   const attachments = host.attachments === true;
+  // The tool that reads a skill only on a host whose runs give skills.
+  const skills = host.givesSkills === true;
   // The agent's CI tools only on a host whose runs reach a code host.
   const code = host.code === true;
   const taskLink = tasks !== undefined && runLink !== undefined;
@@ -246,7 +270,9 @@ export function createServer(
       ...toolsFor({
         taskLink,
         attachments,
+        skills,
         code,
+        ...(host.capabilities === undefined ? {} : { capabilities: host.capabilities }),
         ...(role === undefined ? {} : { role }),
         ...(only === undefined ? {} : { served: only }),
       }),
@@ -293,9 +319,17 @@ export function createServer(
   const driven =
     options.hostDrives === true ? `${withTasks}\n\n${HOST_DRIVES_INSTRUCTION}` : withTasks;
   const connectorTools = options.connectors?.tools ?? [];
-  const instructions =
-    connectorTools.length === 0 ? driven : `${driven}\n\n${connectorInstructions(connectorTools)}`;
+  const automation = options.automation;
+  const instructions = [
+    ...(automation === undefined ? [] : [automationInstructions(automation.paths)]),
+    driven,
+    ...(connectorTools.length === 0 ? [] : [connectorInstructions(connectorTools)]),
+  ].join("\n\n");
   const server = new McpServer({ name: "kodel", version }, { instructions });
+  if (automation !== undefined) {
+    recordCreated(server, automation);
+    registerAutomationTools(server, automation);
+  }
   const service = new PipelineService(host, {
     engineVersion: version,
     // Asked at each call: the client's name comes with the handshake, after the server is built.
@@ -312,12 +346,15 @@ export function createServer(
     ...(options.waitCommand === undefined ? {} : { waitCommand: options.waitCommand }),
     ...(options.hostDrives === true ? { hostDrives: true } : {}),
     ...(options.decideInWindow === true ? { decideInWindow: true } : {}),
+    // A plugin's sidecar on the step ends it (a browser keeps its trace) before the step's checks run.
+    beforeComplete: endSidecarSteps,
   });
   registerPipelineTools(server, service, {
     taskLink,
     ...(role === undefined ? {} : { role }),
     only: served,
     attachments,
+    skills,
     code,
     ...(humans && dialog
       ? {
@@ -413,10 +450,14 @@ export async function serveStdio(
   options: ServerOptions = {},
 ): Promise<void> {
   const server = createServer(host, version, tasks, runLink, options);
+  // The screens of the plugins' sidecars go to the session's holder beside MCP, only where a holder serves this server.
+  if ((process.env.KODEL_SIDECAR_SESSION ?? "") !== "") connectScreens(server);
   await server.connect(new StdioServerTransport());
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
-      void stopAndWait(host).then(() => process.exit(0));
+      void Promise.all([stopAndWait(host), stopSidecars({ final: true })]).then(() =>
+        process.exit(0),
+      );
     });
   }
   await new Promise<void>((resolve) => {
@@ -426,7 +467,50 @@ export async function serveStdio(
     process.stdin.once("end", resolve);
     process.stdin.once("close", resolve);
   });
-  await stopAndWait(host);
+  // The plugins' sidecars live as long as the session this server serves.
+  await Promise.all([stopAndWait(host), stopSidecars({ final: true })]);
+}
+
+/**
+ * The screens of this session (`screenHub`) and the session's holder: what a screen shows goes out as a notification,
+ * which the holder's bridge keeps from the engine; what a window sends comes in as one, which the bridge never takes from
+ * the engine. A message that does not hold is dropped.
+ */
+function connectScreens(server: McpServer): void {
+  // What a plugin shows the person in the chat goes the same way, to the holder only.
+  shownFiles.connect((file) => {
+    void server.server
+      .notification({
+        method: FILE_OUT_METHOD,
+        params: {
+          plugin: file.plugin,
+          name: file.name,
+          bytes: Buffer.from(file.bytes).toString("base64"),
+        },
+      })
+      .catch(() => undefined);
+  });
+  screenHub.connect({
+    sink: (plugin, msg, to) => {
+      void server.server
+        .notification({
+          method: SCREEN_OUT_METHOD,
+          params: { plugin, msg, ...(to === undefined ? {} : { to }) },
+        })
+        .catch(() => undefined);
+    },
+  });
+  server.server.setNotificationHandler(
+    z.object({
+      method: z.literal(SCREEN_IN_METHOD),
+      params: z.object({ plugin: z.string(), viewer: z.string(), msg: z.unknown() }).passthrough(),
+    }),
+    (n) => {
+      const msg = parseScreenIn(n.params.msg);
+      if (msg === undefined || !/^[a-z][a-z0-9-]{0,63}$/.test(n.params.plugin)) return;
+      screenHub.fromWindow(n.params.plugin, n.params.viewer.slice(0, 64), msg);
+    },
+  );
 }
 
 /** The instructions of a server that serves no tools inside an engine step's session (T-42). */

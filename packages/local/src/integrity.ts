@@ -25,9 +25,12 @@ export interface IntegrityStore {
   stage(name: string, hash: string): Promise<void>;
   /** `undefined` when nothing is known about the name yet. */
   trusts(name: string, hash: string): Promise<boolean | undefined>;
+  /** The staged hash, while a change is in flight (one a crash left between `stage` and `set`). */
+  pending(name: string): Promise<string | undefined>;
 }
 
-const NAME_PATTERN = /^r_[0-9a-z]{9}_[0-9a-z]{4}(?:\.seal)?$/;
+/** A run id, with `.seal` for its seal or `.journal` for the chain of its journal. */
+const NAME_PATTERN = /^r_[0-9a-z]{9}_[0-9a-z]{4}(?:\.seal|\.journal)?$/;
 
 export const sha256 = (data: string | Uint8Array): string =>
   createHash("sha256").update(data).digest("hex");
@@ -132,6 +135,10 @@ export class FileIntegrity implements IntegrityStore {
     if (!current) return undefined;
     return hash === current.committed || hash === current.staged;
   }
+
+  async pending(name: string): Promise<string | undefined> {
+    return (await this.read(name))?.staged;
+  }
 }
 
 /** For tests and for hosts that do not want the check. */
@@ -157,5 +164,9 @@ export class MemoryIntegrity implements IntegrityStore {
     const committed = this.hashes.get(name);
     if (committed === undefined) return undefined;
     return hash === committed || hash === this.staged.get(name);
+  }
+
+  async pending(name: string): Promise<string | undefined> {
+    return this.staged.get(name);
   }
 }

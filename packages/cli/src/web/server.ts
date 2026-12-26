@@ -14,13 +14,31 @@ import {
   STATUS_CODES,
 } from "node:http";
 import type { Socket } from "node:net";
-import { redactText } from "@kodel-ai/pipeline-core";
+import {
+  createFrameDecoder,
+  encodeFrame,
+  encodeHello,
+  encodeResize,
+  FRAME,
+  isTerminalSize,
+  MAX_FRAME_PAYLOAD,
+  parseBye,
+  parseScreenIn,
+  redactText,
+  type TerminalSize,
+} from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ManagerService } from "../manager-service";
 import type { VoiceQuestion } from "../voice/relay";
 import { clientAddress } from "./address";
-import { type AgentStream, parseCursor } from "./agent";
-import { type ForwardProxy, forwardIdOfHost } from "./forwards";
+import { type AgentStream, parseCursor, redactDeep } from "./agent";
+import {
+  type ForwardMount,
+  type ForwardPath,
+  type ForwardProxy,
+  forwardIdOfHost,
+  forwardOfPath,
+} from "./forwards";
 import {
   API_VERSION,
   type Handler,
@@ -32,7 +50,17 @@ import {
 } from "./handler";
 import { createMcpEndpoint, type McpEndpoint } from "./mcp-http";
 import type { NodeWebSource } from "./node-web";
-import { isMcpRoute, matchRoute, STREAM_ROUTES, TUNNEL_ROUTES, UPGRADE_ROUTES } from "./scope";
+import {
+  isMcpRoute,
+  matchRoute,
+  type RouteKey,
+  SCREEN_UPGRADES,
+  STREAM_ROUTES,
+  TERMINAL_UPGRADES,
+  TUNNEL_ROUTES,
+  UPGRADE_ROUTES,
+  UPLOAD_ROUTES,
+} from "./scope";
 import type { McpToken, TokenStore } from "./tokens";
 import { acceptWebSocket, refuseUpgrade, type WsConnection, websocketKey } from "./websocket";
 
@@ -59,13 +87,35 @@ export interface WebServerOptions {
   keepAliveMs?: number;
   /** The node's MCP endpoint (`/v1/node/mcp`); without it that path is not found. */
   mcp?: WebServerMcp;
+  /**
+   * The proposals of settings that wait (TASK-9W9E): a manager's server writes them from its own process, so the node
+   * reads them at each tick and says `event: settings` when they changed; the pages read their inbox and cards again.
+   */
+  settings?: { waiting(): Promise<readonly string[]> };
+  /** The automations of the node: read at each tick for `event: automations`. */
+  automations?: { service: { list(): Promise<unknown> } };
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
+  /**
+   * The forwards under the node's own address (TASK-TH8Q): `/fwd/<id>` opens one for a paired browser (`open`), and
+   * `/fwd/<id>/login`, `/fwd/<id>/k/…` reach it as a sandboxed preview while `pathOn` says the node opens them so.
+   * Without it nothing under `/fwd/` is found.
+   */
+  forwardPaths?: {
+    open(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>;
+    pathOn(): Promise<boolean>;
+  };
   /**
    * Whether the node's routes answer a request with this Host; a host they do not is told 421. Left out where the node
    * cannot know its names (it listens on an outside address with no `--url`).
    */
   hostAllowed?: (host: string | undefined) => boolean;
+  /** How long a JSON body may take to arrive (60 s unless a test says less). */
+  bodyMs?: number;
+  /** How long an upload may stand still (30 s unless a test says less). */
+  uploadIdleMs?: number;
+  /** How long an upload may take whole (10 minutes unless a test says less). */
+  uploadTotalMs?: number;
 }
 
 export interface WebServer {
@@ -91,10 +141,42 @@ function headersOf(req: IncomingMessage): WebRequest["headers"] {
   return out;
 }
 
-function readBody(req: IncomingMessage): Promise<string | undefined> {
+/** How long a JSON request may take to arrive; the server's own limit is wider, for the upload of a file. */
+const BODY_MS = 60_000;
+/** The most an upload may take whole, and the longest it may stand still. */
+const UPLOAD_TOTAL_MS = 10 * 60_000;
+const UPLOAD_IDLE_MS = 30_000;
+
+/**
+ * The bytes of a request as a stream, read only when something asks for them: the handler decides who may send
+ * before the first one is read. A client that sends nothing for `idleMs` ends the stream with an error; only the wait
+ * for the network counts, never the time the reader takes to keep a chunk. Leaving the loop early (a refusal) does not
+ * destroy the request, so the answer can still reach the client before the connection ends.
+ */
+async function* bodyChunks(req: IncomingMessage, idleMs: number): AsyncGenerator<Uint8Array> {
+  const chunks = req.iterator({ destroyOnReturn: false });
+  for (;;) {
+    const timer = setTimeout(() => req.destroy(new Error("the upload stood still")), idleMs);
+    let next: IteratorResult<unknown>;
+    try {
+      next = await chunks.next();
+    } finally {
+      clearTimeout(timer);
+    }
+    if (next.done === true) return;
+    yield next.value as Uint8Array;
+  }
+}
+
+function readBody(req: IncomingMessage, limitMs: number): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    const timer = setTimeout(() => {
+      reject(new Error("too slow"));
+      req.destroy();
+    }, limitMs);
+    req.once("close", () => clearTimeout(timer));
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BODY) {
@@ -144,10 +226,26 @@ const watchLeave = (req: IncomingMessage, res: ServerResponse): (() => boolean) 
   return () => left || req.destroyed || res.destroyed;
 };
 
+/**
+ * What decides whether a project's list of runs changed for its pages: the list as sent, without `quietMs`, which
+ * grows at every tick while an agent is quiet. The words a page shows for it (`step`: "quiet 4d") stay in.
+ */
+export function runsChangeKey<S extends { quietMs?: number }>(
+  sessions: readonly S[],
+  proposals: unknown,
+): string {
+  return JSON.stringify({
+    sessions: sessions.map(({ quietMs: _quiet, ...rest }) => rest),
+    proposals,
+  });
+}
+
 export function startWebServer(options: WebServerOptions): WebServer {
   const { handler, source } = options;
   const pollMs = options.pollMs ?? 2_000;
   const keepAliveMs = options.keepAliveMs ?? 25_000;
+  const bodyMs = options.bodyMs ?? BODY_MS;
+  const uploadIdleMs = options.uploadIdleMs ?? UPLOAD_IDLE_MS;
   /** Each open stream of the node's events, with the headers that opened it and whether it came by the socket: the device is checked again at every tick. */
   const streams = new Map<ServerResponse, { headers: WebRequest["headers"]; local: boolean }>();
   /**
@@ -160,8 +258,16 @@ export function startWebServer(options: WebServerOptions): WebServer {
   >();
   /** The voices of manager conversations that are open, with what opened them: a stop or a revoke ends them. */
   const voices = new Map<WsConnection, { headers: WebRequest["headers"]; local: boolean }>();
-  /** The last list of runs each project's pages were sent, as sent. */
-  const last = new Map<string, string>();
+  /** The screens of plugins' sidecars that are open, with their project: a stop, a revoke or a project's end ends them. */
+  const screens = new Map<
+    WsConnection,
+    { headers: WebRequest["headers"]; local: boolean; project: string }
+  >();
+  /**
+   * The last list of runs each project's pages were sent: what is compared (`runsChangeKey`) and the text as sent. How
+   * long a quiet agent has been quiet is not a change: it grows at every tick and would send the list every 2 s.
+   */
+  const last = new Map<string, { key: string; text: string }>();
   /**
    * The sessions started by hand, by project: what was last sent, and the text of what changed last. A change is the
    * list or the state of a session; its output and the time of its last message are not (they would be a change every
@@ -173,6 +279,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
   let lastNode: string | undefined;
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
+  let lastSettings: string | undefined;
+  let lastAutomations: string | undefined;
   let lastManagers: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */
@@ -225,14 +333,15 @@ export function startWebServer(options: WebServerOptions): WebServer {
         listed.add(view.id);
         try {
           const loaded = await project.api.sessions();
-          const text = JSON.stringify(
-            redactAll(
-              { project: view.id, sessions: loaded.sessions, proposals: loaded.proposals },
-              project.redact,
-            ),
-          );
-          if (text !== last.get(view.id)) {
-            last.set(view.id, text);
+          const key = runsChangeKey(loaded.sessions, loaded.proposals);
+          if (key !== last.get(view.id)?.key) {
+            const text = JSON.stringify(
+              redactAll(
+                { project: view.id, sessions: loaded.sessions, proposals: loaded.proposals },
+                project.redact,
+              ),
+            );
+            last.set(view.id, { key, text });
             broadcast("runs", text);
           }
         } catch {
@@ -273,12 +382,39 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
+      await pollSettings();
+      await pollAutomations();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
       for (const id of [...lastProposals.keys()]) if (!listed.has(id)) lastProposals.delete(id);
     } catch {
       // The same: the next tick tries again.
     } finally {
       polling = false;
+    }
+  };
+  /** `event: settings` when the proposals of settings that wait changed: one proposed, replaced or decided. */
+  const pollSettings = async () => {
+    if (options.settings === undefined) return;
+    try {
+      const text = JSON.stringify({ waiting: await options.settings.waiting() });
+      if (text === lastSettings) return;
+      const first = lastSettings === undefined;
+      lastSettings = text;
+      if (!first) broadcast("settings", text);
+    } catch {
+      // tried again at the next tick
+    }
+  };
+  /** `event: automations` when anything a person sees of them changed: a start, its result, a change of one. */
+  const pollAutomations = async () => {
+    if (options.automations === undefined) return;
+    try {
+      const text = JSON.stringify(redactAll(await options.automations.service.list(), redactText));
+      if (text === lastAutomations) return;
+      lastAutomations = text;
+      broadcast("automations", text);
+    } catch {
+      // tried again at the next tick
     }
   };
   /** `event: managers` when the list of conversations changed: state, title or the last word (to 5 s), once. */
@@ -315,7 +451,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
         .catch(() => undefined)
         .then((still) => (still ? res.write(": ping\n\n") : endAgent(res)));
     }
-    for (const [ws, open] of [...voices]) {
+    for (const [ws, open] of [...voices, ...screens]) {
       // The same for a talk: a revoked device neither hears the voice nor reads through its tools any more.
       void handler
         .authenticate(open.headers, open.local)
@@ -354,8 +490,9 @@ export function startWebServer(options: WebServerOptions): WebServer {
     req.on("close", () => streams.delete(res));
     lastNode ??= nodeText();
     send(res, "node", lastNode);
-    for (const text of last.values()) send(res, "runs", text);
+    for (const { text } of last.values()) send(res, "runs", text);
     if (lastManagers !== undefined) send(res, "managers", lastManagers);
+    if (lastAutomations !== undefined) send(res, "automations", lastAutomations);
     for (const { text } of lastWorkers.values()) send(res, "workers", text);
     for (const text of lastProposals.values()) send(res, "pipeline_proposals", text);
     if (source.projects().some((p) => !last.has(p.id)) || lastManagers === undefined) void poll();
@@ -594,6 +731,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
 
   /** A call of the node's MCP endpoint: not found while MCP access is off; the endpoint checks the token. */
   const mcpCall = async (req: IncomingMessage, res: ServerResponse) => {
+    // The endpoint is of `/v1` like every other path: its answers name the version too (`writeHead` keeps it).
+    for (const [name, value] of Object.entries(API_VERSION)) res.setHeader(name, value);
     if (endpoint === undefined || !(await options.mcp?.enabled().catch(() => false))) {
       refuse(res, 404, "not_found", "No such thing.");
       return;
@@ -618,6 +757,12 @@ export function startWebServer(options: WebServerOptions): WebServer {
         }
         if (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host)) {
           refuse(res, 421, "misdirected", "This node does not answer to that host name.");
+          return;
+        }
+        // A forward under the node's own address: never one of the node's routes, whatever follows.
+        const atPath = forwardOfPath(req.url ?? "/");
+        if (atPath !== undefined) {
+          await forwardAtPath(req, res, atPath);
           return;
         }
       }
@@ -665,9 +810,37 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       inflight.add(res);
       res.once("close", () => inflight.delete(res));
+      if (match.found && UPLOAD_ROUTES.has(match.key)) {
+        // A file: the handler asks who may send before it reads a byte, and reads the rest as a stream.
+        const ended = new AbortController();
+        req.once("close", () => {
+          if (!req.complete) ended.abort();
+        });
+        const declared = Number(req.headers["content-length"]);
+        const answer = await handler.upload(
+          requestOf(req, url, local),
+          bodyChunks(req, uploadIdleMs),
+          {
+            ...(Number.isFinite(declared) ? { declared } : {}),
+            signal: ended.signal,
+          },
+        );
+        if (res.writableEnded || res.destroyed) return;
+        // An answer before the body was read (refused, too large): the connection ends with it.
+        const unread = !req.complete;
+        res.writeHead(
+          answer.status,
+          unread ? { ...answer.headers, connection: "close" } : answer.headers,
+        );
+        res.end(answer.body, () => {
+          if (unread) req.destroy();
+        });
+        return;
+      }
       let body: string | undefined;
       try {
-        body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
+        body =
+          req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req, bodyMs);
       } catch {
         if (!res.headersSent) res.writeHead(413).end();
         return;
@@ -812,9 +985,254 @@ export function startWebServer(options: WebServerOptions): WebServer {
       ...(recorder === undefined ? {} : { recorder }),
     });
   };
+  /** A window with this much unread skips the screen's frames. */
+  const SCREEN_LAG_BYTES = 2 * 1024 * 1024;
+  /** A window with this much of a shell's output unread pauses it. */
+  const TERMINAL_LAG_BYTES = 1024 * 1024;
+  /**
+   * The live screen of a plugin's sidecar beside an agent (`docs/plugins.md`, "The screen"): a WebSocket relayed to the
+   * session's holder. What the window sends is checked before it goes; what comes back is redacted but for a frame's
+   * picture, which cannot be.
+   */
+  const screenUpgrade = async (
+    req: IncomingMessage,
+    socket: Socket,
+    head: Buffer,
+    local: boolean,
+    key: RouteKey,
+  ) => {
+    const url = new URL(req.url ?? "/", "http://local");
+    const say = (status: number, code: string, message: string) =>
+      refuseUpgrade(socket, status, JSON.stringify({ ok: false, code, message }));
+    const wsKey = websocketKey(req);
+    if (wsKey === undefined) {
+      say(426, "upgrade_required", "This path is served as a WebSocket.");
+      return;
+    }
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (socket.destroyed) return;
+    if (!passed.ok) {
+      refuseUpgrade(socket, passed.response.status, String(passed.response.body));
+      return;
+    }
+    const { project, params } = passed;
+    if (!project) {
+      say(404, "unknown_project", "No project is served under this id.");
+      return;
+    }
+    const plugin = params.plugin ?? "";
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(plugin)) {
+      say(404, "not_found", "No such plugin.");
+      return;
+    }
+    const link = key.includes("/workspaces/")
+      ? await project.api.workspaceScreens?.link(params.ws ?? "", plugin).catch(() => undefined)
+      : key.includes("/workers/")
+        ? await project.api.workers?.screen(params.wid ?? "", plugin).catch(() => undefined)
+        : await project.api.agentScreen?.(params.run ?? "", plugin).catch(() => undefined);
+    if (link === undefined) {
+      say(404, "no_screen", "This agent's session is not running, so it has no screen.");
+      return;
+    }
+    if (socket.destroyed || closing) {
+      link.close();
+      socket.destroy();
+      return;
+    }
+    const ws = acceptWebSocket(socket, wsKey, head);
+    const request = requestOf(req, url, local);
+    screens.set(ws, { headers: request.headers, local, project: project.id });
+    const { redact } = project;
+    link.onMessage((msg) => {
+      if (!ws.open) return;
+      // A window that does not read skips frames rather than fill the node's memory: the next shows the screen as it is.
+      if (msg.t === "frame" && (ws.buffered ?? 0) > SCREEN_LAG_BYTES) return;
+      const out = msg.t === "frame" ? msg : (redactDeep(msg, redact) as typeof msg);
+      ws.sendText(JSON.stringify(out));
+    });
+    link.onEnd(() => ws.close(1000, "the session ended"));
+    ws.onMessage((message) => {
+      if (message.kind !== "text") return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(message.text);
+      } catch {
+        return;
+      }
+      const msg = parseScreenIn(raw);
+      if (msg !== undefined) link.send(msg);
+    });
+    ws.onClose(() => {
+      screens.delete(ws);
+      link.close();
+    });
+  };
+  /**
+   * A person's shell in a workspace (TASK-7GGE, `docs/workspaces.md`, "Terminal"): the node is a client of the
+   * shell's holder, as `kodel agent attach` is, and passes the bytes through. The window sends the keys as binary
+   * messages and a resize as `{"t":"resize","cols":…,"rows":…}`; it gets the terminal's bytes as binary messages and,
+   * at the end, `{"t":"end",…}`. Nothing of it is redacted or kept: it is the person's own terminal.
+   */
+  const terminalUpgrade = async (
+    req: IncomingMessage,
+    socket: Socket,
+    head: Buffer,
+    local: boolean,
+  ) => {
+    const url = new URL(req.url ?? "/", "http://local");
+    const say = (status: number, code: string, message: string) =>
+      refuseUpgrade(socket, status, JSON.stringify({ ok: false, code, message }));
+    const wsKey = websocketKey(req);
+    if (wsKey === undefined) {
+      say(426, "upgrade_required", "This path is served as a WebSocket.");
+      return;
+    }
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (socket.destroyed) return;
+    if (!passed.ok) {
+      refuseUpgrade(socket, passed.response.status, String(passed.response.body));
+      return;
+    }
+    const { project, params } = passed;
+    if (!project) {
+      say(404, "unknown_project", "No project is served under this id.");
+      return;
+    }
+    const size: TerminalSize = (() => {
+      const asked = {
+        cols: Number(url.searchParams.get("cols") ?? ""),
+        rows: Number(url.searchParams.get("rows") ?? ""),
+      };
+      return isTerminalSize(asked) ? asked : { cols: 80, rows: 24 };
+    })();
+    const stream = await project.api.workspaceTerminals
+      ?.link(params.ws ?? "", params.term ?? "")
+      .catch(() => undefined);
+    if (stream === undefined) {
+      say(404, "no_terminal", "This shell does not run.");
+      return;
+    }
+    if (socket.destroyed || closing) {
+      stream.close();
+      socket.destroy();
+      return;
+    }
+    const ws = acceptWebSocket(socket, wsKey, head);
+    const request = requestOf(req, url, local);
+    screens.set(ws, { headers: request.headers, local, project: project.id });
+    const decoder = createFrameDecoder();
+    let ended = false;
+    const end = (text: string) => {
+      if (ended) return;
+      ended = true;
+      if (ws.open) {
+        ws.sendText(text);
+        ws.close(1000, "the shell ended");
+      }
+      stream.close();
+    };
+    // A window that does not read pauses the shell's output rather than fill the node's memory; the holder keeps it.
+    let paused = false;
+    const drain = setInterval(() => {
+      if (paused && (ws.buffered ?? 0) < TERMINAL_LAG_BYTES / 4) {
+        paused = false;
+        stream.resume();
+      }
+    }, 50);
+    drain.unref();
+    stream.onData((data) => {
+      const { frames, problem } = decoder.push(data);
+      for (const frame of frames) {
+        if (frame.type === FRAME.OUTPUT) {
+          if (ws.open) ws.sendBinary(frame.payload);
+        } else if (frame.type === FRAME.BYE) {
+          const bye = parseBye(frame.payload);
+          end(
+            JSON.stringify({
+              t: "end",
+              reason: bye?.reason ?? "ended",
+              ...(bye?.exitCode === undefined ? {} : { exit_code: bye.exitCode }),
+            }),
+          );
+        }
+      }
+      if (problem) end(JSON.stringify({ t: "end", reason: "holder_error" }));
+      if (!paused && (ws.buffered ?? 0) > TERMINAL_LAG_BYTES) {
+        paused = true;
+        stream.pause();
+      }
+    });
+    stream.onClose(() => end(JSON.stringify({ t: "end", reason: "gone" })));
+    ws.onMessage((message) => {
+      if (ended) return;
+      if (message.kind === "binary") {
+        // A shell that takes no input (stopped, Ctrl+S) is not fed the node's memory: the window is let go.
+        // The shell runs on: the window is told nothing of an end, and connects again.
+        if (stream.pending() > TERMINAL_LAG_BYTES) {
+          ended = true;
+          ws.close(1008, "the shell takes no input");
+          stream.close();
+          return;
+        }
+        // The keys, in frames the holder takes: a paste may be longer than one.
+        for (let at = 0; at < message.data.length; at += MAX_FRAME_PAYLOAD) {
+          stream.write(encodeFrame(FRAME.INPUT, message.data.subarray(at, at + MAX_FRAME_PAYLOAD)));
+        }
+        return;
+      }
+      let raw: unknown;
+      try {
+        raw = JSON.parse(message.text);
+      } catch {
+        return;
+      }
+      if (typeof raw !== "object" || raw === null) return;
+      const m = raw as { t?: unknown; cols?: unknown; rows?: unknown };
+      const asked = { cols: m.cols, rows: m.rows };
+      if (m.t === "resize" && isTerminalSize(asked)) stream.write(encodeResize(asked));
+    });
+    ws.onClose(() => {
+      clearInterval(drain);
+      screens.delete(ws);
+      ended = true;
+      stream.close();
+    });
+    stream.write(encodeHello(size));
+  };
+  /** A request under `/fwd/`: the opener, or the forward's login and content while the node opens them under a path. */
+  const forwardAtPath = async (req: IncomingMessage, res: ServerResponse, at: ForwardPath) => {
+    const paths = options.forwardPaths;
+    const proxy = options.forwards;
+    if (at.id === undefined || paths === undefined || proxy === undefined) {
+      refuse(res, 404, "not_found", "No port is forwarded here.");
+      return;
+    }
+    if (at.part === "open") {
+      await paths.open(req, res, at.id);
+      return;
+    }
+    if (!(await paths.pathOn())) {
+      refuse(res, 404, "not_found", "This node does not open ports under a path now.");
+      return;
+    }
+    await proxy.handle(req, res, at.id, mountOf(at));
+  };
+  const mountOf = (at: Exclude<ForwardPath, { id: undefined } | { part: "open" }>): ForwardMount =>
+    at.part === "login"
+      ? { kind: "path", part: "login" }
+      : { kind: "path", part: "content", secret: at.secret, rest: at.rest, bare: at.bare };
   const upgradeOf = (local: boolean) => (req: IncomingMessage, socket: Socket, head: Buffer) => {
     if (closing) {
       socket.destroy();
+      return;
+    }
+    const match = matchRoute("GET", new URL(req.url ?? "/", "http://local").pathname);
+    if (match.found && TERMINAL_UPGRADES.has(match.key)) {
+      void terminalUpgrade(req, socket, head, local).catch(() => socket.destroy());
+      return;
+    }
+    if (match.found && SCREEN_UPGRADES.has(match.key)) {
+      void screenUpgrade(req, socket, head, local, match.key).catch(() => socket.destroy());
       return;
     }
     void voiceUpgrade(req, socket, head, local).catch(() => socket.destroy());
@@ -839,7 +1257,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
       socket.once("close", () => sockets.delete(socket));
     });
     one.headersTimeout = 20_000;
-    one.requestTimeout = 60_000;
+    // Wide, for the upload of a file; a request with a JSON body has its own, shorter, limit (`readBody`).
+    one.requestTimeout = options.uploadTotalMs ?? UPLOAD_TOTAL_MS;
     return one;
   };
   const server = made(false);
@@ -850,6 +1269,33 @@ export function startWebServer(options: WebServerOptions): WebServer {
     "upgrade",
     guarded((req: IncomingMessage, socket: Socket, head: Buffer) => {
       const forward = forwardIdOfHost(req.headers.host);
+      const atPath = forward === undefined ? forwardOfPath(req.url ?? "/") : undefined;
+      if (atPath !== undefined) {
+        // A program's WebSocket under a path: only content, only while the node opens ports so.
+        const proxy = options.forwards;
+        const paths = options.forwardPaths;
+        if (
+          closing ||
+          proxy === undefined ||
+          paths === undefined ||
+          atPath.id === undefined ||
+          atPath.part !== "content" ||
+          (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host))
+        ) {
+          socket.destroy();
+          return;
+        }
+        const id = atPath.id;
+        const mount = mountOf(atPath);
+        void paths
+          .pathOn()
+          .then(async (on) => {
+            if (on) await proxy.upgrade(req, socket, head, id, mount);
+            else socket.destroy();
+          })
+          .catch(() => socket.destroy());
+        return;
+      }
       if (forward === undefined) {
         const asked = matchRoute(
           req.method ?? "GET",
@@ -948,6 +1394,9 @@ export function startWebServer(options: WebServerOptions): WebServer {
     last.delete(id);
     lastWorkers.delete(id);
     for (const [res, open] of [...agentStreams]) if (open.project === id) endAgent(res);
+    for (const [ws, open] of [...screens]) {
+      if (open.project === id) ws.close(1001, "the project is no longer served");
+    }
     // The node's MCP sessions stay: a project gone from the registry is refused at their next call.
     void drainMs;
   };
@@ -972,7 +1421,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const localClosed = new Promise<void>((resolve) => localServer.close(() => resolve()));
       for (const res of streams.keys()) res.end();
       streams.clear();
-      for (const ws of [...voices.keys()]) ws.close(1001, "the node is stopping");
+      for (const ws of [...voices.keys(), ...screens.keys()])
+        ws.close(1001, "the node is stopping");
       for (const res of [...agentStreams.keys()]) endAgent(res);
       const until = Date.now() + drainMs;
       const drained = (async () => {

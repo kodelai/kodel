@@ -22,8 +22,6 @@ const check = (over: Partial<DevPluginCheckView> = {}): DevPluginCheckView => ({
     plugin: "weather",
     version: "0.2.0",
     surfaces: ["tools"],
-    reads: [],
-    credentials: [],
     talks_to: ["api.open-meteo.com"],
     receives: [],
     files: 2,
@@ -65,7 +63,6 @@ describe("yx58 the Plugins window", () => {
     );
     expect(abilityLines(check())).toEqual([
       { label: "Tools", value: "forecast" },
-      { label: "Reads", value: "no variables" },
       { label: "Goes to", value: "api.open-meteo.com" },
     ]);
   });

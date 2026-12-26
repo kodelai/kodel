@@ -5,7 +5,8 @@
  * `Authorization: Bearer` on every call and stream, through `@kodel-ai/node-client`'s `bearer` auth. The person at
  * that machine adds the project over its socket (as `kodel project add` does); from afar a task is created, its
  * pipeline started, a session opened on it and its stream read, the node's stream read; the person's local commands
- * answer it too (TASK-PSBC), the answers hold to the contract of `/v1` (`checkContract`), an MCP token opens nothing,
+ * answer it too (TASK-PSBC), the answers hold to the contract of `/v1` (`checkContract`, the MCP endpoint with a token of its own included), an MCP
+ * token opens nothing else,
  * and a revoked device is refused at its next call. Skipped
  * with its reason where a socket or a port cannot be bound or inside a kodel agent session; `KODEL_REQUIRE_NODE=1`
  * makes a skip a failure.
@@ -18,6 +19,7 @@ import { join } from "node:path";
 import { ApiError, createNodeClient } from "@kodel-ai/node-client";
 import { checkContract } from "@kodel-ai/node-client/contract-check";
 import { DeviceStore } from "../src/web/devices";
+import { TokenStore } from "../src/web/tokens";
 import { daemonRunRefused } from "./web-source";
 
 const why: string | undefined = await new Promise<string | undefined>((resolve) => {
@@ -121,7 +123,18 @@ describe("the desktop window's path against a remote node", () => {
       const port = await freePort();
       child = spawn(
         "bun",
-        [main, "daemon", "run", "--port", String(port), "--host", "127.0.0.1", "--url", PUBLIC],
+        [
+          main,
+          "daemon",
+          "run",
+          "--port",
+          String(port),
+          "--host",
+          "127.0.0.1",
+          "--url",
+          PUBLIC,
+          "--mcp",
+        ],
         {
           env: { ...withoutEngine(process.env), KODEL_STATE_DIR: stateDir, PATH: path },
           stdio: "pipe",
@@ -246,8 +259,21 @@ describe("the desktop window's path against a remote node", () => {
             ? started.result.run_id
             : undefined;
         expect(run).toBeDefined();
+        // The MCP endpoint is held to it with a token that may only read (`see`): the check opens a session there and
+        // closes it, calling no tool. The person makes the token on this throwaway node, as `kodel web token add` does.
+        const mcp = await new TokenStore(join(stateDir, "web")).add({
+          name: "contract check",
+          rights: ["see"],
+          projects: ["app"],
+        });
         expect(
-          await checkContract({ baseUrl: address, token: credential, project: "app", run }),
+          await checkContract({
+            baseUrl: address,
+            token: credential,
+            project: "app",
+            run,
+            mcpToken: mcp.token,
+          }),
         ).toEqual([]);
         await until("the node's stream speaks", async () => (events.length > 0 ? true : undefined));
       } finally {

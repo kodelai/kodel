@@ -4,6 +4,7 @@
  */
 
 export * from "./executor";
+export * from "./forward-settings";
 export * from "./project-settings";
 export * from "./record";
 export * from "./registry";

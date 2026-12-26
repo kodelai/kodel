@@ -32,20 +32,20 @@ const failed = (stderr: string, code = 128): GitAnswer => ({
   stderr,
 });
 
-/** git: its version, origin's address, and what ls-remote answers. */
+/** git: its version and what ls-remote answers (the address it was asked in `args`). */
 function fakeGit(answers: {
   version?: GitAnswer;
-  remote?: GitAnswer;
   reach?: GitAnswer;
-}): GitRun & { envs: (Record<string, string> | undefined)[] } {
+}): GitRun & { envs: (Record<string, string> | undefined)[]; args: string[][] } {
   const envs: (Record<string, string> | undefined)[] = [];
-  const run = async (args: string[], _cwd: string, _t: number, env?: Record<string, string>) => {
-    if (args[0] === "--version") return answers.version ?? ok("git version 2.43.0\n");
-    if (args[0] === "remote") return answers.remote ?? ok("git@github.com:acme/app.git\n");
+  const args: string[][] = [];
+  const run = async (a: string[], _cwd: string, _t: number, env?: Record<string, string>) => {
+    if (a[0] === "--version") return answers.version ?? ok("git version 2.43.0\n");
     envs.push(env);
+    args.push(a);
     return answers.reach ?? ok("abc\tHEAD\n");
   };
-  return Object.assign(run, { envs });
+  return Object.assign(run, { envs, args });
 }
 
 const CLAUDE: EngineView = {
@@ -90,6 +90,7 @@ function options(over: Partial<ReadinessOptions> = {}): ReadinessOptions {
     probe: async () => [CLAUDE, NO_CODEX],
     exec: authExec(true),
     git: fakeGit({}),
+    remoteOf: async () => ({ url: "git@github.com:acme/app.git" }),
     readText: async () =>
       JSON.stringify({ projects: { "/srv": { hasTrustDialogAccepted: true } } }),
     now: () => 1_000,
@@ -154,7 +155,7 @@ describe("the readiness of a node", () => {
     const r = await checkReadiness(
       options({
         probe: async () => [NO_CODEX],
-        git: fakeGit({ version: { kind: "missing" }, remote: { kind: "missing" } }),
+        git: fakeGit({ version: { kind: "missing" }, reach: { kind: "missing" } }),
       }),
     );
     expect(byId(r, "git")?.state).toBe("problem");
@@ -165,12 +166,16 @@ describe("the readiness of a node", () => {
 
   test("server_node_git_reach_asks_for_nothing_and_says_kodels_words", async () => {
     const git = fakeGit({
-      remote: ok("https://bot:ghp_secret123@github.com/acme/app.git\n"),
       reach: failed(
         "remote: Invalid username or password.\nfatal: Authentication failed for 'https://bot:ghp_secret123@github.com/acme/app.git/'",
       ),
     });
-    const r = await checkReadiness(options({ git }));
+    const r = await checkReadiness(
+      options({
+        git,
+        remoteOf: async () => ({ url: "https://bot:ghp_secret123@github.com/acme/app.git" }),
+      }),
+    );
     const repo = byId(r, "repo:app");
     expect(repo?.state).toBe("problem");
     expect(repo?.value).toBe("https://github.com/acme/app.git: git could not sign in");
@@ -197,14 +202,36 @@ describe("the readiness of a node", () => {
   });
 
   test("server_node_project_without_origin_is_unknown_not_a_problem", async () => {
-    const r = await checkReadiness(
-      options({ git: fakeGit({ remote: failed("error: No such remote 'origin'", 2) }) }),
-    );
+    const r = await checkReadiness(options({ remoteOf: async () => ({}) }));
     expect(byId(r, "repo:app")).toMatchObject({
       state: "unknown",
-      value: "the project has no remote named origin",
+      value: "the node knows no remote of the project",
     });
     expect(r.ready).toBe(true);
+  });
+
+  test("f18_readiness_reaches_the_bound_remote_and_refuses_a_rewrite_of_the_repository", async () => {
+    const git = fakeGit({});
+    await checkReadiness(options({ git }));
+    // The address the node knows, never `origin` as the checkout's configuration names it now.
+    expect(git.args[0]).toEqual([
+      "ls-remote",
+      "--exit-code",
+      "git@github.com:acme/app.git",
+      "HEAD",
+    ]);
+    const refused = fakeGit({});
+    const r = await checkReadiness(
+      options({
+        git: refused,
+        remoteOf: async () => ({
+          url: "https://github.com/acme/app.git",
+          refused: "the repository's own git configuration (local) rewrites the project's remote",
+        }),
+      }),
+    );
+    expect(byId(r, "repo:app")?.state).toBe("problem");
+    expect(refused.args).toEqual([]);
   });
 
   test("server_node_untrusted_folder_is_unknown_and_a_refused_start_is_a_problem", async () => {

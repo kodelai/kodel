@@ -129,6 +129,7 @@ export function createRunGatherer(deps: {
       const base: ServeRunView = {
         runId,
         status: state.status,
+        startedAt: summary.meta.createdAt,
         canNote: false,
         ...(state.taskKey === undefined ? {} : { taskKey: state.taskKey }),
         ...(deps.host.foreignRootOf?.(summary.meta) === undefined
@@ -206,6 +207,7 @@ export function createRunGatherer(deps: {
       const base: ServeRunView = {
         runId,
         status: state.status,
+        startedAt: summary.meta.createdAt,
         canNote: capabilitiesOf(state.v).workerNotes,
         ...(state.taskKey === undefined ? {} : { taskKey: state.taskKey }),
         waitsForPerson: false,
@@ -230,8 +232,16 @@ export function createRunGatherer(deps: {
         const run = await deps.host.open(runId);
         if (run === undefined) throw new KodelError("UNKNOWN_RUN", `there is no run "${runId}"`);
         const next = await run.inspect();
-        const waiting = "waiting" in next;
-        const agentStep = "node" in next;
+        // A person who intervenes in a step (any branch of a fork) holds the run as at a gate (TASK-S8RK): its agent
+        // idle meanwhile waits for that person by design, and has not stopped.
+        const intervening = state.active.some((v) => v.intervention !== undefined);
+        // So does a change of the pipeline that waits for the person: the step's hand-in is held until they decide.
+        const changing =
+          "node" in next &&
+          next.node.pipeline_change !== undefined &&
+          next.node.pipeline_change.refused === undefined;
+        const waiting = "waiting" in next || intervening || changing;
+        const agentStep = "node" in next && !intervening && !changing;
         const at = now();
         const kept = liveTerminal ? liveJournals.get(runId) : undefined;
         // The journal of a live worker's run is read at most once a minute, and when its answer changed

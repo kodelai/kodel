@@ -61,6 +61,21 @@ export interface NodeStats {
   };
   /** Attempts of the step that the scope left out: they ran on another definition. */
   elsewhere: number;
+  /**
+   * Checks of the step a person overrode (TASK-S8RK), over every run: a sign of a check that is flaky or too strict.
+   * Not an outcome of the attempts.
+   */
+  overridden: number;
+  /**
+   * Times a person skipped the step (TASK-S8RK), over every run: neither a failure nor a pass, so in neither
+   * `failed` nor `outcomes`.
+   */
+  skipped: number;
+  /**
+   * At a gate: the agent's turns on the person's messages there (TASK-S8RK), over every run, and how many of them
+   * changed the files. Absent when there was none.
+   */
+  gateTurns?: { turns: number; edits: number };
   /** Over the attempts that recorded their usage. */
   usage: {
     attempts: number;
@@ -75,7 +90,8 @@ export interface NodeStats {
 }
 
 /** One definition of a step, with everything a step shows, counted over the attempts that ran on it. */
-export interface NodeVersion extends Omit<NodeStats, "node" | "elsewhere"> {
+export interface NodeVersion
+  extends Omit<NodeStats, "node" | "elsewhere" | "overridden" | "skipped" | "gateTurns"> {
   /** 1 for the oldest definition seen. */
   index: number;
   /** The definition is the one the pipeline has now. */
@@ -112,6 +128,93 @@ export interface PipelineStats {
   nodes: NodeStats[];
   /** The steps whose definition changed, with what the attempts on each version show. */
   versions: NodeVersions[];
+  /**
+   * A person's interventions in agent steps (TASK-S8RK): how many, in how many runs, per step, and their seconds;
+   * absent when no run had one.
+   */
+  interventions?: { total: number; runs: number; byNode: Record<string, number>; seconds: number };
+  /**
+   * The skills the steps were given (`docs/skills.md`), each over the attempts that had it, and per version: absent
+   * when no attempt of these runs had one.
+   */
+  skills?: SkillStats[];
+}
+
+/** How the attempts that were given one skill went. */
+export interface SkillStats {
+  ref: string;
+  /** Runs with an attempt given it, and those attempts. */
+  runs: number;
+  attempts: number;
+  /** Attempts it was handed to with its text (`invoke`). */
+  invoked: number;
+  /** Attempts that failed (a check, a command or a person's rejection). */
+  failed: number;
+  /** Steps (a step of a run) whose first attempt with it passed, over the steps given it. */
+  firstTry: { passed: number; steps: number };
+  /** The same per version of the skill, oldest first. */
+  versions: { hash: string; firstSeen: number; attempts: number; failed: number }[];
+}
+
+/** The skills of the attempts of these runs, counted (`PipelineStats.skills`). */
+export function skillStatsOf(runs: StatsRun[]): SkillStats[] {
+  const byRef = new Map<
+    string,
+    {
+      runs: Set<string>;
+      attempts: number;
+      invoked: number;
+      failed: number;
+      steps: number;
+      firstPassed: number;
+      versions: Map<string, { firstSeen: number; attempts: number; failed: number }>;
+    }
+  >();
+  for (const run of [...runs].sort((a, b) => a.at - b.at)) {
+    for (const node of run.report.nodes) {
+      const seenHere = new Set<string>();
+      for (const a of node.attempts) {
+        for (const s of a.skills ?? []) {
+          const row = byRef.get(s.ref) ?? {
+            runs: new Set<string>(),
+            attempts: 0,
+            invoked: 0,
+            failed: 0,
+            steps: 0,
+            firstPassed: 0,
+            versions: new Map(),
+          };
+          row.runs.add(run.runId);
+          row.attempts++;
+          if (s.invoked) row.invoked++;
+          if (a.failure) row.failed++;
+          if (!seenHere.has(s.ref)) {
+            seenHere.add(s.ref);
+            row.steps++;
+            if (a.failure === undefined && a.outcome !== undefined) row.firstPassed++;
+          }
+          const version = row.versions.get(s.hash) ?? { firstSeen: run.at, attempts: 0, failed: 0 };
+          version.attempts++;
+          if (a.failure) version.failed++;
+          row.versions.set(s.hash, version);
+          byRef.set(s.ref, row);
+        }
+      }
+    }
+  }
+  return [...byRef]
+    .sort((a, b) => b[1].attempts - a[1].attempts || a[0].localeCompare(b[0], "en"))
+    .map(([ref, r]) => ({
+      ref,
+      runs: r.runs.size,
+      attempts: r.attempts,
+      invoked: r.invoked,
+      failed: r.failed,
+      firstTry: { passed: r.firstPassed, steps: r.steps },
+      versions: [...r.versions]
+        .map(([hash, v]) => ({ hash, ...v }))
+        .sort((a, b) => a.firstSeen - b.firstSeen),
+    }));
 }
 
 const EMPTY: Spread = { n: 0, mean: 0, median: 0, p90: 0, max: 0 };
@@ -159,7 +262,7 @@ function describeAttempts(
   gate: boolean,
   runs: number,
   attempts: AttemptReport[],
-): Omit<NodeStats, "elsewhere"> {
+): Omit<NodeStats, "elsewhere" | "overridden" | "skipped"> {
   const outcomes: Record<string, number> = {};
   const failures = new Map<string, { source: string; reason: string; n: number }>();
   const findings = { attempts: 0, rows: 0, bySeverity: {} as Record<string, number> };
@@ -251,9 +354,30 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
   let withUsage = 0;
   let used = 0;
   let scoped = 0;
+  /** Per step: the checks a person overrode, over every run (an override has no definition to scope by). */
+  const overrides = new Map<string, number>();
+  /** Per step: the times a person skipped it, over every run (a skip has no definition to scope by). */
+  const skips = new Map<string, number>();
+  /** Per gate: the agent's turns there and the ones that changed files, over every run. */
+  const turns = new Map<string, { turns: number; edits: number }>();
+  const turnsOf = (name: string) => {
+    const t = turns.get(name);
+    return t === undefined ? {} : { gateTurns: t };
+  };
 
   for (const run of ordered) {
+    for (const t of run.report.gate_turns ?? []) {
+      const was = turns.get(t.node) ?? { turns: 0, edits: 0 };
+      turns.set(t.node, { turns: was.turns + 1, edits: was.edits + (t.edited ? 1 : 0) });
+    }
     byStatus[run.report.status] = (byStatus[run.report.status] ?? 0) + 1;
+    for (const o of run.report.overrides ?? []) {
+      overrides.set(o.node, (overrides.get(o.node) ?? 0) + 1);
+    }
+    for (const skip of run.report.skips ?? []) {
+      skips.set(skip.node, (skips.get(skip.node) ?? 0) + 1);
+      if (!met.includes(skip.node)) met.push(skip.node);
+    }
     let any = false;
     for (const node of run.report.nodes) {
       const attempts = node.attempts.filter(ended);
@@ -280,7 +404,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
     const visits = byNode.get(name);
     if (!visits) {
       // A step the pipeline has is listed even when nothing has run on its present definition yet.
-      if (!options.order?.includes(name)) return [];
+      if (!options.order?.includes(name) && !skips.has(name)) return [];
       return [
         {
           node: name,
@@ -303,6 +427,9 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
             cache_write: 0,
           },
           elsewhere: elsewhere.get(name) ?? 0,
+          overridden: overrides.get(name) ?? 0,
+          skipped: skips.get(name) ?? 0,
+          ...turnsOf(name),
         },
       ];
     }
@@ -316,6 +443,9 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
           visits.flatMap((v) => v.attempts),
         ),
         elsewhere: elsewhere.get(name) ?? 0,
+        overridden: overrides.get(name) ?? 0,
+        skipped: skips.get(name) ?? 0,
+        ...turnsOf(name),
       },
     ];
   });
@@ -323,6 +453,15 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
   const finished = ordered.filter((r) =>
     ["completed", "failed", "canceled"].includes(r.report.status),
   );
+  const intervened = ordered.filter((r) => (r.report.interventions?.length ?? 0) > 0);
+  const byNodeIv: Record<string, number> = {};
+  let ivSeconds = 0;
+  for (const run of intervened) {
+    for (const item of run.report.interventions ?? []) {
+      byNodeIv[item.node] = (byNodeIv[item.node] ?? 0) + 1;
+      ivSeconds += item.seconds;
+    }
+  }
   return {
     scope: options.scope,
     runs: { total: ordered.length, used, byStatus },
@@ -334,6 +473,17 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
     },
     nodes,
     versions: versionsOf(ordered, order, options),
+    ...(skillStatsOf(ordered).length === 0 ? {} : { skills: skillStatsOf(ordered) }),
+    ...(intervened.length === 0
+      ? {}
+      : {
+          interventions: {
+            total: Object.values(byNodeIv).reduce((a, b) => a + b, 0),
+            runs: intervened.length,
+            byNode: byNodeIv,
+            seconds: Math.round(ivSeconds * 10) / 10,
+          },
+        }),
   };
 }
 

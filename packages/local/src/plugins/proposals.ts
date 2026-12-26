@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError, redactText } from "@kodel-ai/pipeline-core";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { writeAtomic } from "../pipeline-store";
 
 export const PLUGIN_PROPOSAL_VERSION = 1;

@@ -7,7 +7,7 @@
 import type { McpAccessView, McpRightView, McpTokenView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { copyText } from "./github-sign-in";
+import { CopyIconButton } from "./github-sign-in";
 import {
   bodyOf,
   connectText,
@@ -31,34 +31,6 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const day = (ms: number) =>
   new Date(ms).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
 
-function CopyButton(props: { text: string; label: string; id?: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button
-      type="button"
-      class="ws-mcp-copy"
-      id={props.id}
-      title={done ? "Copied" : props.label}
-      aria-label={props.label}
-      onClick={() =>
-        void copyText(props.text).then((ok) => {
-          setDone(ok);
-          if (ok) setTimeout(() => setDone(false), 2_000);
-        })
-      }
-    >
-      {done ? (
-        "✓"
-      ) : (
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-          <path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" />
-        </svg>
-      )}
-    </button>
-  );
-}
-
 /** The lines that connect each engine, with the token when it is known, `<token>` when it is not. */
 function ConnectLines(props: { url: string; token?: string }) {
   const [engine, setEngine] = useState<Engine>("claude");
@@ -81,7 +53,7 @@ function ConnectLines(props: { url: string; token?: string }) {
       </div>
       <div class="ws-mcp-code">
         <pre>{text}</pre>
-        <CopyButton text={text} label="Copy" />
+        <CopyIconButton text={text} label="Copy" />
       </div>
     </div>
   );
@@ -117,6 +89,7 @@ export function McpAccessSection() {
       await load();
     } catch (e) {
       setError(messageOf(e));
+      await load().catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -160,7 +133,15 @@ export function McpAccessSection() {
                   label="Serve MCP on this node"
                   checked={view.enabled}
                   disabled={busy}
-                  onChange={(on) => void act(() => api.setMcpAccess(on))}
+                  onChange={(on) =>
+                    void act(async () => {
+                      await api.changeSettings({
+                        scope: "node",
+                        values: [{ setting: "node.mcp.enabled", from: view.enabled, to: on }],
+                      });
+                      return api.mcpAccess();
+                    })
+                  }
                 />
               </span>
             </div>
@@ -173,7 +154,7 @@ export function McpAccessSection() {
               <>
                 <div class="ws-mcp-addr">
                   <code id="ws-mcp-url">{url}</code>
-                  <CopyButton text={url} label="Copy the address" id="ws-mcp-url-copy" />
+                  <CopyIconButton text={url} label="Copy the address" id="ws-mcp-url-copy" />
                 </div>
                 <details class="ws-mcp-fold" id="ws-mcp-howto">
                   <summary>Connect a client</summary>
@@ -304,7 +285,7 @@ export function McpAccessSection() {
         >
           <div class="ws-mcp-addr">
             <code id="ws-mcp-secret">{made.token}</code>
-            <CopyButton text={made.token} label="Copy the token" />
+            <CopyIconButton text={made.token} label="Copy the token" />
           </div>
           <p class="ws-mcp-notice">
             Shown only now. Keep it like a password; if it leaks, revoke it.

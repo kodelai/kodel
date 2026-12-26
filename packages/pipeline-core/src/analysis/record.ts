@@ -10,7 +10,7 @@
  * Machine-local state with one codec per kind: `decode` drops unknown fields of a known `v` and refuses a newer `v`
  * with "upgrade kodel"; `encode` writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { EFFORTS } from "../sessions/events";
 import { ANALYZER_ENGINES, decodeLenient } from "./settings";
 
@@ -117,7 +117,8 @@ export const ledgerLineSchema = z
     source: z.string().min(1).max(200),
     key: z.string().min(1).max(300),
     trigger: z.enum(["auto", "manual"]),
-    outcome: z.enum(["done", "failed"]),
+    /** `stopped`: a person stopped the call halfway; it was paid for and counts like the others. */
+    outcome: z.enum(["done", "failed", "stopped"]),
     /** With `failed`: whether the engine or the task failed (only engine failures count toward the pause). */
     failure: z.enum(["engine", "task"]).optional(),
     engine: z.enum(ANALYZER_ENGINES),

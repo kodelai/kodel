@@ -89,6 +89,8 @@ for (const [entry, out, extra] of [
   ["src/hook-bin.ts", "dist/kodel-hook.js", []],
   // The process a plugin runs in: Node only, no Kodel code in it (TASK-PC62).
   ["src/plugin-host.ts", "dist/kodel-plugin-host.js", []],
+  // The process `kodel plugin test` runs a plugin of api 2 in: Node only, like the host.
+  ["src/plugin-test-runner.ts", "dist/kodel-plugin-test-runner.js", []],
 ]) {
   const built = spawnSync(
     "bun",
@@ -114,6 +116,20 @@ for (const [entry, out, extra] of [
   chmodSync(join(cli, out), 0o755);
 }
 
+// The node's copy of `@kodel-ai/plugin-api` (plugin api 2): what a plugin's `import "@kodel-ai/plugin-api"` gets, and
+// its `/testing` for `kodel plugin test`. One ESM file each, with nothing to import but `node:` modules.
+for (const [entry, out] of [
+  ["../plugin-api/src/index.ts", "dist/kodel-plugin-api.mjs"],
+  ["../plugin-api/src/testing.ts", "dist/kodel-plugin-api-testing.mjs"],
+]) {
+  const built = spawnSync(
+    "bun",
+    ["build", entry, "--target", "node", "--format", "esm", "--outfile", out],
+    { cwd: cli, stdio: "inherit" },
+  );
+  if (built.status !== 0) process.exit(built.status ?? 1);
+}
+
 // The plugins bundled with kodel (`from: builtin:<name>`) run from beside `kodel.js`, as they are in the repository:
 // a plugin is its folder, and its tree is what the node reads and runs.
 {
@@ -126,9 +142,11 @@ for (const [entry, out, extra] of [
     // so the shipped copy runs JavaScript (the plugin is erasable TypeScript with no imports at run time).
     const manifestFile = join(to, name, "kodel-plugin.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
-    if (typeof manifest.entry === "string" && manifest.entry.endsWith(".ts")) {
-      const ts = join(to, name, manifest.entry);
-      const js = `${manifest.entry.slice(0, -".ts".length)}.js`;
+    // The plugin's entry and its sidecar's (`sidecar.entry`), each turned into JavaScript.
+    const toJs = (entry) => {
+      if (typeof entry !== "string" || !entry.endsWith(".ts")) return entry;
+      const ts = join(to, name, entry);
+      const js = `${entry.slice(0, -".ts".length)}.js`;
       const built = spawnSync(
         "bun",
         ["build", ts, "--no-bundle", "--target", "node", "--outfile", join(to, name, js)],
@@ -136,7 +154,16 @@ for (const [entry, out, extra] of [
       );
       if (built.status !== 0) process.exit(built.status ?? 1);
       rmSync(ts);
-      writeFileSync(manifestFile, `${JSON.stringify({ ...manifest, entry: js }, null, 2)}\n`);
-    }
+      return js;
+    };
+    const entry = toJs(manifest.entry);
+    const sidecar =
+      manifest.sidecar === undefined
+        ? undefined
+        : { ...manifest.sidecar, entry: toJs(manifest.sidecar.entry) };
+    writeFileSync(
+      manifestFile,
+      `${JSON.stringify({ ...manifest, ...(entry === undefined ? {} : { entry }), ...(sidecar === undefined ? {} : { sidecar }) }, null, 2)}\n`,
+    );
   }
 }

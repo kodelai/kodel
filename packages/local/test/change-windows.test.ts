@@ -60,7 +60,7 @@ describe("run_feed what each gate and attempt changed", () => {
     await writeFile(join(dir, "plan.md"), "one\ntwo\n");
     await run.completeStep("plan", 1);
     await run.settle();
-    await run.decideHuman("approval", "rejected", "say more");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected", "say more");
     await run.settle();
     await writeFile(join(dir, "plan.md"), "one\ntwo\nthree\n");
     await writeFile(join(dir, "notes.txt"), "n\n");

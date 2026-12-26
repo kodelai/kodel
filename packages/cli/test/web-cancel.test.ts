@@ -12,6 +12,7 @@ import type { Session } from "../src/tui/session";
 import { projectApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import {
+  CANCEL_TASK_READ_MS,
   COOKIE,
   createHandler,
   type WebApi,
@@ -302,5 +303,42 @@ describe("cancel from the web UI", () => {
     });
     expect(reasons).toEqual(["why"]);
     expect(await api.cancel?.("r_nope", "why")).toMatchObject({ ok: false, code: "UNKNOWN_RUN" });
+  });
+});
+
+describe("f21 the cancel of a run whose task was closed outside", () => {
+  test("f21_the_check_says_whether_the_task_is_closed_in_its_tracker_now", async () => {
+    for (const [state, closed] of [
+      ["done", true],
+      ["progress", false],
+    ] as const) {
+      const { api } = fakeApi();
+      api.tasks = async () => ({ status: "error", message: "unused" });
+      api.task = async (key: string) => ({
+        status: "ready",
+        card: { key, title: key, state, status: state } as never,
+      });
+      const { pair, check } = await setup(api);
+      const cookie = await pair();
+      const checked = bodyOf(await check(cookie, "r_run", "why"));
+      expect(checked.task).toBe("TASK-1");
+      expect(checked.task_closed).toBe(closed);
+    }
+    // A tracker that does not answer in time says nothing either way, and the check does not wait for it.
+    {
+      const { api } = fakeApi();
+      api.tasks = async () => ({ status: "error", message: "unused" });
+      api.task = () => new Promise(() => undefined);
+      const { pair, check } = await setup(api);
+      const cookie = await pair();
+      const started = Date.now();
+      const checked = bodyOf(await check(cookie, "r_run", "why"));
+      expect(checked.task_closed).toBeUndefined();
+      expect(Date.now() - started).toBeLessThan(CANCEL_TASK_READ_MS + 1_500);
+    }
+    // A tracker that cannot be asked says nothing either way.
+    const { api } = fakeApi();
+    const { pair, check } = await setup(api);
+    expect(bodyOf(await check(await pair(), "r_run", "why")).task_closed).toBeUndefined();
   });
 });

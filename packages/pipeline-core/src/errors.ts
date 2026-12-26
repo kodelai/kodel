@@ -57,9 +57,34 @@ export const ERROR_CODES = [
   "PLUGIN_API_UNSUPPORTED",
   "PLUGIN_INVALID",
   "PLUGIN_FAILED",
+  "PLUGIN_UNSUPPORTED",
+  "PLUGIN_NETWORK_DENIED",
+  "PLUGIN_PERMISSION_DENIED",
+  "PLUGIN_NO_RUN",
+  "PLUGIN_SIGNED_OUT",
+  "PLUGIN_RATE_LIMITED",
+  "PLUGIN_RESPONSE_TOO_LARGE",
+  "PLUGIN_TIMEOUT",
+  "PLUGIN_CANCELLED",
+  // The sidecar of a plugin (TASK browser, stage 1) serves one step of a run at a time.
+  "SIDECAR_IN_OTHER_STEP",
+  // The screen of a sidecar (stage 4, 7): a person drives it now; a watched host is opened only while someone looks.
+  "SCREEN_HELD_BY_PERSON",
+  "SCREEN_NEEDS_WATCHER",
+  // The environment of a plugin's step (TASK-RDET part 6): thrown by a plugin, never by the node. The step waits for
+  // the person; the agent's attempt is not spent.
+  "ENV_AUTH_EXPIRED",
+  "ENV_NO_ACCESS",
+  "ENV_UNAVAILABLE",
+  "ENV_REJECTED",
+  "ENV_NOT_FOUND",
+  "ENV_RATE_LIMITED",
   "GATE_COMMENTS_UNDECIDED",
+  "GATE_OUTDATED",
+  "GATE_RERUN_RUNNING",
   "NOT_AT_GATE",
   "CONNECTOR_UNAVAILABLE",
+  "SKILL_UNAVAILABLE",
   "CONNECTOR_NOT_IN_STEP",
   "CODE_AUTH_FAILED",
   "CODE_RATE_LIMITED",
@@ -72,6 +97,17 @@ export const ERROR_CODES = [
   "AMBIGUOUS_STEP",
   "FINDINGS_UNANSWERED",
   "RECHECK_NOT_ALLOWED",
+  "SETTINGS_CHANGED",
+  "SETTINGS_INVALID",
+  "SETTINGS_WRITE_FAILED",
+  "SETTINGS_NOT_ON_NODE",
+  "NOTHING_TO_CHANGE",
+  "INTERVENTION_OPEN",
+  "OVERRIDE_STALE",
+  "ROLE_REQUIRED",
+  "WORKSPACE_SETUP_MISSING",
+  "SANDBOX_MODE_UNAVAILABLE",
+  "WORKSPACE_MODE_CHANGED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -118,3 +154,16 @@ export class KodelError extends Error {
     return error;
   }
 }
+
+/** The codes of the environment a plugin throws (`ENV_*`): the step waits for the person. */
+export const ENV_ERROR_CODES = [
+  "ENV_AUTH_EXPIRED",
+  "ENV_NO_ACCESS",
+  "ENV_UNAVAILABLE",
+  "ENV_REJECTED",
+  "ENV_NOT_FOUND",
+  "ENV_RATE_LIMITED",
+] as const;
+export type EnvErrorCode = (typeof ENV_ERROR_CODES)[number];
+export const isEnvCode = (code: unknown): code is EnvErrorCode =>
+  typeof code === "string" && (ENV_ERROR_CODES as readonly string[]).includes(code);

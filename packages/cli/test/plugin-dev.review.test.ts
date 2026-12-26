@@ -25,6 +25,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { describe25 } from "../../local/test/helpers/node25";
 import {
   createPluginDevServer,
   type PluginDevServerDeps,
@@ -215,7 +216,7 @@ describe("review plugin-dev sessions", () => {
   });
 });
 
-describe("review plugin try", () => {
+describe25("review plugin try", () => {
   test("review_plugin_try_does_not_follow_a_link_made_after_the_inspection", async () => {
     const folder = join(base, "leaky");
     const storage = join(base, "scratch");
@@ -229,8 +230,6 @@ describe("review plugin try", () => {
         version: "0.1.0",
         api: 1,
         entry: "plugin.mjs",
-        env: [],
-        network: [],
         tools: [{ name: "read", description: "r", input: { type: "object", properties: {} } }],
       }),
     );
@@ -263,14 +262,12 @@ export default { setup(host) { host.tools.handle("read", async () => {
         version: "0.1.0",
         api: 1,
         entry: "plugin.mjs",
-        env: [],
-        network: [],
         tools: [{ name: "fail", description: "f", input: { type: "object", properties: {} } }],
       }),
     );
     writeFileSync(
       join(folder, "plugin.mjs"),
-      `export default { setup(host) { host.tools.handle("fail", async () => ({ content: [{ type: "text", text: "no" }], isError: true })); } };`,
+      `export default { setup(host) { host.tools.handle("fail", async () => host.tools.result({ content: [{ type: "text", text: "no" }], isError: true })); } };`,
     );
     const tried = await tryPluginTool({ folder, tool: "fail", args: {} });
     expect(tried.ok).toBe(true);

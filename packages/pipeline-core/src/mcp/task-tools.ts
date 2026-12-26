@@ -7,7 +7,7 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { RUN_ID_PATTERN } from "../run-id";
 import type { TaskOnRunMode } from "../run-task";
 import { failure, type ToolResult } from "../service";

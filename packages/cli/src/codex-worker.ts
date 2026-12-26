@@ -28,6 +28,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   type EngineAdapter,
+  type EngineAttachment,
   type EngineEvent,
   type EngineListener,
   type EngineReady,
@@ -41,7 +42,7 @@ import {
   spawnEngine,
   WORKER_ENGINES,
 } from "@kodel-ai/local";
-import { type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import { maskCallInput, type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
 import type { AgentProfile, ProfileWorkerArgv } from "./agent-profiles";
 import { RECORDED_SENT_KEY, type StreamReplay } from "./claude-sdk";
 import { digest } from "./claude-stream";
@@ -56,6 +57,16 @@ import {
   workerPrompt,
   workerWaitCommand,
 } from "./claude-worker";
+import { dataUrlOf, type EngineFileContent, engineFileLine, readEngineFile } from "./engine-files";
+import {
+  liveSessionSkills,
+  sessionSkillCall,
+  sessionSkillsRoot,
+  skillCallAsText,
+  skillFileUnchanged,
+  skillsChangeNote,
+  withSkillsNote,
+} from "./skills/session";
 
 export const CODEX_ENGINE = "codex";
 
@@ -392,43 +403,73 @@ const jsonSummary = (value: unknown): string | undefined => {
   if (value === undefined || value === null) return undefined;
   let said: string;
   try {
-    said = JSON.stringify(value) ?? "";
+    // A credential named in the arguments (`claim_token`) never reaches the summary, whatever redaction finds later.
+    said = JSON.stringify(maskCallInput(value)) ?? "";
   } catch {
     return undefined;
   }
   return said === "" || said === "{}" ? undefined : cut(said);
 };
 
-/** The tool an item is, as the session names it, with the few words a person reads beside it; nothing for no tool. */
-export function codexTool(item: Json): { name: string; summary?: string } | undefined {
-  const withSummary = (name: string, summary: string | undefined) =>
-    summary === undefined || summary === "" ? { name } : { name, summary: cut(summary) };
+/**
+ * The tool an item is, as the session names it, with the few words a person reads beside it and its whole input
+ * (the holder masks, redacts and cuts it); nothing for no tool.
+ */
+export function codexTool(
+  item: Json,
+): { name: string; summary?: string; input?: unknown } | undefined {
+  const withSummary = (name: string, summary: string | undefined, input?: unknown) => ({
+    name,
+    ...(summary === undefined || summary === "" ? {} : { summary: cut(summary) }),
+    ...(input === undefined || input === null ? {} : { input }),
+  });
   switch (item.type) {
     case "commandExecution":
-      return withSummary("shell", text(item.command));
+      return withSummary("shell", text(item.command), text(item.command));
     case "fileChange": {
       const paths = Array.isArray(item.changes)
         ? item.changes.flatMap((c) => (isObject(c) && typeof c.path === "string" ? [c.path] : []))
         : [];
-      return withSummary("apply_patch", paths.join(", "));
+      return withSummary("apply_patch", paths.join(", "), item.changes);
     }
     case "mcpToolCall":
       return withSummary(
         `${text(item.server) ?? "mcp"}.${text(item.tool) ?? "tool"}`,
         jsonSummary(item.arguments),
+        item.arguments,
       );
     case "dynamicToolCall":
       return withSummary(
         `${text(item.namespace) ?? "dynamic"}.${text(item.tool) ?? "tool"}`,
         jsonSummary(item.arguments),
+        item.arguments,
       );
     case "collabAgentToolCall":
-      return withSummary(`agent.${text(item.tool) ?? "tool"}`, text(item.prompt) ?? undefined);
+      return withSummary(
+        `agent.${text(item.tool) ?? "tool"}`,
+        text(item.prompt) ?? undefined,
+        text(item.prompt),
+      );
     case "webSearch":
-      return withSummary("web_search", text(item.query));
+      return withSummary("web_search", text(item.query), text(item.query));
     default:
       return undefined;
   }
+}
+
+/** What a finished item returned, as text: a command's output, an MCP call's text content, an error. */
+function codexOutput(item: Json): string | undefined {
+  const failure = isObject(item.error) ? text(item.error.message) : undefined;
+  const aggregated = text(item.aggregatedOutput);
+  if (aggregated !== undefined) return aggregated;
+  if (isObject(item.result)) {
+    const content = Array.isArray(item.result.content) ? item.result.content : [];
+    const parts = content.flatMap((c) =>
+      isObject(c) && typeof c.text === "string" ? [c.text] : [],
+    );
+    if (parts.length > 0) return parts.join("\n");
+  }
+  return failure;
 }
 
 const TOOL_DONE = new Set(["completed"]);
@@ -525,10 +566,110 @@ export class CodexStreamReader {
   private context: { used: number; window?: number } | undefined;
   private errorSaid = false;
 
+  /**
+   * The sub-agents' threads seen (TASK-PSJR), with their last words; `ended` once their end was said (their turn
+   * completed, or the main thread said so): each is started and completed once.
+   */
+  private readonly subagents = new Map<string, { said?: string; ended: boolean }>();
+  /** What a `spawnAgent` call said of the threads it started: their title, prompt and the thread that asked. */
+  private readonly spawned = new Map<
+    string,
+    { title?: string; prompt?: string; parent?: string }
+  >();
+
   constructor(private readonly sink: CodexReaderSink) {}
 
   interrupting(): void {
     this.interruptAsked = true;
+  }
+
+  /** The threads a collab call names as the ones it starts. */
+  private spawning(item: Json): void {
+    const receivers = Array.isArray(item.receiverThreadIds)
+      ? item.receiverThreadIds.filter((t): t is string => typeof t === "string")
+      : [];
+    const sender = text(item.senderThreadId);
+    for (const receiver of receivers.slice(0, 64)) {
+      if (this.spawned.size >= 256) {
+        const oldest = this.spawned.keys().next().value;
+        if (oldest !== undefined) this.spawned.delete(oldest);
+      }
+      const prompt = text(item.prompt);
+      this.spawned.set(receiver, {
+        ...this.spawned.get(receiver),
+        ...(prompt === undefined || prompt === "" ? {} : { prompt }),
+        ...(sender === undefined || sender === this.thread ? {} : { parent: sender }),
+      });
+    }
+  }
+
+  /** A `subAgentActivity` item: `kind` started or completed, of the thread `agentThreadId`, named by its `agentPath`. */
+  private activity(item: Json): void {
+    const thread = text(item.agentThreadId);
+    if (thread === undefined || thread === this.thread) return;
+    const kind = text(item.kind);
+    if (kind === "started") {
+      const path = text(item.agentPath);
+      const name = path
+        ?.split("/")
+        .filter((p) => p !== "")
+        .at(-1);
+      const known = this.spawned.get(thread);
+      if (name !== undefined)
+        this.spawned.set(thread, { ...known, title: name.replace(/_/g, " ") });
+      this.subagentOf(thread, false);
+      return;
+    }
+    if (kind === "completed" || kind === "failed" || kind === "errored" || kind === "interrupted") {
+      this.subagentEnded(thread, {
+        turn: {
+          status:
+            kind === "completed" ? "completed" : kind === "interrupted" ? "interrupted" : "failed",
+        },
+      });
+    }
+  }
+
+  /** The `parent` of an event of a thread: none on the main one; a sub-agent's first event says it started. */
+  private subagentOf(thread: string | undefined, main: boolean): { parent?: string } {
+    if (main || thread === undefined) return {};
+    const known = this.subagents.get(thread);
+    if (known === undefined) {
+      if (this.subagents.size >= 256) {
+        const oldest = this.subagents.keys().next().value;
+        if (oldest !== undefined) this.subagents.delete(oldest);
+      }
+      this.subagents.set(thread, { ended: false });
+      const spawn = this.spawned.get(thread);
+      const prompt = spawn?.prompt;
+      const title =
+        spawn?.title ?? (prompt === undefined ? undefined : prompt.split("\n")[0]?.slice(0, 120));
+      this.sink.event({
+        type: "subagent.started",
+        subagent: thread,
+        title: title === undefined || title === "" ? "sub-agent" : title,
+        ...(prompt === undefined ? {} : { prompt }),
+        ...(spawn?.parent === undefined ? {} : { parent: spawn.parent }),
+      });
+    }
+    return { parent: thread };
+  }
+
+  private subagentEnded(thread: string | undefined, params: Json): void {
+    if (thread === undefined) return;
+    const known = this.subagents.get(thread);
+    if (known === undefined || known.ended) return;
+    known.ended = true;
+    const turn = isObject(params.turn) ? params.turn : {};
+    const status = text(turn.status);
+    const failure = isObject(turn.error) ? text(turn.error.message) : undefined;
+    const result = status === "failed" ? (failure ?? known.said) : known.said;
+    this.sink.event({
+      type: "subagent.completed",
+      subagent: thread,
+      status: status === "failed" ? "failed" : status === "interrupted" ? "stopped" : "completed",
+      ...(result === undefined || result === "" ? {} : { result }),
+    });
   }
 
   /** A line of text the server sent: one JSON message. */
@@ -603,11 +744,13 @@ export class CodexStreamReader {
         this.errorSaid = false;
         return;
       }
-      case "item/agentMessage/delta":
-        if (main && typeof params.delta === "string" && params.delta !== "") {
-          sink.event({ type: "message.delta", text: params.delta });
+      case "item/agentMessage/delta": {
+        const sub = this.subagentOf(thread, main);
+        if (typeof params.delta === "string" && params.delta !== "") {
+          sink.event({ type: "message.delta", text: params.delta, ...sub });
         }
         return;
+      }
       case "item/commandExecution/outputDelta":
         if (main && typeof params.delta === "string" && typeof params.itemId === "string") {
           sink.event({ type: "tool.output.delta", tool: params.itemId, text: params.delta });
@@ -618,9 +761,20 @@ export class CodexStreamReader {
         const item = isObject(params.item) ? params.item : undefined;
         if (item === undefined) return;
         const id = text(item.id);
+        if (item.type === "collabAgentToolCall") this.spawning(item);
+        if (item.type === "subAgentActivity") {
+          // codex 0.165: the main thread says a sub-agent's thread started and completed
+          if (method === "item/started") this.activity(item);
+          return;
+        }
+        const sub = this.subagentOf(thread, main);
         if (method === "item/completed" && item.type === "agentMessage") {
           const said = text(item.text) ?? "";
-          if (main && said.trim() !== "") sink.event({ type: "message.completed", text: said });
+          if (said.trim() !== "") {
+            sink.event({ type: "message.completed", text: said, ...sub });
+            const known = thread === undefined ? undefined : this.subagents.get(thread);
+            if (!main && known !== undefined) known.said = said;
+          }
           return;
         }
         const tool = codexTool(item);
@@ -632,16 +786,21 @@ export class CodexStreamReader {
             tool: id,
             name: tool.name,
             ...(tool.summary === undefined ? {} : { summary: tool.summary }),
+            ...sub,
+            ...(tool.input === undefined ? {} : { input: tool.input }),
           });
         } else {
           const status = text(item.status);
           const failure = isObject(item.error) ? text(item.error.message) : undefined;
           const output = text(item.aggregatedOutput) ?? failure;
+          const whole = codexOutput(item);
           sink.event({
             type: "tool.completed",
             tool: id,
             ok: status !== undefined && TOOL_DONE.has(status),
             ...(output === undefined || output === "" ? {} : { summary: cut(output) }),
+            ...sub,
+            ...(whole === undefined || whole === "" ? {} : { output: whole }),
           });
         }
         return;
@@ -703,7 +862,11 @@ export class CodexStreamReader {
         return;
       }
       case "turn/completed": {
-        if (!main) return; // a sub-agent's turn ends inside the main one
+        if (!main) {
+          // a sub-agent's turn ends inside the main one: it is the sub-agent's end
+          this.subagentEnded(thread, params);
+          return;
+        }
         const turn = isObject(params.turn) ? params.turn : {};
         const status = text(turn.status);
         const failure = isObject(turn.error) ? text(turn.error.message) : undefined;
@@ -939,6 +1102,36 @@ const PORT = /ws:\/\/127\.0\.0\.1:(\d+)/;
 
 const textInput = (said: string): Json[] => [{ type: "text", text: said, text_elements: [] }];
 
+/** A fence longer than any run of backticks in the text, so the text cannot close it. */
+const fenced = (text: string): string => {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+};
+
+/**
+ * A turn's input with a person's files: an image as an image (a data URL of the node's original), a text file's words
+ * in the message, any other file (a PDF too: codex takes none) as a line naming the agent's copy.
+ */
+export async function codexInput(
+  said: string,
+  files?: readonly EngineAttachment[],
+): Promise<Json[]> {
+  if (files === undefined || files.length === 0) return textInput(said);
+  const images: Json[] = [];
+  const lines: string[] = [];
+  for (const file of files) {
+    const read = await readEngineFile(file);
+    const content: EngineFileContent = read.kind === "pdf" ? { kind: "path" } : read;
+    if (content.kind === "image")
+      images.push({ type: "image", url: dataUrlOf(content.mime, content.bytes) });
+    const line = engineFileLine(file, content);
+    lines.push(content.kind === "text" ? `${line}\n\n${fenced(content.text)}` : line);
+  }
+  const words = [said, ...lines].filter((part) => part !== "").join("\n\n");
+  return [...(words === "" ? [] : textInput(words)), ...images];
+}
+
 /** How codex is told the permissions of the session (the contract's table). */
 export function codexApproval(permissions: EngineStart["permissions"]): Json {
   return permissions === "auto"
@@ -970,6 +1163,7 @@ export function codexForeignServersOff(config: unknown): Json {
 export class CodexSdkAdapter implements EngineAdapter {
   readonly engine = CODEX_ENGINE;
   readonly capabilities = CODEX_CAPABILITIES;
+  readonly attachments = true;
 
   constructor(private readonly options: { listenMs?: number; requestMs?: number } = {}) {}
 
@@ -982,6 +1176,10 @@ export class CodexSdkAdapter implements EngineAdapter {
   }
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
+    // The session's skills as kodel wrote them (`docs/skills.md`): read again before a turn only where kodel's record
+    // says it wrote them anew, so a write of the agent there is never taken.
+    const live = await liveSessionSkills(request.skills);
+    const sessionSkills = live?.skills;
     // The token lives here only: the server gets its hash, no file and no environment holds it.
     const token = randomBytes(32).toString("base64url");
     const hash = createHash("sha256").update(token).digest("hex");
@@ -1099,6 +1297,15 @@ export class CodexSdkAdapter implements EngineAdapter {
           capabilities: { experimentalApi: true, requestAttestation: false },
         });
         client.notify("initialized");
+        // The session's skills (`docs/skills.md`): the folder kodel filled is one more root of skills.
+        if (request.skills !== undefined) {
+          // A codex that does not know the method starts without them: a call of one is then its text (`send`).
+          await client
+            .request("skills/extraRoots/set", {
+              extraRoots: [sessionSkillsRoot(request.skills.dir)],
+            })
+            .catch(() => undefined);
+        }
         // A read-only session (a manager) has no sandbox of kodel's around it: the person's servers are turned off
         // only by this list, so a config codex did not give means no thread.
         const config = await client
@@ -1164,37 +1371,74 @@ export class CodexSdkAdapter implements EngineAdapter {
     return {
       pid: child.pid as number,
       ready,
-      send: (said) => {
+      send: (said, files) => {
         const client = rpc;
         const thread = reader.thread;
         if (client === undefined || thread === undefined)
           throw new Error("codex has no thread yet");
-        void client
-          .call("turn/start", {
-            threadId: thread,
-            input: textInput(said),
-            cwd: request.cwd,
-            ...approval,
-            sandboxPolicy: sandbox(),
-            ...(model === undefined ? {} : { model }),
-            ...(effort === undefined ? {} : { effort }),
-          })
-          .then((answer) => {
-            const result = isObject(answer.result) ? answer.result : undefined;
-            const turn =
-              result !== undefined && isObject(result.turn) ? text(result.turn.id) : undefined;
-            if (turn !== undefined && reader.turn === undefined) reader.turn = turn;
-            if (interruptWhenKnown) interruptNow();
-            if (isObject(answer.error) && !gone) {
-              listener.event({
-                type: "error",
-                message: `codex did not start the turn: ${text(answer.error.message) ?? "no reason"}`,
-              });
-              listener.event({ type: "turn.completed", status: "error" });
-            }
+        const start = (items: Json[]): void => {
+          void client
+            .call("turn/start", {
+              threadId: thread,
+              input: items,
+              cwd: request.cwd,
+              ...approval,
+              sandboxPolicy: sandbox(),
+              ...(model === undefined ? {} : { model }),
+              ...(effort === undefined ? {} : { effort }),
+            })
+            .then((answer) => {
+              const result = isObject(answer.result) ? answer.result : undefined;
+              const turn =
+                result !== undefined && isObject(result.turn) ? text(result.turn.id) : undefined;
+              if (turn !== undefined && reader.turn === undefined) reader.turn = turn;
+              if (interruptWhenKnown) interruptNow();
+              if (isObject(answer.error) && !gone) {
+                listener.event({
+                  type: "error",
+                  message: `codex did not start the turn: ${text(answer.error.message) ?? "no reason"}`,
+                });
+                listener.event({ type: "turn.completed", status: "error" });
+              }
+            });
+        };
+        const begin = (note: string | undefined): void => {
+          // `/<name>` of one of the session's skills calls it: codex takes the skill as an input of the turn.
+          const call = sessionSkillCall(said, sessionSkills);
+          if (call !== undefined && (files === undefined || files.length === 0)) {
+            const rest = withSkillsNote(note, call.rest).trim();
+            // codex reads the skill's file itself: changed since kodel wrote it, the text kodel wrote goes instead.
+            start(
+              skillFileUnchanged(call)
+                ? [
+                    { type: "skill", name: call.name, path: call.path },
+                    ...(rest === "" ? [] : textInput(rest)),
+                  ]
+                : textInput(withSkillsNote(note, skillCallAsText(call))),
+            );
+            return;
+          }
+          if (files === undefined || files.length === 0) {
+            start(textInput(withSkillsNote(note, said)));
+            return;
+          }
+          // The holder begins one turn at a time: the files are read, then the turn starts.
+          void codexInput(withSkillsNote(note, said), files).then(start, failed);
+        };
+        const failed = (error: unknown): void => {
+          if (gone) return;
+          listener.event({
+            type: "error",
+            message: `codex did not start the turn: ${(error as Error).message}`,
           });
+          listener.event({ type: "turn.completed", status: "error" });
+        };
+        // A skill a person accepted since the last turn is told to the agent before this one.
+        void (live === undefined ? Promise.resolve(undefined) : live.refresh())
+          .catch(() => undefined)
+          .then((change) => begin(change === undefined ? undefined : skillsChangeNote(change)));
       },
-      steer: async (said) => {
+      steer: async (said, files) => {
         const client = rpc;
         const thread = reader.thread;
         const turn = reader.turn;
@@ -1202,7 +1446,7 @@ export class CodexSdkAdapter implements EngineAdapter {
         const answer = await client.call("turn/steer", {
           threadId: thread,
           expectedTurnId: turn,
-          input: textInput(said),
+          input: await codexInput(said, files),
         });
         return answer.error === undefined;
       },

@@ -16,7 +16,9 @@ import {
 import { join } from "node:path";
 import {
   type ByeMessage,
+  CALL_BODIES_DIR,
   createFrameDecoder,
+  decodeCallBody,
   decodeEvents,
   encodeEventFrame,
   encodeFrame,
@@ -137,6 +139,7 @@ const start = (
   opts: {
     prompt?: string;
     limit?: number;
+    bodiesLimit?: number;
     env?: Record<string, string>;
     input?: Partial<HolderInput>;
     sdk?: Partial<NonNullable<HolderInput["sdk"]>>;
@@ -183,6 +186,7 @@ const start = (
       flushMs: 1,
       killGraceMs: 500,
       ...(opts.limit !== undefined ? { eventsLimit: opts.limit } : {}),
+      ...(opts.bodiesLimit !== undefined ? { bodiesLimit: opts.bodiesLimit } : {}),
       ...(opts.timers !== undefined ? { timers: opts.timers } : {}),
       onSignal: (_signal, listener) => {
         signals.push(listener);
@@ -1123,6 +1127,279 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
     await eventually(() => "session" in read());
     expect(read()).toEqual({ v: 2, engine: "codex", session: "thread-0001", source: "observed" });
     expect(ofType(world.feed(), "session.started")[0]?.nativeId).toBe("thread-0001");
+    world.signal();
+    await world.done;
+  });
+
+  describe("files with a message", () => {
+    const file = (name: string, kind: "image" | "file" = "image") => ({
+      id: "a".repeat(32),
+      name,
+      mime: kind === "image" ? "image/png" : "application/octet-stream",
+      kind,
+      path: `kw-1/${"a".repeat(32)}/${name}`,
+      source: `/state/chat-files/p/kw-1/${"a".repeat(32)}.bin`,
+    });
+    const sends = (w: World) => w.adapter.calls.filter((c) => c.kind === "send");
+
+    test("send_attachments_idle_worker", async () => {
+      const world = start({
+        attachments: true,
+        turns: [{ steps: [{ kind: "wait", ms: 20 }] }, { steps: [] }],
+      });
+      await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+      const client = world.connect();
+      await eventually(() => client.welcome !== undefined);
+      expect(client.welcome?.attachments).toBe(true);
+      // files alone: no words, and the message still begins a turn
+      client.write(encodeSend({ text: "", attachments: [file("image.png")] }));
+      await eventually(() => ofType(world.feed(), "message.person").length === 1);
+      expect(client.sent.at(-1)?.bytes).toBeGreaterThan(0);
+      const call = sends(world).at(-1);
+      expect(call).toMatchObject({ kind: "send", text: "" });
+      expect(call?.kind === "send" && call.files?.[0]).toMatchObject({
+        name: "image.png",
+        kind: "image",
+        source: file("image.png").source,
+        copy: join(base, ".kodel", "chat-files", file("image.png").path),
+      });
+      // the feed has the name, never a path or the original; the window gets the file by its id
+      const said = ofType(world.feed(), "message.person")[0];
+      expect(said?.text).toBe("Attached: image.png");
+      expect(said?.files).toEqual([
+        { id: "a".repeat(32), name: "image.png", mime: "image/png", kind: "image" },
+      ]);
+      expect(world.feedText()).not.toContain("chat-files");
+      world.signal();
+      await world.done;
+    });
+
+    test("send_attachments_first_turn: a continued conversation gets its files with the first turn, words or none", async () => {
+      const world = start(
+        { attachments: true, turns: [{ steps: [] }] },
+        {
+          prompt: "",
+          sdk: { person_first: true, files: [file("notes.txt", "file")] },
+        },
+      );
+      await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+      const call = sends(world)[0];
+      expect(call).toMatchObject({ kind: "send", text: "" });
+      expect(call?.kind === "send" && call.files?.[0]).toMatchObject({
+        name: "notes.txt",
+        kind: "file",
+        source: file("notes.txt").source,
+        copy: join(base, ".kodel", "chat-files", file("notes.txt", "file").path),
+      });
+      expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["person"]);
+      expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([
+        "Attached: notes.txt",
+      ]);
+      expect(world.feedText()).not.toContain("chat-files");
+      world.signal();
+      await world.done;
+    });
+
+    test("send_attachments_queued", async () => {
+      const world = start({
+        attachments: true,
+        turns: [{ steps: [{ kind: "hang" }] }, { steps: [] }],
+      });
+      await eventually(() => world.feed().some((e) => e.type === "turn.started"));
+      const client = world.connect();
+      await eventually(() => client.welcome !== undefined);
+      client.write(encodeSend({ text: "see", attachments: [file("a.txt", "file")] }));
+      await eventually(() => client.sent.length === 1);
+      expect(ofType(world.feed(), "message.person")).toHaveLength(0);
+      client.write(encodeInterrupt());
+      await eventually(() => ofType(world.feed(), "message.person").length === 1);
+      expect(ofType(world.feed(), "message.person")[0]?.text).toBe("see\nAttached: a.txt");
+      expect(sends(world).at(-1)).toMatchObject({
+        text: "see",
+        files: [expect.objectContaining({ name: "a.txt", kind: "file" })],
+      });
+      world.signal();
+      await world.done;
+    });
+
+    test("send_attachments_steer_taken", async () => {
+      const taking = start({
+        attachments: true,
+        capabilities: { steer: true },
+        steer: "take",
+        turns: [{ steps: [{ kind: "hang" }] }],
+      });
+      await eventually(() => taking.feed().some((e) => e.type === "turn.started"));
+      const one = taking.connect();
+      await eventually(() => one.welcome !== undefined);
+      one.write(encodeSend({ text: "now", attachments: [file("b.png")] }));
+      await eventually(() => ofType(taking.feed(), "message.person").length === 1);
+      expect(taking.adapter.calls.find((c) => c.kind === "steer")).toMatchObject({
+        files: [expect.objectContaining({ name: "b.png" })],
+      });
+      expect(ofType(taking.feed(), "message.person")[0]?.text).toBe("now\nAttached: b.png");
+      taking.signal();
+      await taking.done;
+    });
+
+    test("send_attachments_steer_refused_goes_to_the_queue", async () => {
+      // refused by the engine: it waits, files and all
+      const refusing = start({
+        attachments: true,
+        capabilities: { steer: true },
+        steer: "refuse",
+        turns: [{ steps: [{ kind: "hang" }] }],
+      });
+      await eventually(() => refusing.feed().some((e) => e.type === "turn.started"));
+      const two = refusing.connect();
+      await eventually(() => two.welcome !== undefined);
+      two.write(encodeSend({ text: "later", attachments: [file("c.png")] }));
+      await eventually(() => refusing.adapter.calls.some((c) => c.kind === "steer"));
+      two.write(encodeInterrupt());
+      await eventually(() => ofType(refusing.feed(), "message.person").length === 1);
+      expect(sends(refusing).at(-1)).toMatchObject({
+        files: [expect.objectContaining({ name: "c.png" })],
+      });
+      refusing.signal();
+      await refusing.done;
+    });
+
+    test("old_holder_without_attachments_refuses", async () => {
+      // An engine that takes none: the welcome says nothing, which is how the node knows to refuse.
+      const world = start({ turns: [{ steps: [{ kind: "wait", ms: 20 }] }] });
+      await eventually(() => world.lines.includes("ready"));
+      const client = world.connect();
+      await eventually(() => client.welcome !== undefined);
+      expect(client.welcome?.attachments).toBeUndefined();
+      world.signal();
+      await world.done;
+    });
+  });
+});
+
+describe("the calls and subagents of an sdk session (TASK-PSJR)", () => {
+  const bodiesOf = () => {
+    const at = join(dir, CALL_BODIES_DIR);
+    return existsSync(at) ? readdirSync(at) : [];
+  };
+  const big = "y".repeat(10_000);
+  const steps = [
+    {
+      kind: "event" as const,
+      event: {
+        type: "tool.started" as const,
+        tool: "c1",
+        name: "mcp__kodel__pipeline_complete_step",
+        input: { run_id: "r_1", claim_token: "ct-plain-value-1234", nested: { api_key: "k" } },
+      },
+    },
+    {
+      kind: "event" as const,
+      event: { type: "tool.completed" as const, tool: "c1", ok: true, output: `ok ${SECRET}` },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "subagent.started" as const,
+        subagent: "c2",
+        title: "Look around",
+        prompt: "List the files",
+      },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "tool.started" as const,
+        tool: "c3",
+        name: "Read",
+        parent: "c2",
+        input: { path: big },
+      },
+    },
+    {
+      kind: "event" as const,
+      event: { type: "message.delta" as const, text: "the sub", parent: "c2" },
+    },
+    {
+      kind: "event" as const,
+      event: { type: "message.completed" as const, text: "the subagent's words", parent: "c2" },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "tool.completed" as const,
+        tool: "c3",
+        ok: true,
+        parent: "c2",
+        output: `${big}END`,
+      },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "subagent.completed" as const,
+        subagent: "c2",
+        status: "completed" as const,
+        result: "done",
+      },
+    },
+    { kind: "message" as const, text: "the agent's own words" },
+  ];
+
+  test("psjr_holder_keeps_inputs_outputs_bodies_and_subagents", async () => {
+    const world = start({ turns: [{ steps }] });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const feed = world.feed();
+    const [first, second] = ofType(feed, "tool.started");
+    // the input is masked (every credential field) and kept as text, never as an object
+    expect(first?.input).toBe('{"run_id":"r_1","claim_token":"•••","nested":{"api_key":"•••"}}');
+    expect(world.feedText()).not.toContain("ct-plain-value-1234");
+    // a long input is cut to its head and marked
+    expect(second).toMatchObject({ parent: "c2", truncated: true });
+    expect(Buffer.byteLength(second?.input ?? "")).toBeLessThanOrEqual(4 * 1024);
+    const [done1, done3] = ofType(feed, "tool.completed");
+    expect(done1?.output).not.toContain(SECRET);
+    expect(done3).toMatchObject({ parent: "c2", truncated: true });
+    expect(done3?.output?.endsWith("END")).toBe(true);
+    // the subagent and its words, joined by the id of its call
+    expect(ofType(feed, "subagent.started")).toMatchObject([
+      { subagent: "c2", title: "Look around", prompt: "List the files" },
+    ]);
+    expect(ofType(feed, "subagent.completed")).toMatchObject([
+      { subagent: "c2", status: "completed", result: "done" },
+    ]);
+    expect(ofType(feed, "message.completed").map((m) => [m.text, m.parent])).toEqual([
+      ["the subagent's words", "c2"],
+      ["the agent's own words", undefined],
+    ]);
+    // the bodies: one file a call, named by the id its completion carries, redacted and whole
+    expect(bodiesOf().sort()).toEqual([`${done1?.body}.json`, `${done3?.body}.json`].sort());
+    const body = decodeCallBody(
+      JSON.parse(readFileSync(join(dir, CALL_BODIES_DIR, `${done3?.body}.json`), "utf8")),
+    );
+    expect(body).toMatchObject({ ok: true, body: { tool: "c3", name: "Read" } });
+    if (body.ok) {
+      expect(body.body.output).toBe(`${big}END`);
+      expect(body.body.input).toBe(`{"path":"${big}"}`);
+    }
+    const kept = readFileSync(join(dir, CALL_BODIES_DIR, `${done1?.body}.json`), "utf8");
+    expect(kept).not.toContain(SECRET);
+    expect(kept).not.toContain("ct-plain-value-1234");
+    // the feed still reads with every line
+    expect(decodeEvents(world.feedText())).toMatchObject({ ok: true, skipped: 0 });
+    world.signal();
+    await world.done;
+  });
+
+  test("psjr_holder_stops_keeping_bodies_past_its_cap", async () => {
+    const world = start({ turns: [{ steps }] }, { bodiesLimit: 1_000 });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const done = ofType(world.feed(), "tool.completed");
+    // the first body fits, the second does not: its event has no `body`, and none is written past the cap
+    expect(done[0]?.body).toBeDefined();
+    expect(done[1]?.body).toBeUndefined();
+    expect(done[1]?.output?.endsWith("END")).toBe(true);
+    expect(bodiesOf()).toEqual([`${done[0]?.body}.json`]);
     world.signal();
     await world.done;
   });

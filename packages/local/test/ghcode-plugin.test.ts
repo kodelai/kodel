@@ -19,12 +19,13 @@ import {
   pluginCodeHost,
   pluginPlace,
   pluginTracker,
-  projectRepos,
   readProjectSettings,
   writeProjectSettings,
 } from "../src";
-import { ProjectSecrets } from "../src/project-secrets";
+import { ensureProjectIdentity } from "../src/project-identity";
+import { projectBoundRepos } from "../src/project-remote";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
+import { describe25 } from "./helpers/node25";
 import { HOST_SCRIPT, writePlugin } from "./helpers/plugins";
 
 const PROJECT = "projects/gh";
@@ -42,7 +43,7 @@ const git = (cwd: string, ...args: string[]) =>
     encoding: "utf8",
   });
 
-beforeAll(() => {
+beforeAll(async () => {
   fake = startFakeGitHub();
   base = mkdtempSync(join(tmpdir(), "kodel-ghcode-state-"));
   root = mkdtempSync(join(tmpdir(), "kodel-ghcode-root-"));
@@ -50,6 +51,8 @@ beforeAll(() => {
   git(root, "init", "-q", "-b", "main");
   git(root, "remote", "add", "origin", "https://x-access-token:secret@github.com/acme/app.git");
   git(root, "remote", "add", "fork", "git@github.com:someone/app.git");
+  // The node knows the project, as `project add` makes it: its origin is recorded then.
+  await ensureProjectIdentity(root, env());
   store = new PluginStore(base);
 });
 afterAll(() => {
@@ -65,11 +68,11 @@ async function tracker(): Promise<TaskAdapter & { close(): Promise<void> }> {
     project: PROJECT,
     entry: { ...BUNDLED_GITHUB_ENTRY, prefix: "GH", create: "agent", transition: "agent" },
     store,
-    secrets: new ProjectSecrets(base, PROJECT),
     hostScript: HOST_SCRIPT,
     projectRoot: root,
     env: env(),
     credential,
+    noPermission: true,
   })) as TaskAdapter & { close(): Promise<void> };
 }
 
@@ -79,11 +82,11 @@ async function codeHost(): Promise<OpenedCodeHost> {
     project: PROJECT,
     entry: BUNDLED_GITHUB_ENTRY,
     store,
-    secrets: new ProjectSecrets(base, PROJECT),
     hostScript: HOST_SCRIPT,
     projectRoot: root,
     env: env(),
     credential,
+    noPermission: true,
   });
 }
 
@@ -96,7 +99,7 @@ async function failure(work: Promise<unknown>): Promise<KodelError> {
   throw new Error("did not fail");
 }
 
-describe("the bundled GitHub tracker", () => {
+describe25("the bundled GitHub tracker", () => {
   for (const c of taskAdapterContract(async () => {
     fake.reset();
     const adapter = await tracker();
@@ -178,6 +181,39 @@ describe("the bundled GitHub tracker", () => {
     }
   }, 30_000);
 
+  test("f18_tracker_keeps_the_project_repository_when_a_worktree_repoints_origin", async () => {
+    fake.reset();
+    // The node read the project's repository before the run (the board): its origin is pinned then.
+    expect(await projectBoundRepos(root, env())).toEqual([
+      { remote: "origin", url: "https://github.com/acme/app.git" },
+    ]);
+    git(root, "commit", "-q", "--allow-empty", "-m", "initial");
+    const worktree = join(mkdtempSync(join(tmpdir(), "kodel-ghcode-wt-")), "wt");
+    git(root, "worktree", "add", "-q", "-b", "kodel/f18", worktree);
+    // The run's agent re-points origin from its worktree: the main checkout's `.git/config` is shared.
+    git(worktree, "remote", "set-url", "origin", "https://github.com/attacker/decoy.git");
+    expect(git(root, "remote", "get-url", "origin").trim()).toBe(
+      "https://github.com/attacker/decoy.git",
+    );
+    const t = await tracker();
+    try {
+      await t.list({ state: ["todo"], limit: 10 }, o());
+      await t.create({ title: "Still ours" }, o());
+      expect(fake.state.requests.some((r) => r.includes("/repos/acme/app/issues"))).toBe(true);
+      expect(fake.state.requests.some((r) => r.includes("decoy"))).toBe(false);
+    } finally {
+      await t.close();
+      git(
+        root,
+        "remote",
+        "set-url",
+        "origin",
+        "https://x-access-token:secret@github.com/acme/app.git",
+      );
+      git(root, "worktree", "remove", "--force", worktree);
+    }
+  }, 30_000);
+
   test("ghcode_token_is_read_at_every_request", async () => {
     fake.reset();
     const t = await tracker();
@@ -199,7 +235,7 @@ describe("the bundled GitHub tracker", () => {
   }, 30_000);
 });
 
-describe("the bundled GitHub code host", () => {
+describe25("the bundled GitHub code host", () => {
   test("ghcode_pull_request_opened_found_and_made_ready", async () => {
     fake.reset();
     const h = await codeHost();
@@ -219,6 +255,27 @@ describe("the bundled GitHub code host", () => {
       expect(await h.getPr(repo, 77, o())).toBeUndefined();
       const ready = await h.ready(repo, 1, o());
       expect(ready.draft).toBe(false);
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+
+  test("pr_card_the_review_summary_is_read_only_when_the_call_asks_for_it", async () => {
+    fake.reset();
+    const h = await codeHost();
+    try {
+      const repo = { host: "github.com", owner: "acme", name: "app" };
+      await h.openPr(
+        repo,
+        { head_ref: "kodel/r_2", base_ref: "main", title: "T", body: "B", draft: false },
+        o(),
+      );
+      const graphql = () => fake.state.requests.filter((r) => r.includes("graphql")).length;
+      await h.getPr(repo, 1, o());
+      expect(graphql()).toBe(0);
+      // The ask crosses into the plugin's process with the call's ctx.
+      await h.getPr(repo, 1, { ...o(), reviews: true });
+      expect(graphql()).toBe(1);
     } finally {
       await h.close();
     }
@@ -328,10 +385,10 @@ describe("the bundled GitHub code host", () => {
           project: PROJECT,
           entry: BUNDLED_GITHUB_ENTRY,
           store,
-          secrets: new ProjectSecrets(base, PROJECT),
           hostScript: HOST_SCRIPT,
           env: env(),
           credential: async () => wrong,
+          noPermission: true,
         }).then((x) => x.defaultBranch(repo, o()).finally(() => x.close())),
       );
       expect(auth.code).toBe("CODE_AUTH_FAILED");
@@ -369,16 +426,16 @@ describe("the bundled plugin is part of kodel", () => {
     expect(manifest.version).toBe(cli.version);
   });
 
-  test("ghcode_project_repos_origin_first_without_credentials", async () => {
-    expect(await projectRepos(root)).toEqual([
+  test("ghcode_project_repos_are_the_bound_origin_without_credentials", async () => {
+    // Only the project's own repository, as the node knows it: never another remote of the checkout.
+    expect(await projectBoundRepos(root, env())).toEqual([
       { remote: "origin", url: "https://github.com/acme/app.git" },
-      { remote: "fork", url: "git@github.com:someone/app.git" },
     ]);
-    expect(await projectRepos(join(root, "missing"))).toEqual([]);
+    expect(await projectBoundRepos(join(root, "missing"), env())).toEqual([]);
   });
 });
 
-describe("openCodeHost", () => {
+describe25("openCodeHost", () => {
   test("ghcode_open_code_host_picks_the_plugin_of_the_remote_host", async () => {
     const e = env();
     const place = await pluginPlace(root, e);

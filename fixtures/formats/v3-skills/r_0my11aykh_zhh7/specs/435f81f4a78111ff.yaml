@@ -1,0 +1,8 @@
+version: 1
+name: demo
+skills: ["project.*"]
+nodes:
+  - slug: write
+    kind: agent
+    prompt: Write the migration.
+    skills: [{ use: project.migrations, invoke: true }]

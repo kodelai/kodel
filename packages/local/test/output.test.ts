@@ -341,7 +341,7 @@ describe("cnz6 limits and paths of the written file", () => {
 });
 
 describe("cnz6 what a check runner may put in the event", () => {
-  const registry = defaultRegistry().registerCheck({ kind: "plugin", shape: {} });
+  const registry = defaultRegistry().registerCheck({ kind: "plugin", boundTo: "tree", shape: {} });
   const runnerSpec = parsePipeline(
     [
       "name: plug",

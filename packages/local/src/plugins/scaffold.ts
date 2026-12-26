@@ -17,8 +17,6 @@ export const toolsPluginManifest = (id: string, description?: string) => ({
   api: 1,
   entry: TOOLS_PLUGIN_ENTRY,
   ...(description === undefined ? {} : { description }),
-  env: [] as string[],
-  network: [] as string[],
   tools: [
     {
       name: "hello",
@@ -34,8 +32,8 @@ export const toolsPluginManifest = (id: string, description?: string) => ({
 });
 
 export const TOOLS_PLUGIN_CODE = `// The tools of this plugin (docs/connectors.md, "Your own tools: a plugin"): one handler for each tool the manifest
-// declares. A handler gets the agent's arguments and returns JSON (or MCP's { content: [...] }); what it throws is
-// the tool's error. Read a variable the manifest declares in env with host.env(NAME); never print to stdout.
+// declares. A handler gets the agent's arguments and the call's ctx (ctx.options holds the options, secrets included)
+// and returns JSON (or MCP's { content: [...] }); what it throws is the tool's error. Never print to stdout.
 export default {
   setup(host) {
     host.tools.handle("hello", async ({ name }) => ({ greeting: \`Hello, \${name}!\` }));
@@ -47,8 +45,8 @@ const readme = (id: string) => `# ${id}
 
 Tools an agent may call, served as a connector of the node (docs/connectors.md).
 
-- \`kodel-plugin.json\` declares each tool, its input, the variables it reads (\`env\`) and the hosts it talks to
-  (\`network\`).
+- \`kodel-plugin.json\` declares each tool, its input, its options (a secret is an option with \`"secret": true\`) and
+  what it may do (\`permissions\`: the hosts it talks to are \`permissions.network\`).
 - \`${TOOLS_PLUGIN_ENTRY}\` handles them. Imports stay inside this folder; no \`node_modules\`.
 
 Try a tool without turning anything on:

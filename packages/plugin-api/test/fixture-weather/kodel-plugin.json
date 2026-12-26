@@ -1,0 +1,30 @@
+{
+  "id": "weather",
+  "version": "0.1.0",
+  "api": 1,
+  "entry": "plugin.ts",
+  "permissions": { "network": ["api.weather.example.com"] },
+  "options": {
+    "type": "object",
+    "properties": {
+      "token": { "type": "string", "secret": true, "title": "API token" },
+      "units": { "type": "string", "enum": ["metric", "imperial"], "default": "metric" }
+    },
+    "required": ["token"]
+  },
+  "tools": [
+    {
+      "name": "forecast",
+      "description": "The weather forecast for a city for the next days.",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "required": ["city"],
+        "properties": {
+          "city": { "type": "string" },
+          "days": { "type": "integer", "minimum": 1, "maximum": 7, "default": 3 }
+        }
+      }
+    }
+  ]
+}

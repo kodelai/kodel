@@ -7,7 +7,7 @@
  * notification) asks the plugin to abort a call whose caller gave up; the deadline is Kodel's and is
  * kept by killing the process, not by asking.
  *
- * The plugin calls Kodel back with the methods of `HOST_METHODS` (`host.credential`). Its ids are strings, so
+ * The plugin calls Kodel back with host methods (`runtime.ts`, `RUNTIME_HOST_METHODS`). Its ids are strings, so
  * they never meet Kodel's numeric ones; Kodel answers each on stdin.
  */
 import { ERROR_CODES, type ErrorCode } from "../errors";
@@ -34,10 +34,6 @@ export const TASK_METHODS = [
   "count",
 ] as const;
 export type TaskMethod = (typeof TASK_METHODS)[number];
-
-/** What a plugin may ask of Kodel while it works. */
-export const HOST_METHODS = ["host.credential"] as const;
-export type HostMethod = (typeof HOST_METHODS)[number];
 
 /** The most calls back a plugin may have waiting at once; one more ends the process. */
 export const MAX_HOST_CALLS = 64;
@@ -67,25 +63,12 @@ export interface RpcError {
   code: number;
   message: string;
   /** `code` here is a Kodel error code the plugin chose (`TASK_AUTH_FAILED`, …), if any. */
-  data?: { code?: string; details?: Record<string, unknown> };
+  data?: { code?: string; details?: Record<string, unknown>; retryable?: boolean };
 }
 
 export type RpcResponse =
   | { jsonrpc: "2.0"; id: number; result: unknown }
   | { jsonrpc: "2.0"; id: number; error: RpcError };
-
-export interface InitializeParams {
-  api: number;
-  options: Record<string, unknown>;
-  /** What the manifest declares, so the plugin cannot serve more. */
-  surfaces: string[];
-  /** The surfaces this process serves, of those; all of them when absent. */
-  serve?: string[];
-  /** The names of the tools the manifest declares (`tools` surface): the process serves these and no other. */
-  tools?: string[];
-  /** The project the plugin works for: its repositories, so a plugin needs no option to name them. */
-  project?: { repos: ProjectRepo[] };
-}
 
 /** A git remote of the project's checkout: its name (`origin`) and its url. */
 export interface ProjectRepo {
@@ -93,10 +76,18 @@ export interface ProjectRepo {
   url: string;
 }
 
+/** What a plugin process answers `initialize` with. */
 export interface InitializeResult {
-  api: number;
+  /** The version of the private protocol the process speaks (`PLUGIN_PROTOCOL`). */
+  protocol: number;
   /** What the plugin registered in `setup`: each surface with its methods (for `tools`, the tools' names). */
-  provides: { tasks?: string[]; code?: string[]; tools?: string[] };
+  provides: {
+    tasks?: string[];
+    code?: string[];
+    tools?: string[];
+    checks?: string[];
+    steps?: string[];
+  };
 }
 
 /** JSON-RPC's own codes; the plugin's failures use -32000. */
@@ -136,6 +127,7 @@ export function parsePluginLine(
         const data: RpcError["data"] = {};
         if (typeof v.error.data.code === "string") data.code = v.error.data.code;
         if (isRecord(v.error.data.details)) data.details = v.error.data.details;
+        if (typeof v.error.data.retryable === "boolean") data.retryable = v.error.data.retryable;
         error.data = data;
       }
       return { jsonrpc: "2.0", id: v.id, error };

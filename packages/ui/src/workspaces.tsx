@@ -126,6 +126,9 @@ function WorkspaceCard(props: {
   const [asking, setAsking] = useState(false);
   const [deleteBranch, setDeleteBranch] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
+  // The output of its preparation (TASK-8K3T), read when asked.
+  const [setupLog, setSetupLog] = useState<string | undefined>(undefined);
+  const api = useClient();
 
   const openFiles = () => {
     const detail: WorkspaceWindowDetail = {
@@ -175,6 +178,9 @@ function WorkspaceCard(props: {
         </div>
       ) : null}
 
+      {setupLog !== undefined ? (
+        <pre class="ws-setup-log">{setupLog === "" ? "Nothing was written." : setupLog}</pre>
+      ) : null}
       {asking ? (
         <div class="ws-src-review" data-confirm="remove">
           {blocked !== undefined ? (
@@ -224,6 +230,21 @@ function WorkspaceCard(props: {
           {w.status === "ready" ? (
             <button type="button" class="ws-btn" onClick={openFiles}>
               Open files
+            </button>
+          ) : null}
+          {(w.setup ?? []).length > 0 ? (
+            <button
+              type="button"
+              class="ws-btn quiet"
+              onClick={() =>
+                setupLog !== undefined
+                  ? setSetupLog(undefined)
+                  : void api
+                      .workspaceSetupLog(props.project, w.id)
+                      .then(setSetupLog, (e: unknown) => setSetupLog(messageOf(e)))
+              }
+            >
+              {setupLog === undefined ? "Setup log" : "Hide the log"}
             </button>
           ) : null}
           <button

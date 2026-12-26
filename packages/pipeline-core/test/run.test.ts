@@ -36,7 +36,17 @@ function host(
   let now = 0;
   const journal: JournalRecord[] = [];
   const effects: Effect[] = [];
-  const send = (first: RunEvent) => {
+  const send = (sent: RunEvent) => {
+    // A decision made by `approve` / `reject` is of the gate's attempt that waits, as the person is shown it.
+    const first: RunEvent =
+      sent.type === "human_decided" && sent.attempt === SHOWN
+        ? {
+            ...sent,
+            attempt:
+              state?.active.find((v) => v.node === sent.node && v.phase === "human")?.attempt ??
+              SHOWN,
+          }
+        : sent;
     const queue = [first];
     let firstResult: ReturnType<typeof decide> | undefined;
     while (queue.length > 0) {
@@ -96,10 +106,18 @@ function defaultAnswer(effect: Effect): RunEvent | undefined {
   }
 }
 
-const approve = (node: string): RunEvent => ({ type: "human_decided", node, decision: "approved" });
+/** The attempt of a decision that the test host fills with the one the gate waits at. */
+const SHOWN = 0;
+const approve = (node: string): RunEvent => ({
+  type: "human_decided",
+  node,
+  attempt: SHOWN,
+  decision: "approved",
+});
 const reject = (node: string, reason = "no"): RunEvent => ({
   type: "human_decided",
   node,
+  attempt: SHOWN,
   decision: "rejected",
   reason,
 });
@@ -774,6 +792,7 @@ function simulate(spec: PipelineSpec, seed: number, steps = 400) {
         send({
           type: "human_decided",
           node: effect.node,
+          attempt: 1,
           decision: random() < 0.6 ? "approved" : "rejected",
           reason: "x",
         });

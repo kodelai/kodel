@@ -228,7 +228,7 @@ pub async fn fetch(
     credential: &str,
     request: Outgoing<'_>,
     within: Duration,
-) -> Result<(Head, String), CommandError> {
+) -> Result<(Head, Vec<u8>), CommandError> {
     let read = async {
         let open = send(address, credential, request, within).await?;
         let body = client::read_all(open.body, MAX_RESPONSE_BODY).await?;

@@ -13,7 +13,13 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { TemplateSandboxLayer, WorkspaceRecord, WorkspaceUser } from "@kodel-ai/pipeline-core";
+import type {
+  SandboxMode,
+  SetupSandbox,
+  WorkspaceRecord,
+  WorkspaceSetupStage,
+  WorkspaceUser,
+} from "@kodel-ai/pipeline-core";
 import { runCommand } from "./command";
 import { withDirLock } from "./dir-lock";
 import { git } from "./git";
@@ -175,13 +181,21 @@ export interface NewCloneWorkspace {
   branch: string;
   owner: WorkspaceUser;
   task?: string;
-  /** The template the workspace is made with, and the node's layer of it (pinned on the record before the checkout). */
+  /** The setup the workspace is made with, and its blocks (pinned on the record before the checkout). */
   template?: string;
-  sandbox_layer?: TemplateSandboxLayer;
+  setup_pinned?: SetupSandbox;
+  setup_mode?: SandboxMode;
+  setup?: WorkspaceSetupStage[];
   /** Leaves the record `preparing` after the checkout: `post_setup` comes next and says when it is ready. */
   stayPreparing?: boolean;
   /** Checks out the files of each clone, in the workspace's sandbox; the node never writes them itself. */
   checkout(dir: string): Promise<void>;
+  /**
+   * What the workspace's sandbox needs before its first container (TASK-8K3T: the image pulled, the workspace's own
+   * image made), once the record exists and before the checkout. It records its own failure; a throw takes the
+   * folder away.
+   */
+  beforeCheckout?(record: WorkspaceRecord): Promise<void>;
 }
 
 /**
@@ -228,11 +242,21 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
     owner: input.owner,
     ...(input.task === undefined ? {} : { task: input.task }),
     ...(input.template === undefined ? {} : { template: input.template }),
-    ...(input.sandbox_layer === undefined ? {} : { sandbox_layer: input.sandbox_layer }),
+    ...(input.setup_pinned === undefined ? {} : { setup_pinned: input.setup_pinned }),
+    ...(input.setup_mode === undefined ? {} : { setup_mode: input.setup_mode }),
+    ...(input.setup === undefined ? {} : { setup: input.setup }),
     isolation: "clone",
     status: "preparing",
     repos: made,
   });
+  if (input.beforeCheckout !== undefined) {
+    try {
+      await input.beforeCheckout(record);
+    } catch (error) {
+      await rm(path, { recursive: true, force: true });
+      throw error;
+    }
+  }
   try {
     for (const repo of made) await input.checkout(join(path, repo.clone_path));
   } catch (error) {

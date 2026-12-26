@@ -23,6 +23,7 @@ export function analyzerProjectOf(input: {
   return {
     id: view.id,
     root: view.path,
+    redact: web.redact,
     folder: () => {
       folder ??= projectHome(view.path, environment)
         .then((home) => relative(base, home.folder).split("\\").join("/"))
@@ -34,7 +35,7 @@ export function analyzerProjectOf(input: {
     },
     async backlog(): Promise<BacklogTask[] | undefined> {
       if (web.api.tasks === undefined) return undefined;
-      const load = await web.api.tasks();
+      const load = await (web.api.tasksNow ?? web.api.tasks)();
       if (load.status !== "ready") return undefined;
       const sessions = await web.api.sessions().catch(() => undefined);
       if (sessions === undefined) return undefined;
@@ -50,7 +51,8 @@ export function analyzerProjectOf(input: {
     },
     async task(key) {
       if (web.api.task === undefined) return undefined;
-      const slot = await web.api.task(key);
+      // Past the windows' cache: the analyzer reads cards the windows did not open, and must not push theirs out.
+      const slot = await (web.api.taskNow ?? web.api.task)(key);
       if (slot.status !== "ready") return undefined;
       const card = slot.card;
       return {

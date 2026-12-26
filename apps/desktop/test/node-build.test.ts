@@ -34,7 +34,9 @@ describe("the hint of a node that runs another kodel", () => {
   test("an older node is to be updated", () => {
     expect(buildHint("0.1.0-beta.3", "0.1.0-beta.2+abc")).toEqual({
       update: "node",
-      text: "This node runs kodel 0.1.0-beta.2, and this app 0.1.0-beta.3. Update kodel on the node: some screens may not work until both are the same.",
+      theirs: "0.1.0-beta.2",
+      mine: "0.1.0-beta.3",
+      text: "The node runs an older kodel (0.1.0-beta.2) than this app (0.1.0-beta.3): some screens may not work. Click to update the node.",
     });
   });
 

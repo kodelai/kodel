@@ -8,6 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git } from "./git";
+import { repositoryRewrite } from "./project-remote";
 
 /** A branch name as the catalog keeps it (`project-repositories.ts`). */
 const BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -51,8 +52,16 @@ const revision = (root: string, ref: string) =>
     () => undefined,
   );
 
-/** Fetches `branch` of origin into the checkout and moves the checkout forward to it when that is safe. */
-export async function syncCheckout(root: string, branch: string): Promise<CheckoutSync> {
+/**
+ * Fetches `branch` of origin into the checkout and moves the checkout forward to it when that is safe. `from` is where
+ * it is fetched from: the project's remote as the node knows it (`projectRemote`), never `origin` as git's
+ * configuration says it now, which a run's agent may have re-pointed from its worktree (it shares `.git/config`).
+ */
+export async function syncCheckout(
+  root: string,
+  branch: string,
+  from = "origin",
+): Promise<CheckoutSync> {
   if (!BRANCH.test(branch) || branch.includes("..")) return { kind: "failed" };
   // A hook the repository carries would run as the person: none runs, for the fetch or the merge.
   const hooks = await mkdtemp(join(tmpdir(), "kodel-hooks-"));
@@ -65,6 +74,9 @@ export async function syncCheckout(root: string, branch: string): Promise<Checko
   };
   try {
     const remote = `refs/remotes/origin/${branch}`;
+    // A `url.*.insteadOf` of the repository's own configuration (an agent may write it) would send the fetch, and then
+    // the person's checkout, to another repository: such a fetch is not made.
+    if ((await repositoryRewrite(root, from, false)) !== undefined) return { kind: "failed" };
     try {
       await git(
         [
@@ -72,7 +84,7 @@ export async function syncCheckout(root: string, branch: string): Promise<Checko
           "--quiet",
           "--no-tags",
           "--end-of-options",
-          "origin",
+          from,
           `+refs/heads/${branch}:${remote}`,
         ],
         root,

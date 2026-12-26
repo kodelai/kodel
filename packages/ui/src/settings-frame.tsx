@@ -159,3 +159,16 @@ export function InfoTip(props: { tip: string }) {
     </span>
   );
 }
+
+/** One setting: its name and a hint behind (i) on the left, its value on the right. */
+export function Row(props: { name: string; tip: string; children: ComponentChildren }) {
+  return (
+    <div class="ws-srow">
+      <div class="ws-srow-name">
+        <span>{props.name}</span>
+        <InfoTip tip={props.tip} />
+      </div>
+      <div class="ws-srow-val">{props.children}</div>
+    </div>
+  );
+}

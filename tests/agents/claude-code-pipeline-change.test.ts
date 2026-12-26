@@ -172,7 +172,7 @@ describe("Claude Code, when the pipeline of its run changes", () => {
       expect((await run?.acceptChange({ source: "file", text: pending?.text ?? "" }))?.ok).toBe(
         true,
       );
-      await run?.decideHuman("approve", "approved");
+      await run?.decideHuman({ node: "approve", attempt: 1 }, "approved");
       const third = await runAgentTurn({
         sandbox,
         resume: second.sessionId,

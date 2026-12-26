@@ -100,7 +100,7 @@ describe("Claude Code, when the run waits for a person", () => {
       // Let it end its turn: what wakes it later is the decision and nothing else.
       await sleep(5_000);
       const run = await humanHost(sandbox).open(runId);
-      expect((await run?.decideHuman("approve", "approved"))?.ok).toBe(true);
+      expect((await run?.decideHuman({ node: "approve", attempt: 1 }, "approved"))?.ok).toBe(true);
       await run?.waitForRest(60_000);
       const turn = await agent;
       const why = explain(turn);

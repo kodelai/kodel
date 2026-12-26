@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AdminResult } from "../src/web/admin";
-import { nodeConnectors } from "../src/web/connectors";
+import { connectorPutBody, entryOfPutBody, nodeConnectors } from "../src/web/connectors";
 
 const SERVER = join(import.meta.dir, "../../local/test/fixtures/connector/echo-server.ts");
 
@@ -149,5 +149,16 @@ describe("yx58 the connectors routes of the node", () => {
     expect(await port().setSecret({ name: "KODEL_X", value: "v" }, "local")).toMatchObject({
       ok: false,
     });
+  });
+});
+
+describe("y5r7 the bundled GitHub from the window (F38)", () => {
+  test("y5r7_builtin_put_is_the_entry_of_the_command", async () => {
+    const c = port();
+    const body = connectorPutBody.parse({ id: "github", plugin: "builtin:github" });
+    const put = ok(await c.put(body.id, entryOfPutBody(body) as never)).connector;
+    expect(put.entry).toEqual({ transport: { kind: "plugin", from: "builtin:github" } });
+    expect(put.approval).toBeUndefined();
+    expect(ok(await c.list()).connectors.map((x) => x.id)).toEqual(["github"]);
   });
 });

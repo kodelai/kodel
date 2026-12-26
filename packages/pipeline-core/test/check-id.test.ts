@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   checkIdOf,
   decide,
@@ -225,6 +225,7 @@ describe("hp9r journal", () => {
 describe("hp9r more cases", () => {
   const extra = defaultRegistry().registerCheck({
     kind: "extra",
+    boundTo: "tree",
     shape: { a: z.unknown().optional() },
   });
   const withExtra = (checks: string[]) =>

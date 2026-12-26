@@ -71,6 +71,35 @@ export function CopyButton(props: { text: string; id?: string }) {
   );
 }
 
+/** A copy button drawn as an icon (inside a field, beside an address); a check for two seconds after a copy. */
+export function CopyIconButton(props: { text: string; label: string; id?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      class="ws-mcp-copy"
+      id={props.id}
+      title={done ? "Copied" : props.label}
+      aria-label={props.label}
+      onClick={() =>
+        void copyText(props.text).then((ok) => {
+          setDone(ok);
+          if (ok) setTimeout(() => setDone(false), 2_000);
+        })
+      }
+    >
+      {done ? (
+        "✓"
+      ) : (
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+          <path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 /**
  * The state of a sign-in and what can be done with it: start it, cancel it (or disconnect), and, while GitHub waits
  * for the code, the node asked every two seconds how it stands. `onChange` gets each new view.
@@ -221,6 +250,6 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export function stateOf(github: GitHubView): string {
   if (!github.available) return "unavailable";
-  if (github.connected) return "connected";
+  if (github.connected) return github.problem ?? "connected";
   return github.flow?.state ?? "none";
 }

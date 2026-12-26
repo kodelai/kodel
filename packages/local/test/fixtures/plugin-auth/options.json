@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "plugin": "weather",
+  "source": "git:https://example.com/weather.git",
+  "node": {
+    "token": {
+      "value": "golden-node-token",
+      "set_by": "device d-1",
+      "set_at": 1765900000000
+    }
+  },
+  "projects": {
+    "p-alpha": {
+      "team_token": {
+        "value": "golden-alpha-team",
+        "set_by": "terminal",
+        "set_at": 1765900001000
+      }
+    }
+  }
+}

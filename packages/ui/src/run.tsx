@@ -4,6 +4,7 @@
  * says it did, the review (comments and the code it changed, each diff opening in place), and the
  * history of its steps, each step's log on a page of its own. The decision sits at the bottom.
  */
+
 import {
   ApiError,
   type AskRef,
@@ -24,11 +25,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AskNoteSheet, AskPanel } from "./ask";
 import { agentExitedText, agentStoppedClock } from "./board-model";
 import { ChatPanel } from "./chat";
+import { CheckList } from "./check-card";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
+import { PipelineChangePin } from "./pipeline-change";
 import { QuestionPin } from "./question-answer";
 import { commentsQuestion } from "./review-model";
+import { RunPluginSections } from "./run-views";
 import { RestartButton } from "./start";
 import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { AgentTimeline, Entries } from "./timeline";
@@ -135,7 +139,7 @@ function Lead(props: { s: Session | undefined; d: GateDetail; picked: DecisionRe
         ))}
       </div>
       <StepStrip steps={s?.steps ?? []} />
-      {atComputer && s?.command ? (
+      {atComputer && s?.command && s.need !== "pipeline_edit" ? (
         <div class="at-computer">
           Decide at the computer:
           <code>{s.command}</code>
@@ -564,21 +568,36 @@ export function StepScreen(props: {
       {detail && props.index !== "journal" && !v ? <p class="empty">This step is gone.</p> : null}
       {detail && v && a ? (
         <>
-          {a.reason || a.decision || a.summary || a.checks.length > 0 || a.review ? (
+          {a.reason ||
+          a.decision ||
+          a.summary ||
+          a.checks.length > 0 ||
+          a.items?.length ||
+          a.review ? (
             <div class="pad step-sum">
-              {a.reason ? <Prose text={a.reason} class="t-bad" /> : null}
+              {a.reason && !a.items?.some((c) => c.status === "failed") ? (
+                <Prose text={a.reason} class="t-bad" />
+              ) : null}
               {a.decision ? (
                 <p>
                   Decided <b>{a.decision.decision}</b>
+                  {a.decision.by ? ` by ${a.decision.by}` : ""}
                   {a.decision.reason ? `: ${a.decision.reason}` : ""}
                 </p>
               ) : null}
               {a.summary ? <Markdown text={a.summary} /> : null}
-              {a.checks.map((c, i) => (
-                <div key={i} class={`check ${c.passed ? "t-ok" : "t-bad"}`}>
-                  {c.passed ? "✓" : "✗"} {c.label} <span class="muted">{duration(c.ms)}</span>
-                </div>
-              ))}
+              {a.items?.length ? (
+                <CheckList
+                  checks={a.items}
+                  source={{ project: props.project, runId: id, node: v.slug, attempt: a.n }}
+                />
+              ) : (
+                a.checks.map((c, i) => (
+                  <div key={i} class={`check ${c.passed ? "t-ok" : "t-bad"}`}>
+                    {c.passed ? "✓" : "✗"} {c.label} <span class="muted">{duration(c.ms)}</span>
+                  </div>
+                ))
+              )}
               {a.review?.findings.map((f, i) => (
                 <div key={i} class="d-comment">
                   <span class={`sev sev-${f.severity}`}>{f.severity}</span>
@@ -958,7 +977,9 @@ export function RunScreen(props: {
           setAsking({ step: "comments", count: result.comments ?? 0 });
           return;
         }
-        if (result.needsReason) setAsking({ step: "reason", reason: reason ?? "" });
+        // Approving past outdated checks takes a reason in the run's feed, where they are listed (TASK-S8RK).
+        if (result.code === "GATE_OUTDATED") setAsking(undefined);
+        else if (result.needsReason) setAsking({ step: "reason", reason: reason ?? "" });
         else setAsking(undefined);
         props.notify(result.message, false);
         return;
@@ -1071,6 +1092,10 @@ export function RunScreen(props: {
     (waiting || session?.status === "running");
   const cancelable = me.canCancel && (waiting || session?.status === "running");
   const decidable = waiting && picked !== undefined && me.canDecide;
+  const changeWaits =
+    session?.need === "pipeline_edit"
+      ? session.status === "waiting"
+      : session?.pipelineChange === true;
   const changes = detail?.changes;
   const report = detail?.report;
 
@@ -1275,6 +1300,12 @@ export function RunScreen(props: {
         <>
           <Lead s={session} d={detail} picked={picked} />
 
+          <RunPluginSections
+            runId={id}
+            project={props.project}
+            live={session?.status === "running" || session?.status === "waiting"}
+          />
+
           {detail.changedAfterChecks.length > 0 ? (
             <div class="warn-line">
               Changed after the checks passed: {detail.changedAfterChecks.join(", ")}
@@ -1476,6 +1507,18 @@ export function RunScreen(props: {
               Ask
             </button>
           ) : null}
+        </div>
+      ) : null}
+      {!chosen && changeWaits ? (
+        <div class="actionbar">
+          <PipelineChangePin
+            project={props.project}
+            runId={id}
+            prompt={session?.need === "pipeline_edit" ? session.prompt : undefined}
+            canDecide={me.canDecide}
+            notify={props.notify}
+            onDecided={() => void load()}
+          />
         </div>
       ) : null}
       {!chosen && waiting && picked && !me.canDecide ? (

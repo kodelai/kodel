@@ -4,16 +4,20 @@
  * worker, and the interface the loop sees. `claude-worker.ts` is the claude profile behind it, and
  * `worker-launcher-session.ts` the one that starts real sessions; tests give the TUI a fake.
  */
+
 import type { WorkerGone } from "@kodel-ai/node-client";
 import type {
   Effort,
   JournalRecord,
+  SessionAttachment,
+  SessionEvent,
   SessionMode,
   SessionState,
   SessionWorker,
   Started,
   StopVia,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
 import type { RunDecision } from "@kodel-ai/pipeline-core/serve";
 
 export type { WorkerGone } from "@kodel-ai/node-client";
@@ -123,6 +127,8 @@ export interface WorkerStatus {
   hostDriven?: true;
   /** How hard the latest record's agent reasons, as its `agent` record says: every later session of the run takes it. */
   effort?: Effort;
+  /** The build of kodel that started the latest record's session, as its status record says (F35). */
+  build?: string;
 }
 
 export interface WorkerProgress {
@@ -133,7 +139,9 @@ export interface WorkerProgress {
 /** `note`: something the starter is told once though the start may go on. */
 export type PreflightResult =
   /** `engines`: every engine a new agent can be started with here, the default first. */
-  { ok: true; note?: string; engines?: string[] } | { ok: false; reason: string };
+  | { ok: true; note?: string; engines?: string[] }
+  /** `command`: the command of the person's that lifts the refusal, when one does (`kodel agent login <engine>`). */
+  | { ok: false; reason: string; command?: string };
 
 export interface PreflightInput {
   /** `decisions.dialog` of the project config: a background agent cannot answer a dialog. */
@@ -204,6 +212,13 @@ export interface StartSessionInput {
   parent?: string;
   /** Who started it; a person at the page when absent. */
   startedBy?: Started;
+  /** The person's files of the first message: the holder gives them to the engine with the first turn. */
+  files?: SessionAttachment[];
+  /** The model and the effort an automation names; the config's when absent. */
+  model?: string;
+  effort?: Effort;
+  /** The start of an automation it works. */
+  automation?: AutomationRef;
 }
 
 /** A session started by hand that went to sleep (or was stopped), continued by a person's message. */
@@ -212,6 +227,10 @@ export interface ContinueSessionInput {
   workdir: string;
   /** The person's message: the first turn of the new session. */
   text: string;
+  /** What the feed shows of it when the text holds more than the person's words. */
+  shown?: string;
+  /** The person's files of that message: the holder gives them to the engine as with any message. */
+  files?: SessionAttachment[];
   /** The session it continues: its record (whose name the new one takes) and the engine's conversation. */
   previous: { id: string; conversation: string; engine: string };
   worker: SessionWorker;
@@ -221,6 +240,8 @@ export interface ContinueSessionInput {
   model?: string;
   /** The effort it ran with, as its record says; the config's when absent. */
   effort?: Effort;
+  /** The start of an automation the conversation works, as its record says. */
+  automation?: AutomationRef;
 }
 
 export interface ResumeInput {
@@ -285,6 +306,11 @@ export interface WorkerLauncher {
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
   progress(runId: string): Promise<WorkerProgress>;
   logs(runId: string, bytes?: number): Promise<string>;
+  /**
+   * The events the feed of a run's latest record kept, when that record is `id` and an sdk session's: what its engine
+   * reported, by kind. Nothing for another record, or one with no feed (a terminal, `claude -p`).
+   */
+  feed?(runId: string, id: string): Promise<SessionEvent[] | undefined>;
   /**
    * Stops the latest record of a run for a person: it reads `stopped` from then on. `via` only notes that
    * a manager's server asked; every reader takes the stop as the person's.

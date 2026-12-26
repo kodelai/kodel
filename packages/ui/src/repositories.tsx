@@ -454,19 +454,49 @@ function RepositorySettings(props: {
     setBusy(true);
     setError(undefined);
     try {
-      const view = await api.setProjectSettings(props.project, {
-        ...(branchChanged
-          ? { repositories: [{ name: repo.name, default_branch: branch.trim() }] }
-          : {}),
-        ...(syncChanged
-          ? { sync: enabled ? { enabled, interval_s: Number(interval.trim()) } : { enabled } }
-          : {}),
+      await api.changeSettings({
+        scope: "project",
+        project: props.project,
+        values: [
+          ...(branchChanged
+            ? [
+                {
+                  setting: `project.repositories.${repo.name}.default_branch`,
+                  from: repo.default_branch,
+                  to: branch.trim(),
+                },
+              ]
+            : []),
+          ...(syncChanged && sync !== undefined
+            ? [
+                ...(enabled !== sync.enabled
+                  ? [{ setting: "project.sync.enabled", from: sync.enabled, to: enabled }]
+                  : []),
+                ...(enabled && interval.trim() !== String(sync.interval_s)
+                  ? [
+                      {
+                        setting: "project.sync.interval_s",
+                        from: sync.interval_s,
+                        to: Number(interval.trim()),
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+        ],
       });
+      const view = await api.projectSettings(props.project);
       if (props.withSync) takeSync(view.settings.sync);
       setDone(true);
       if (branchChanged) props.onSaved();
     } catch (e) {
       setError(messageOf(e));
+      // What the node holds now: the repository's branch and the sync are shown again from it.
+      props.onSaved();
+      if (props.withSync) {
+        const view = await api.projectSettings(props.project).catch(() => undefined);
+        if (view !== undefined) takeSync(view.settings.sync);
+      }
     } finally {
       setBusy(false);
     }

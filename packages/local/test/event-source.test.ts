@@ -339,6 +339,33 @@ describe("vakc the event source", () => {
     expect(second[0]?.worker).toBe(first[0]?.worker);
   });
 
+  test("f35_an_agent_is_compared_with_the_node_s_build_asked_at_each_look", async () => {
+    const runId = runAt(T0 - MIN);
+    const fake = fakeHost([{ id: runId, status: "running" }]);
+    const { sessions, port } = fakeSessions();
+    let node: string | undefined;
+    const source = createEventSource({
+      project: PROJECT,
+      host: fake.host,
+      agents: port,
+      build: async () => node,
+      sleep: async () => {},
+    });
+    const watch = consumer(source, "now");
+    const live = { ...session(runId, "a_0mx0dhy00_k3p9", "running") };
+    sessions.entries = [{ ...live, status: { state: "running", build: "0.1.0+0ab12cd34ef5" } }];
+    // No live node: nothing to compare with.
+    expect(kinds((await watch.look()).events)).toEqual([]);
+    // The node on the agent's build: nothing to say.
+    node = "0.1.0+0ab12cd34ef5";
+    expect(kinds((await watch.look()).events)).toEqual([]);
+    // The node restarted on another build: the agent still runs the one it was started with.
+    node = "0.1.1+9f8e7d6c5b4a";
+    const told = (await watch.look()).events;
+    expect(kinds(told)).toEqual(["worker_outdated"]);
+    expect(told[0]).toMatchObject({ build: "0.1.0+0ab12cd34ef5", current: node });
+  });
+
   test("vakc_a_failing_source_neither_lies_nor_stops_the_watch", async () => {
     const clock = fakeClock();
     const runId = runAt(T0 - MIN);

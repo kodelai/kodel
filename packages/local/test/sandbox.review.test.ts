@@ -27,7 +27,7 @@ import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DOCKER_SANDBOX_DEFAULTS, WORKSPACE_RECORD_VERSION } from "@kodel-ai/pipeline-core";
 import { parseRegistry, registryText } from "@kodel-ai/pipeline-core/node";
-import { PUSH_TOKEN_ENV, pushCommand, pushWithToken } from "../src/code-runner";
+import { PUSH_TOKEN_ENV, pushCommand, pushFromNodeRepo } from "../src/code-runner";
 import { registryFile } from "../src/node/registry-file";
 import {
   AREA_MARKER,
@@ -1175,7 +1175,7 @@ describe("review push of a run's branch", () => {
     // Positive control: a push from the worktree itself goes where that config says.
     git(wt, "push", "-q", remote, "HEAD:refs/heads/control");
     expect(git(evil, "for-each-ref", "--format=%(refname)").trim()).toBe("refs/heads/control");
-    await pushWithToken({ cwd: wt, branch: "kodel/r1", head, pushUrl: remote, token: "t" });
+    await pushFromNodeRepo({ cwd: wt, branch: "kodel/r1", head, pushUrl: remote, token: "t" });
     expect(git(remote, "rev-parse", "refs/heads/kodel/r1").trim()).toBe(head);
     expect(git(evil, "for-each-ref", "--format=%(refname)").trim()).toBe("refs/heads/control");
   });

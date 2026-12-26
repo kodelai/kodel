@@ -29,6 +29,11 @@ export interface CommandOptions {
   /** Applied to the tail before it is returned (secret redaction). */
   redact?: (text: string) => string;
   /**
+   * Each line of the output as it comes (TASK-8K3T: the log of a workspace's preparation), raw: the caller redacts
+   * it, with a margin for a secret cut across lines. A line longer than 16 KB comes in pieces.
+   */
+  onLine?: (line: string) => void;
+  /**
    * The sandbox the command runs in (TASK-M4CA) and its area, the working copy it may write; a function is asked at
    * the start and may throw (the sandbox is unavailable): the command then does not run.
    */
@@ -161,10 +166,12 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
     // Declared before `finish`, which a refused sandbox calls before any child or listener exists.
     let onAbort: (() => void) | undefined;
+    let lineCarry = "";
 
     const finish = (exit: number) => {
       if (settled) return;
       settled = true;
+      if (lineCarry !== "") options.onLine?.(lineCarry);
       if (timer) clearTimeout(timer);
       if (exitTimer) clearTimeout(exitTimer);
       if (onAbort) options.signal?.removeEventListener("abort", onAbort);
@@ -234,6 +241,15 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
     const collect = (data: Buffer) => {
       chunks.push(data);
       kept += data.length;
+      if (options.onLine !== undefined) {
+        const parts = (lineCarry + data.toString("utf8")).split(/\r?\n|\r/);
+        lineCarry = parts.pop() ?? "";
+        if (lineCarry.length > 16 * 1024) {
+          parts.push(lineCarry);
+          lineCarry = "";
+        }
+        for (const line of parts) if (line !== "") options.onLine(line);
+      }
       const limit = maxTail + REDACT_MARGIN_BYTES;
       while (kept > limit && chunks.length > 0) {
         const first = chunks[0] as Buffer;

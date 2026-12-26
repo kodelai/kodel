@@ -7,7 +7,7 @@
  * Only normalized events are meant to be stored, never the raw log; every text in an event is a capped
  * preview that has gone through `redact`.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type RedactRule, redactDeep, redactText } from "./redact";
 
 /** The version `v` of every `HistoryEvent`. */

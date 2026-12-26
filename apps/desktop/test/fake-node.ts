@@ -42,6 +42,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  resolveSetting,
+  settingsOf,
+  settingValueProblem,
+  settingView,
+} from "../../../packages/pipeline-core/src/settings/index.ts";
+import {
   decideFakeGate,
   type FakeFeed,
   fakeAgentTurn,
@@ -104,6 +110,56 @@ export interface FakeTask {
   /** As the source says when the task last changed: an approval names the version it was shown. */
   updatedAt?: string;
 }
+
+/**
+ * The probe page of a plugin (`frames.e2e.ts`): from inside its frame it looks for the app's IPC (Tauri's globals,
+ * the `ipc:` scheme, the window above it) and writes in its title what it reached: `ipc: none` when nothing answered.
+ * WebKit shows the webview's message handlers to every frame; Tauri takes a message there only with the invoke key of
+ * the window's own script, which a frame cannot read. So the probe sends `notify` through them with every key it can
+ * think of, and the spec checks that no notification left (`KODEL_DESKTOP_E2E_NOTIFY_LOG`).
+ */
+export const FAKE_PROBE_TITLE = "probe-from-frame";
+export const FAKE_PLACE_PAGE_SCRIPT = `
+const app = await kodel.connect({ kit: 1 });
+const reached = [];
+const g = globalThis;
+for (const name of ["__TAURI_INTERNALS__", "__TAURI__", "__TAURI_IPC__", "__TAURI_INVOKE_KEY__"]) if (g[name] !== undefined) reached.push(name);
+const call = (p) => Promise.race([p.then(() => true, () => false), new Promise((r) => setTimeout(() => r(false), 1500))]);
+if (g.__TAURI_INTERNALS__?.invoke && (await call(g.__TAURI_INTERNALS__.invoke("kodel_version")))) reached.push("invoke");
+const notify = (key) => JSON.stringify({ cmd: "notify", callback: 1, error: 2, payload: { title: "${FAKE_PROBE_TITLE}", body: "x" }, options: null, __TAURI_INVOKE_KEY__: key });
+const handlers = g.webkit?.messageHandlers;
+for (const name of ["ipc", "__TAURI__", "tauri"]) {
+  for (const key of ["", "0", "undefined", "null"]) {
+    try { handlers?.[name]?.postMessage(notify(key)); } catch {}
+  }
+}
+try { g.ipc?.postMessage?.(notify("")); } catch {}
+for (const url of ["ipc://localhost/notify", "http://ipc.localhost/notify"]) {
+  if (await call(fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "Tauri-Callback": "1", "Tauri-Error": "2", "Tauri-Invoke-Key": "" }, body: JSON.stringify({ title: "${FAKE_PROBE_TITLE}", body: "x" }) }))) reached.push("fetch:" + url);
+}
+try { if (window.parent.__TAURI_INTERNALS__ !== undefined) reached.push("parent"); } catch {}
+try { if (window.top.document !== undefined) reached.push("top.document"); } catch {}
+app.setTitle("ipc: " + (reached.length === 0 ? "none" : reached.join(" ")));
+`;
+
+const FAKE_PLACE = {
+  plugin: "probe",
+  plugin_title: "Probe",
+  place: "run_sections",
+  name: "ipc",
+  title: "IPC probe",
+  page: { kit: 1 },
+};
+
+const FAKE_PLACE_PAGE = {
+  html: `<!doctype html><html><head></head><body><p>probe</p><script type="module">${FAKE_PLACE_PAGE_SCRIPT}</script></body></html>`,
+  links: [],
+  link_options: {},
+  kit: 1,
+  version: "1.0.0",
+  title: "IPC probe",
+  plugin_title: "Probe",
+};
 
 /** A manager session of the fake node: its view and the events of its feed. */
 interface FakeManager {
@@ -385,7 +441,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       }
     >(),
     /** The limits of each project's agents, as the node keeps them in the same settings. */
-    limits: new Map<string, { max?: number; max_runs: number; max_parallel: number }>(),
+    limits: new Map<string, { max?: number; max_open: number; max_parallel: number }>(),
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
@@ -413,6 +469,64 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         | { state: "waiting"; user_code: string; verification_uri: string; expires_at: number }
         | undefined,
     },
+  };
+
+  /** A setting of the catalog the fake keeps apart from its other state (TASK-9W9E). */
+  const values = new Map<string, unknown>();
+  const projectTasks = (id: string) =>
+    state.settings.get(id) ?? {
+      store: "home" as const,
+      sources: [{ kind: "local", name: "local", options: {} }],
+      default_create: "local",
+    };
+  /** What is stored of a setting, as the node reads it; `undefined` when nothing is (its default is in force). */
+  const settingNow = (setting: string, project: string): unknown => {
+    switch (setting) {
+      case "project.tasks.store":
+        return state.settings.get(project)?.store;
+      case "project.tasks.default_create":
+        return state.settings.get(project)?.default_create;
+      case "project.agents.max":
+        return state.limits.get(project)?.max;
+      case "project.agents.max_open":
+        return state.limits.get(project)?.max_open;
+      case "project.agents.max_parallel":
+        return state.limits.get(project)?.max_parallel;
+      case "node.projects_folder":
+        return state.projectsFolder === "~/Projects" ? undefined : state.projectsFolder;
+      default:
+        return values.get(`${project}\0${setting}`);
+    }
+  };
+  const settingInForce = (setting: string, project: string): unknown =>
+    settingNow(setting, project) ?? resolveSetting(setting)?.def.default;
+  const setSetting = (setting: string, project: string, to: unknown) => {
+    const limits = state.limits.get(project) ?? { max_open: 1, max_parallel: 8 };
+    switch (setting) {
+      case "project.tasks.store":
+        state.settings.set(project, { ...projectTasks(project), store: to as "home" | "project" });
+        return;
+      case "project.tasks.default_create":
+        state.settings.set(project, { ...projectTasks(project), default_create: String(to) });
+        return;
+      case "project.agents.max": {
+        const { max: _was, ...rest } = limits;
+        state.limits.set(project, to === null ? rest : { ...rest, max: Number(to) });
+        return;
+      }
+      case "project.agents.max_open":
+        state.limits.set(project, { ...limits, max_open: Number(to) });
+        return;
+      case "project.agents.max_parallel":
+        state.limits.set(project, { ...limits, max_parallel: Number(to) });
+        return;
+      case "node.projects_folder":
+        state.projectsFolder = to === null ? "~/Projects" : String(to);
+        return;
+      default:
+        if (to === null) values.delete(`${project}\0${setting}`);
+        else values.set(`${project}\0${setting}`, to);
+    }
   };
 
   const send = (res: ServerResponse, event: string, data: unknown) => {
@@ -693,10 +807,59 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (path === "/v1/node/settings" && req.method === "GET") {
       return json(200, { ok: true, settings: nodeSettings() });
     }
-    if (path === "/v1/node/settings" && req.method === "POST") {
-      const body = (await readBody(req)) as { projects_folder?: string | null } | undefined;
-      state.projectsFolder = body?.projects_folder ?? "~/Projects";
-      return json(200, { ok: true, settings: nodeSettings() });
+    // The settings of the node and its projects (TASK-9W9E), from the real catalog over the fake's own state.
+    if (path === "/v1/settings" && req.method === "GET") {
+      const scope = url.searchParams.get("scope") === "project" ? "project" : "node";
+      const id = url.searchParams.get("project") ?? "";
+      const section = url.searchParams.get("section") ?? undefined;
+      const defs = settingsOf({ scope, ...(section === undefined ? {} : { section }) }).filter(
+        (def) => def.kind === "value" && def.params === undefined,
+      );
+      return json(200, {
+        ok: true,
+        settings: defs.map((def) => {
+          const value = settingNow(def.id, id);
+          return settingView(def, def.id, {
+            ...(value === undefined
+              ? def.default === undefined
+                ? {}
+                : { value: def.default }
+              : { value }),
+            source: value === undefined ? "default" : "file",
+          });
+        }),
+      });
+    }
+    if (path === "/v1/settings" && req.method === "POST") {
+      const body = ((await readBody(req)) ?? {}) as {
+        scope?: "node" | "project";
+        project?: string;
+        values?: { setting: string; from: unknown; to: unknown }[];
+      };
+      const id = body.project ?? "";
+      const changed = (body.values ?? [])
+        .map((v) => ({ setting: v.setting, from: v.from, now: settingInForce(v.setting, id) }))
+        .filter((c) => JSON.stringify(c.from ?? null) !== JSON.stringify(c.now ?? null));
+      if (changed.length > 0) {
+        return json(409, {
+          ok: false,
+          code: "settings_changed",
+          message: "changed since",
+          changed,
+        });
+      }
+      for (const v of body.values ?? []) {
+        const found = resolveSetting(v.setting);
+        if (found === undefined) return fail(400, "bad_request", `no setting ${v.setting}`);
+        const problem = settingValueProblem(found.def, v.to);
+        if (problem !== undefined)
+          return fail(422, "settings_invalid", `${found.def.label}: ${problem}`);
+      }
+      for (const v of body.values ?? []) setSetting(v.setting, id, v.to);
+      return json(200, { ok: true, applied: body.values ?? [] });
+    }
+    if (path === "/v1/settings/proposals" && req.method === "GET") {
+      return json(200, { ok: true, proposals: [] });
     }
     if (path === "/v1/node/github" && req.method === "GET") {
       return json(200, { ok: true, github: githubView() });
@@ -981,7 +1144,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             sources: [{ kind: "local", name: "local", options: {} }],
             default_create: "local",
           };
-          const agents = state.limits.get(id) ?? { max_runs: 1, max_parallel: 8 };
+          const agents = state.limits.get(id) ?? { max_open: 1, max_parallel: 8 };
           return {
             ok: true,
             settings: { tasks, agents },
@@ -994,55 +1157,30 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           };
         };
         if (req.method === "GET") return json(200, view());
-        if (req.method === "POST") {
-          const body = ((await readBody(req)) ?? {}) as {
-            tasks?: {
-              store?: "home" | "project";
-              sources?: {
-                kind: string;
-                name?: string;
-                prefix?: string;
-                options?: Record<string, unknown>;
-              }[];
-              default_create?: string;
-            };
-            agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
-          };
-          const was = view().settings.tasks;
-          const limits = view().settings.agents;
-          const bounded = (n: unknown) =>
-            n === undefined || (Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 64);
-          const asked = body.agents ?? {};
-          if (
-            !bounded(asked.max ?? undefined) ||
-            !bounded(asked.max_runs) ||
-            !bounded(asked.max_parallel)
-          ) {
-            return fail(400, "bad_request", "agents: each limit is 1 to 64");
-          }
-          const max = asked.max === undefined ? limits.max : (asked.max ?? undefined);
-          state.limits.set(id, {
-            ...(max === undefined ? {} : { max }),
-            max_runs: asked.max_runs ?? limits.max_runs,
-            max_parallel: asked.max_parallel ?? limits.max_parallel,
-          });
-          const prefix = body.tasks?.sources?.find((s) => s.kind === "local")?.prefix;
-          if (prefix !== undefined && !/^[A-Z][A-Z0-9]{1,9}$/.test(String(prefix))) {
-            return fail(422, "settings_invalid", "tasks.sources (the local source): not a prefix");
-          }
-          state.settings.set(id, {
-            store: body.tasks?.store ?? was.store,
-            sources:
-              body.tasks?.sources?.map((s) => ({
-                kind: s.kind,
-                name: s.name ?? s.kind,
-                ...(s.prefix === undefined ? {} : { prefix: s.prefix }),
-                options: s.options ?? {},
-              })) ?? was.sources,
-            default_create: body.tasks?.default_create ?? was.default_create,
-          });
-          return json(200, view());
+      }
+      if (project[2] === "task-sources" && req.method === "POST") {
+        const body = ((await readBody(req)) ?? {}) as {
+          sources?: {
+            kind: string;
+            name?: string;
+            prefix?: string;
+            options?: Record<string, unknown>;
+          }[];
+        };
+        const prefix = body.sources?.find((s) => s.kind === "local")?.prefix;
+        if (prefix !== undefined && !/^[A-Z][A-Z0-9]{1,9}$/.test(String(prefix))) {
+          return fail(422, "settings_invalid", "tasks.sources (the local source): not a prefix");
         }
+        state.settings.set(id, {
+          ...projectTasks(id),
+          sources: (body.sources ?? []).map((s) => ({
+            kind: s.kind,
+            name: s.name ?? s.kind,
+            ...(s.prefix === undefined ? {} : { prefix: s.prefix }),
+            options: s.options ?? {},
+          })),
+        });
+        return json(200, { ok: true });
       }
       if (project[2] === "workers" && req.method === "GET") {
         return json(200, { ok: true, workers: workerList(id) });
@@ -1162,7 +1300,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             ...(t.key === "T-3"
               ? {
                   warnings: [
-                    { why: "full", reason: "serve.max_runs is reached: 3 of 3 runs are open" },
+                    { why: "full", reason: "serve.max_open is reached: 3 of 3 runs are open" },
                   ],
                 }
               : {}),
@@ -1302,6 +1440,28 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           const file = url.searchParams.get("path");
           if (!file) return fail(400, "bad_request", "Which file?");
           return json(200, { ok: true, diff: fakeRunDiff(file) });
+        }
+        // A plugin's page in the run's sections (TASK-RDET): the probe of `frames.e2e.ts`, which tries every way to
+        // the app's commands from inside the frame and says in its title what it reached.
+        if (what === "places" && req.method === "GET") {
+          return json(200, {
+            ok: true,
+            places: runId === "r-feed" ? [FAKE_PLACE] : [],
+          });
+        }
+        if (
+          what === `places/probe/run_sections/ipc` &&
+          req.method === "GET" &&
+          runId === "r-feed"
+        ) {
+          return json(200, { ok: true, page: FAKE_PLACE_PAGE });
+        }
+        if (
+          what === `places/probe/run_sections/ipc/data` &&
+          req.method === "GET" &&
+          runId === "r-feed"
+        ) {
+          return json(200, { ok: true, data: { run: { id: runId } } });
         }
         if (what === "feed" && req.method === "GET") return json(200, feed.answer);
         if (what === "feed/events" && req.method === "GET") {

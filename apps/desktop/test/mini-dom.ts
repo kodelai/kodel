@@ -194,6 +194,10 @@ export function installMiniDom(hash = "#/"): { body: MiniElement } {
     set.add(l);
   };
   g.removeEventListener = (type: string, l: Listener) => windowListeners.get(type)?.delete(l);
+  g.dispatchEvent = (e: { type: string }) => {
+    for (const l of [...(windowListeners.get(e.type) ?? [])]) l(e);
+    return true;
+  };
   g.getComputedStyle = () => ({ lineHeight: "20px", paddingTop: "0", paddingBottom: "0" });
   g.scrollTo = () => undefined;
   g.scrollY = 0;

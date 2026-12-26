@@ -44,6 +44,7 @@ import {
   resolveBase,
   SAFE_CONFIG,
   type ServeStartRule,
+  serveStartHash,
   serveStartText,
   setProjectsFolder,
   taskStoreRoot,
@@ -74,6 +75,7 @@ import {
   defaultProjectId,
   PIPELINE_STORES,
   PROJECT_ID_PATTERN,
+  PROJECT_SETTINGS_RECORD_VERSION,
   type ProjectSettings,
   parseProjectSettings,
   projectsFolderOf,
@@ -84,7 +86,7 @@ import {
   SYNC_INTERVAL_MIN_S,
   TASK_STORES,
 } from "@kodel-ai/pipeline-core/node";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type ProbeOptions, probeEngines as probeEnginesReal } from "../engine-probe";
 import type { AdminFailure, FilesPlan, NodeAdmin } from "../web/admin";
 import type { GitHubAccount } from "./github";
@@ -295,87 +297,41 @@ type Folder = { ok: true; path: string } | { ok: false; problem: string };
 /** The project root of a usable folder: the folder itself, a main checkout's, or a marker above it. */
 type Rooted = { kind: "root"; root: string; kodel: boolean } | { kind: "above"; root: string };
 
-const settingsPatchSchema = z
+/** The task sources of a project: a list, each source checked by the codec of the settings, which names the key it refuses. */
+const taskSourcesSchema = z
+  .object({ sources: z.array(z.record(z.unknown())).min(1).max(16) })
+  .strict();
+
+/**
+ * The `serve.start` rules of a project (`docs/serve.md`): a list, not one value, so not a line of the settings' catalog.
+ * The keys of a rule are the config's own; its values are checked by the parser of the config when it is written.
+ */
+const serveStartSchema = z
   .object({
-    tasks: z
-      .object({
-        store: z.enum(TASK_STORES).optional(),
-        // each source is checked by the codec of the settings, which names the key it refuses
-        sources: z.array(z.record(z.unknown())).min(1).max(16).optional(),
-        default_create: z.string().max(64).optional(),
-      })
-      .strict()
-      .refine((tasks) => Object.keys(tasks).length > 0)
-      .optional(),
-    agents: z
-      .object({
-        max: z.number().int().min(1).max(AGENT_LIMIT_MAX).nullable().optional(),
-        max_runs: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
-        max_parallel: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
-      })
-      .strict()
-      .refine((agents) => Object.keys(agents).length > 0)
-      .optional(),
-    pipelines: z
-      .object({ store: z.enum(PIPELINE_STORES), bring: z.boolean().optional() })
-      .strict()
-      .optional(),
-    // The branch work starts from, per repository of the catalog (`docs/workspaces.md`); checked by the identity's codec.
-    repositories: z
+    start: z
       .array(
         z
-          .object({ name: z.string().min(1).max(64), default_branch: z.string().min(1).max(200) })
+          .object({
+            pipeline: z.string().min(1).max(64),
+            engine: z.string().min(1).max(32).optional(),
+            match: z
+              .object({
+                source: z.array(z.string().max(32)).optional(),
+                status: z.array(z.string().max(64)).optional(),
+                priority: z.array(z.string().max(64)).optional(),
+                parent: z.string().max(64).optional(),
+                approval: z.enum(["required", "any"]).optional(),
+              })
+              .strict()
+              .optional(),
+          })
           .strict(),
       )
-      .min(1)
-      .max(16)
-      .optional(),
-    sync: z
-      .object({
-        enabled: z.boolean().optional(),
-        interval_s: z.number().int().min(SYNC_INTERVAL_MIN_S).max(SYNC_INTERVAL_MAX_S).optional(),
-      })
-      .strict()
-      .refine((sync) => Object.keys(sync).length > 0)
-      .optional(),
-    // The keys of a rule are the config's own; its values are checked by the parser of the config when it is written.
-    serve: z
-      .object({
-        start: z
-          .array(
-            z
-              .object({
-                pipeline: z.string().min(1).max(64),
-                engine: z.string().min(1).max(32).optional(),
-                match: z
-                  .object({
-                    source: z.array(z.string().max(32)).optional(),
-                    status: z.array(z.string().max(64)).optional(),
-                    priority: z.array(z.string().max(64)).optional(),
-                    parent: z.string().max(64).optional(),
-                    approval: z.enum(["required", "any"]).optional(),
-                  })
-                  .strict()
-                  .optional(),
-              })
-              .strict(),
-          )
-          .max(64)
-          .nullable(),
-      })
-      .strict()
-      .optional(),
+      .max(64)
+      .nullable(),
+    base: z.string().max(128).optional(),
   })
-  .strict()
-  .refine(
-    (patch) =>
-      patch.tasks !== undefined ||
-      patch.agents !== undefined ||
-      patch.pipelines !== undefined ||
-      patch.repositories !== undefined ||
-      patch.sync !== undefined ||
-      patch.serve !== undefined,
-  );
+  .strict();
 
 const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
 
@@ -1256,95 +1212,88 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       try {
         return {
           ok: true,
-          ...(await viewOfSettings(found.home, await readProjectSettings(found.home))),
+          ...(await viewOfSettings(id, found.home, await readProjectSettings(found.home))),
         };
       } catch (error) {
         return settingsRefusal(error);
       }
     },
 
-    async setSettings(id, patch) {
-      const parsed = settingsPatchSchema.safeParse(patch);
+    async setServeStart(id, body) {
+      const parsed = serveStartSchema.safeParse(body);
       if (!parsed.success) {
         return fail(
           400,
           "bad_request",
-          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), repositories (each name with its default_branch), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) and serve.start (rules of pipeline, engine and match) can be set here`,
+          "give start: the serve.start rules (pipeline, engine, match), or null for none",
         );
       }
       const found = await homeOf(id);
       if (!found.ok) return found;
       const { home } = found;
+      const rules = parsed.data.start as ServeStartRule[] | null;
       try {
-        // One step under the settings' lock: a change another writer made meanwhile is never written over.
+        // One step under the settings' lock: the place of the pipelines the rules name cannot move meanwhile.
         return await withSettingsLock(home, async () => {
           const current = await readProjectSettings(home);
-          const change = parsed.data.tasks ?? {};
-          const limits = parsed.data.agents ?? {};
-          const max = limits.max === undefined ? current.agents.max : (limits.max ?? undefined);
-          // Who the project is is the machine's; of its repositories the person sets only the branch work starts from.
-          const branches = parsed.data.repositories ?? [];
-          const project = current.project;
-          if (branches.length > 0 && project === undefined) {
-            return fail(422, "settings_invalid", "the project has no repositories yet");
-          }
-          for (const b of branches) {
-            if (!project?.repositories.some((r) => r.name === b.name)) {
+          const place = await pipelinePlace(home.root, { home });
+          const refused = await serveStartProblem(id, home, place, current, rules);
+          if (refused !== undefined) return refused;
+          const base = parsed.data.base;
+          if (base !== undefined) {
+            const now = await readServeStart(home.folder).catch(() => undefined);
+            if (serveStartHash(now) !== base) {
               return fail(
-                422,
-                "settings_invalid",
-                `repositories: the project has no repository "${b.name}"`,
+                409,
+                "serve_changed",
+                "the serve.start rules changed since they were read (in another window or in the file): read them again",
               );
             }
           }
+          // Checked by the parser of the config before anything is written.
+          await serveStartText(home.folder, rules);
+          await writeServeStart(home.folder, rules);
+          return { ok: true as const, ...(await viewOfSettings(id, home, current)) };
+        });
+      } catch (error) {
+        return settingsRefusal(error);
+      }
+    },
+
+    async setTaskSources(id, body) {
+      const parsed = taskSourcesSchema.safeParse(body);
+      if (!parsed.success) {
+        return fail(400, "bad_request", "give the task sources: a list of 1 to 16 sources");
+      }
+      const found = await homeOf(id);
+      if (!found.ok) return found;
+      const { home } = found;
+      try {
+        const written = await updateProjectSettings(home, async (current) => {
           const next: ProjectSettings = parseProjectSettings({
-            version: current.version,
-            ...(project === undefined
-              ? {}
-              : {
-                  project: {
-                    ...project,
-                    repositories: project.repositories.map((r) => {
-                      const given = branches.find((b) => b.name === r.name);
-                      return given === undefined
-                        ? r
-                        : { ...r, default_branch: given.default_branch };
-                    }),
-                  },
-                }),
+            ...current,
+            ...(current.project === undefined ? {} : { project: current.project }),
             tasks: {
-              store: change.store ?? current.tasks.store,
+              ...current.tasks,
               // The policies of a source are not changed here (`POST …/sources/{source}/policies` does): what the
               // settings hold of them stays as it was, so a trust that pins them is not broken by a change of another key.
-              sources:
-                change.sources?.map((given) => {
-                  const was = current.tasks.sources.find((s) => s.kind === given.kind);
-                  return was === undefined
-                    ? given
-                    : { ...given, create: was.create, transition: was.transition };
-                }) ?? current.tasks.sources,
-              default_create: change.default_create ?? current.tasks.default_create,
+              sources: parsed.data.sources.map((given) => {
+                const was = current.tasks.sources.find((s) => s.kind === given.kind);
+                return was === undefined
+                  ? given
+                  : { ...given, create: was.create, transition: was.transition };
+              }),
             },
-            agents: {
-              ...(max === undefined ? {} : { max }),
-              max_runs: limits.max_runs ?? current.agents.max_runs,
-              max_parallel: limits.max_parallel ?? current.agents.max_parallel,
-            },
-            ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined
-              ? {}
-              : { pipelines: { store: parsed.data.pipelines?.store ?? current.pipelines.store } }),
-            sync: {
-              enabled: parsed.data.sync?.enabled ?? current.sync.enabled,
-              interval_s: parsed.data.sync?.interval_s ?? current.sync.interval_s,
-            },
-            // The grants of connectors are changed by their own calls; a save of the rest keeps them.
-            ...(current.connectors === undefined ? {} : { connectors: current.connectors }),
           });
           // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
           const kinds = createTaskRegistry(taskStoreRoot(home, next));
           for (const source of next.tasks.sources) {
             // A plugin's source is checked by the plugin layer (its manifest, its options, its trust), not here.
-            if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
+            if (
+              source.kind.startsWith("plugin:") &&
+              (source.from !== undefined || next.version >= PROJECT_SETTINGS_RECORD_VERSION)
+            )
+              continue;
             try {
               await kinds.create(source.kind, {
                 options: source.options,
@@ -1357,34 +1306,9 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
               throw new KodelError(error.code, `tasks.sources (${source.name}): ${error.message}`);
             }
           }
-          const before = await pipelinePlace(home.root, { home });
-          const rules = parsed.data.serve?.start;
-          if (rules !== undefined) {
-            // The rules name pipelines of the place they are kept in: a move of that place is a save of its own.
-            if (parsed.data.pipelines !== undefined) {
-              return fail(
-                422,
-                "settings_invalid",
-                "change where the pipelines are kept and the serve.start rules in two saves",
-              );
-            }
-            const refused = await serveStartProblem(id, home, before, next, rules);
-            if (refused !== undefined) return refused;
-            // Checked by the parser of the config before anything is written.
-            await serveStartText(home.folder, rules);
-          }
-          const written = await writeProjectSettings(home, next);
-          if (rules !== undefined) await writeServeStart(home.folder, rules);
-          // At the person's word, the pipelines of the place left are copied into the new one when it has none.
-          const to = parsed.data.pipelines?.store;
-          if (parsed.data.pipelines?.bring === true && to !== undefined && to !== before.store) {
-            await bringPipelines(
-              before.store === "home" ? before.homeDir : before.projectDir,
-              to === "home" ? before.homeDir : before.projectDir,
-            );
-          }
-          return { ok: true as const, ...(await viewOfSettings(home, written)) };
+          return next;
         });
+        return { ok: true, ...(await viewOfSettings(id, home, written)) };
       } catch (error) {
         return settingsRefusal(error);
       }
@@ -1583,6 +1507,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   }
 
   async function viewOfSettings(
+    id: string,
     home: Awaited<ReturnType<typeof projectHome>>,
     settings: ProjectSettings,
   ): Promise<ProjectSettingsView> {
@@ -1620,12 +1545,17 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
         sync: settings.sync,
-        serve: await readServeStart(home.folder).then(
-          (start) => (start === undefined ? {} : { start }),
-          (error: unknown) => ({
-            problem: redactText(error instanceof Error ? error.message : String(error)),
-          }),
-        ),
+        serve: {
+          ...(await readServeStart(home.folder).then(
+            (start) => ({ ...(start === undefined ? {} : { start }), hash: serveStartHash(start) }),
+            (error: unknown) => ({
+              problem: redactText(error instanceof Error ? error.message : String(error)),
+            }),
+          )),
+          ...((await configInCheckout(id, home))
+            ? { in_checkout: tilde(join(home.folder, CONFIG_FILE)) }
+            : {}),
+        },
       },
       folder: tilde(home.root),
       tasks_folder: tilde(folder),
@@ -1639,6 +1569,19 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   }
 
   /**
+   * Whether the project's config is not the node's own folder: a home found another way (a `project_id` in the
+   * checkout's config) is not the place the person's rules of this project are kept, and the window does not write it.
+   */
+  async function configInCheckout(
+    id: string,
+    home: Awaited<ReturnType<typeof projectHome>>,
+  ): Promise<boolean> {
+    return (
+      (await realOrSelf(home.folder)) !== (await realOrSelf(nodeProjectFolder(options.base, id)))
+    );
+  }
+
+  /**
    * Why the window may not write these `serve.start` rules: a project whose config is not the node's own (it would be a
    * file of the checkout), a pipeline the project does not have, a source it does not keep.
    */
@@ -1649,11 +1592,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     next: ProjectSettings,
     rules: ServeStartRule[] | null,
   ): Promise<AdminFailure | undefined> {
-    // Only the project's own folder of the node: a home found another way (a `project_id` in the checkout's config)
-    // is not the place the person's rules of this project are kept.
-    if (
-      (await realOrSelf(home.folder)) !== (await realOrSelf(nodeProjectFolder(options.base, id)))
-    ) {
+    if (await configInCheckout(id, home)) {
       return fail(
         409,
         "config_in_checkout",

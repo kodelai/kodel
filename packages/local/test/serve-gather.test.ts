@@ -93,3 +93,43 @@ describe("mstart the shared reading of the runs", () => {
     expect(second.runs).toEqual(first.runs);
   });
 });
+
+describe("s8rk_ an intervention in any branch holds the run", () => {
+  test("t44_s8rk_gather_reads_an_intervention_in_another_branch_as_a_wait", async () => {
+    // A fork: the answer hands out "a", while the person intervenes in "b".
+    const forked = {
+      ...state("running"),
+      active: [
+        { node: "a", attempt: 1, phase: "agent" },
+        { node: "b", attempt: 1, phase: "agent", intervention: { reason: "fix it", at: 500 } },
+      ],
+    } as unknown as RunState;
+    const worker = {
+      id: "a_000000001_fake",
+      name: "kw-r_fork",
+      state: "running" as const,
+      label: "running",
+      started: 100,
+      resumed: [],
+      resumes: 0,
+      terminal: true,
+    };
+    const { gather } = createRunGatherer({
+      host: {
+        open: async () =>
+          ({
+            inspect: async () => ({ node: { slug: "a", attempt: 1 } }),
+            integrityStatus: async () => "ok",
+            journal: async () => [],
+          }) as never,
+        runSummaries: async () => [{ meta: meta("r_fork"), state: forked }],
+      },
+      launcher: { statuses: async () => new Map([["r_fork", worker]]) },
+      now: () => 1_000,
+    });
+    const [run] = (await gather()).runs;
+    expect(run).toMatchObject({ runId: "r_fork", waitsForPerson: true, idleAtWait: true });
+    // Not an agent at its step: its quiet is the person's, never a stall.
+    expect(run?.agentStep).toBe(false);
+  });
+});

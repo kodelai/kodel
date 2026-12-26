@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "plugin": "weather",
+  "source": "git:https://example.com/weather.git",
+  "sign_ins": {
+    "account": {
+      "access_token": "golden-access",
+      "token_type": "Bearer",
+      "refresh_token": "golden-refresh",
+      "expires_at": 1765903600000,
+      "scopes": [
+        "forecast:read"
+      ],
+      "client_id": "kodel-weather",
+      "token_url": "https://auth.weather.example.com/token",
+      "set_by": "local",
+      "set_at": 1765900000000
+    }
+  },
+  "clients": {
+    "account": {
+      "client_id": "acme-weather",
+      "token_url": "https://auth.weather.example.com/token",
+      "device_url": "https://auth.weather.example.com/device",
+      "set_by": "local",
+      "set_at": 1765899000000
+    }
+  }
+}

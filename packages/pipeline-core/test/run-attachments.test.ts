@@ -368,15 +368,15 @@ describe("t45 the history of a name", () => {
     );
 
     const mb = 1024 * 1024;
-    const big = Array.from({ length: 8 }, (_, i) =>
+    const big = Array.from({ length: ATTACHMENT_LIMITS.runBytes / (2 * mb) }, (_, i) =>
       record({
         name: "a.png",
         type: "png",
         scanned: false,
         bytes: 2 * mb,
         version: i + 1,
-        sha256: String(i).repeat(64),
-        ref: attachmentRef(String(i).repeat(64), "a.png"),
+        sha256: i.toString(16).padStart(64, "0"),
+        ref: attachmentRef(i.toString(16).padStart(64, "0"), "a.png"),
       }),
     );
     expect(attachmentLimitProblem(big.slice(1), { ...image, bytes: 2 * mb })).toBeUndefined();

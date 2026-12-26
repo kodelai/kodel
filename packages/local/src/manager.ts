@@ -101,8 +101,14 @@ function inOrder(facts: readonly MonitorFact[]): MonitorFact[] {
   return [...out, ...loose];
 }
 
+/** What the reads offer besides the manager's: a word that the tasks were changed through this process. */
+export interface LocalManagerReads extends ManagerHost {
+  /** The next inbox asks the tracker again, whatever it answered lately (an approval made here is gone at once). */
+  tasksChanged(): void;
+}
+
 /** The manager's reads over a local host. One per server: it keeps the event source of its inbox and its watch. */
-export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
+export function createManagerReads(options: ManagerReadsOptions): LocalManagerReads {
   const { host, tasks } = options;
   const clock = options.clock ?? Date.now;
   const sleep = options.sleep ?? interruptibleSleep;
@@ -122,6 +128,7 @@ export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
       sleep: (ms) => sleep(ms, NEVER),
     });
   let opening: Promise<EventSource> | undefined;
+  let tasksChanged = false;
   const source = (): Promise<EventSource> => {
     if (opening === undefined) {
       const made = (options.source ?? ownSource)();
@@ -151,8 +158,16 @@ export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
   return {
     historyRedact: (text) => host.historyRedact(text),
 
+    tasksChanged() {
+      tasksChanged = true;
+    },
+
     async inbox(): Promise<InboxData> {
       const events = await source();
+      if (tasksChanged) {
+        tasksChanged = false;
+        events.trackerChanged?.();
+      }
       const startedAt = clock();
       let look = await events.look(undefined, { tracker: "ask" });
       if (!look.runs.read) return refuse(look);

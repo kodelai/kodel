@@ -15,7 +15,11 @@ const run = promisify(execFile);
 
 export const GIT_TIMEOUT_MS = 120_000;
 
-/** `-c` settings that keep a clone from running anything of the repository's. */
+/**
+ * `-c` settings that keep a clone from running anything of the repository's, and that check out the bytes of the
+ * commit whatever the person's global config says (no line-ending conversion, no LFS filter): the tree hash a node pins
+ * is then the one the plugin catalog's build lists (TASK-Y5R7).
+ */
 const SAFE = [
   "-c",
   "core.hooksPath=/dev/null",
@@ -25,6 +29,18 @@ const SAFE = [
   "protocol.ext.allow=never",
   "-c",
   "submodule.recurse=false",
+  "-c",
+  "core.autocrlf=false",
+  "-c",
+  "core.eol=lf",
+  "-c",
+  "filter.lfs.smudge=",
+  "-c",
+  "filter.lfs.clean=",
+  "-c",
+  "filter.lfs.process=",
+  "-c",
+  "filter.lfs.required=false",
 ];
 
 const gitEnv = (): NodeJS.ProcessEnv => ({
@@ -115,4 +131,18 @@ export async function remoteCommit(url: string, ref: string): Promise<string | u
   const out = await git(["ls-remote", "--", url, ref]);
   const first = out.split("\n").find((l) => l.trim() !== "");
   return first?.split(/\s+/)[0];
+}
+
+/** The tags of the remote with the commit each names (an annotated tag peeled to its commit). */
+export async function remoteTags(url: string): Promise<{ name: string; commit: string }[]> {
+  const out = await git(["ls-remote", "--tags", "--", url]);
+  const tags = new Map<string, string>();
+  for (const line of out.split("\n")) {
+    const [commit, ref] = line.trim().split(/\s+/);
+    if (commit === undefined || ref === undefined || !ref.startsWith("refs/tags/")) continue;
+    const name = ref.slice("refs/tags/".length);
+    if (name.endsWith("^{}")) tags.set(name.slice(0, -3), commit);
+    else if (!tags.has(name)) tags.set(name, commit);
+  }
+  return [...tags].map(([name, commit]) => ({ name, commit }));
 }

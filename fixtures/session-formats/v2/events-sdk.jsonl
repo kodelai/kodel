@@ -23,3 +23,4 @@
 {"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":23,"ts":1700000000000,"type":"task.started","task":"a5c2e8f41b09d7a36","kind":"local_agent","description":"critic: tests"}
 {"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":24,"ts":1700000000000,"type":"task.completed","task":"a5c2e8f41b09d7a36","status":"completed"}
 {"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":25,"ts":1700000000000,"type":"turn.started","turn":4,"origin":"engine"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":26,"ts":1700000000000,"type":"files.shared","turn":4,"from":"browser","files":[{"id":"0123456789abcdef0123456789abcdef","name":"page-2026-12-24T03-08-41-525Z.png","mime":"image/png","kind":"image"}]}

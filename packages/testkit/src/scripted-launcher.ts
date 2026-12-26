@@ -70,10 +70,14 @@ export interface ScriptedRecord {
   childAlive?: boolean;
   /** The process table could not be read for this record. */
   groupUnread?: boolean;
+  /** The engine reported its limit at the end of this record's agent. */
+  limit?: { line: string; until?: number };
+  /** Whether it ended on a limit cannot be told yet. */
+  limitUnread?: true;
 }
 
 export interface ScriptedCall {
-  kind: "preflight" | "start" | "resume" | "statuses" | "finish";
+  kind: "preflight" | "start" | "resume" | "restart" | "statuses" | "finish";
   runId?: string;
   name?: string;
   workdir?: string;
@@ -91,14 +95,16 @@ export class ScriptedLauncher implements ServeLauncherPort {
   failStatuses = false;
   /** `finish` throws this. */
   failFinish: Error | undefined;
-  preflightResult: { ok: true } | { ok: false; reason: string } = { ok: true };
+  preflightResult: { ok: true } | { ok: false; reason: string; command?: string } = { ok: true };
+  /** The next this many `restart` calls throw. */
+  failRestarts = 0;
   private count = 0;
 
   constructor(private readonly options: ScriptedLauncherOptions) {
     this.behaviour = options.behaviour ?? "drive";
   }
 
-  async preflight(): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async preflight(): Promise<{ ok: true } | { ok: false; reason: string; command?: string }> {
     this.calls.push({ kind: "preflight" });
     return this.preflightResult;
   }
@@ -128,6 +134,27 @@ export class ScriptedLauncher implements ServeLauncherPort {
     return this.launch(input.runId, `kw-${input.runId}-d${input.decision.seq}`, input.decision.seq);
   }
 
+  /** `kodel agent restart`'s way: a new record of the run (`kw-<run>-r<n>`), in a new conversation. */
+  restart(input: { runId: string; workdir: string; title: string }): Promise<{ name: string }> {
+    this.calls.push({ kind: "restart", runId: input.runId, workdir: input.workdir });
+    if (this.failRestarts > 0) {
+      this.failRestarts -= 1;
+      return Promise.reject(new Error("the agent could not be started again"));
+    }
+    const n = this.of(input.runId).filter((r) => /-r\d+$/.test(r.name)).length + 1;
+    return this.launch(input.runId, `kw-${input.runId}-r${n}`, undefined);
+  }
+
+  /** The latest record of the run ends outside a wait, and its engine reports a limit. */
+  endOnLimit(runId: string, limit: { line: string; until?: number }): void {
+    const latest = this.of(runId).at(-1);
+    if (latest === undefined) return;
+    latest.state = "exited";
+    latest.since = this.options.now();
+    latest.exitCode = 1;
+    latest.limit = limit;
+  }
+
   async statuses(runIds: readonly string[]): Promise<Map<string, ServeWorkerView>> {
     this.calls.push({ kind: "statuses", runIds: [...runIds] });
     if (this.failStatuses) throw new Error("kodel agent ls failed");
@@ -138,7 +165,7 @@ export class ScriptedLauncher implements ServeLauncherPort {
       const resumes = mine.filter((r) => r.decisionSeq !== undefined);
       const latest =
         [...resumes].sort((a, b) => (b.decisionSeq ?? 0) - (a.decisionSeq ?? 0))[0] ??
-        (mine.find((r) => r.decisionSeq === undefined) as ScriptedRecord);
+        (mine.findLast((r) => r.decisionSeq === undefined) as ScriptedRecord);
       out.set(runId, {
         id: latest.id,
         name: latest.name,
@@ -160,6 +187,8 @@ export class ScriptedLauncher implements ServeLauncherPort {
         ...(latest.endedBy === undefined ? {} : { endedBy: latest.endedBy }),
         ...(latest.childAlive === true ? { childAlive: true } : {}),
         ...(latest.groupUnread === true ? { groupUnread: true } : {}),
+        ...(latest.limit === undefined ? {} : { limit: latest.limit }),
+        ...(latest.limitUnread === true ? { limitUnread: true } : {}),
       });
     }
     return out;

@@ -228,9 +228,9 @@ describe("TASK-F8Y4 answering from a page", () => {
         { question: "Q-2", other: "two, in order", by: "person" },
       ],
     });
-    // A person's answer from a page: no agent's mark, and no mark of the local socket.
+    // A person's answer from a page: no agent's mark; the way is a paired device's.
     expect((await answered(run))?.decided_by).toBeUndefined();
-    expect((await answered(run))?.decided_via).toBeUndefined();
+    expect((await answered(run))?.decided_via).toBe("web");
     const state = await run.state();
     expect(state.active.find((v) => v.node === "impl")?.phase).toBe("agent");
     expect(audit.some((l) => l.includes(`answered q-1-1-1 of ${run.runId}`))).toBe(true);

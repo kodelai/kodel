@@ -19,9 +19,14 @@ import {
   type FollowEnd,
   followEvents,
   type LocalPipelineHost,
+  listSettingsProposals,
   loadConfig,
   monitorDeps,
+  nodePlace,
+  nodeProjectOf,
+  type OpenedTasks,
   openTaskService,
+  readNodeRecord,
   resolveBase,
   type StoragePlace,
   serveDaemonOf,
@@ -413,6 +418,14 @@ export async function openMonitorSource(input: {
   environment: Record<string, string | undefined>;
   launcher: { exec: string; args: string[] };
   now?: () => number;
+  /**
+   * The build of the node that serves the project, when the reader is that node (F35). Without it, the build the
+   * live node's record names: an agent is never compared with the build of a reader that started it (a manager's
+   * server or `kodel monitor`, on whatever build), and with no live node it is not compared at all.
+   */
+  nodeBuild?: string;
+  /** The project's task service when the reader already holds one (the node's build of the project); else one is opened. */
+  openTasks?: () => Promise<OpenedTasks>;
 }): Promise<EventSource> {
   const { root, dataDir, environment } = input;
   const base = resolveBase(environment);
@@ -420,7 +433,8 @@ export async function openMonitorSource(input: {
   let trackerKind: string | undefined;
   let tasksDir: string | undefined;
   try {
-    const opened = await openTaskService({ storeRoot: dataDir, env: environment });
+    const opened = await (input.openTasks?.() ??
+      openTaskService({ storeRoot: dataDir, env: environment }));
     tasks = serveTasksOf(opened.service);
     // Only a project whose tasks are all local files is read at every look; another tracker is asked less often.
     const kinds = new Set(opened.settings.sources.map((source) => source.kind));
@@ -441,8 +455,18 @@ export async function openMonitorSource(input: {
       off: `an agent that goes quiet is not reported as stalled: the project config cannot be read (${error instanceof Error ? error.message : String(error)})`,
     }),
   );
+  // The settings proposals of this project of the node, and the node's own (TASK-9W9E).
+  const nodeId = (await nodeProjectOf(base, root).catch(() => undefined))?.id;
+  const settingsProposals = async () => {
+    // A proposal of the node is listed in each project with words of kodel's, not the proposer's title: a client that
+    // sees only this project learns no more of the node than that a change of it waits.
+    return (await listSettingsProposals(base))
+      .filter((p) => p.decision === undefined && (p.scope !== "project" || p.project === nodeId))
+      .map((p) => (p.scope === "project" ? p : { ...p, title: "a change of the node's settings" }));
+  };
   return createEventSource({
     project: input.place.projectId ?? root,
+    settingsProposals,
     host: input.host,
     ...(tasks === undefined ? {} : { tasks }),
     ...(trackerKind === undefined ? {} : { trackerKind }),
@@ -454,6 +478,13 @@ export async function openMonitorSource(input: {
     daemon: serveDaemonOf(servePlace({ base, root })),
     stalledAfterS: stalled.afterS,
     ...(stalled.off === undefined ? {} : { stalledOff: stalled.off }),
+    build:
+      input.nodeBuild !== undefined
+        ? async () => input.nodeBuild
+        : async () => {
+            const read = await readNodeRecord(nodePlace({ base })).catch(() => undefined);
+            return read?.kind === "record" && read.alive ? read.record.build : undefined;
+          },
     ...(input.now === undefined ? {} : { now: input.now }),
     watch: {
       runsRoot: input.place.runsRoot,

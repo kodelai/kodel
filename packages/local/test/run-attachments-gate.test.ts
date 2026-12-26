@@ -238,9 +238,15 @@ describe("t45 the look is held under the lock", () => {
     const seen = await fork.attachmentsFingerprint();
     // a sibling writes after the caller's own comparison: the decision is refused with the write
     await text(fork, "b", "plan.md", "from b\n");
-    const refused = await fork.decideHuman("a-gate", "approved", undefined, undefined, {
-      attachments: seen,
-    });
+    const refused = await fork.decideHuman(
+      { node: "a-gate", attempt: 1 },
+      "approved",
+      undefined,
+      undefined,
+      {
+        attachments: seen,
+      },
+    );
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
       expect(refused.error.code).toBe("INVALID_ARGUMENTS");
@@ -248,14 +254,22 @@ describe("t45 the look is held under the lock", () => {
     }
     expect((await fork.state()).active.some((v) => v.node === "a-gate")).toBe(true);
     // "none was shown" is a look too: a first attachment written since refuses the same way
-    const none = await fork.decideHuman("a-gate", "approved", undefined, undefined, {
-      attachments: undefined,
-    });
+    const none = await fork.decideHuman(
+      { node: "a-gate", attempt: 1 },
+      "approved",
+      undefined,
+      undefined,
+      {
+        attachments: undefined,
+      },
+    );
     expect(none.ok).toBe(false);
     // the look and the write in one race: whichever order the lock gives, nothing is approved unseen
     const now = await fork.attachmentsFingerprint();
     const [decided, written] = await Promise.all([
-      fork.decideHuman("a-gate", "approved", undefined, undefined, { attachments: now }),
+      fork.decideHuman({ node: "a-gate", attempt: 1 }, "approved", undefined, undefined, {
+        attachments: now,
+      }),
       text(fork, "b", "notes.md", "late\n").catch(() => undefined),
     ]);
     const after = await fork.attachmentsFingerprint();
@@ -276,7 +290,7 @@ describe("t45 what the gate showed is what is read", () => {
     // a plain run: the version the gate listed is the one the next step reads
     const run = await atGate();
     const shown = gate(await run.nextStep()).attachments?.find((a) => a.name === "plan.md");
-    await run.decideHuman("approval", "approved");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "approved");
     await run.settle();
     const read = await run.readAttachment({ name: "plan.md" });
     expect(read.attachment).toMatchObject({ version: shown?.version, sha256: shown?.sha256 });
@@ -334,7 +348,7 @@ describe("t45 an attachment at the gate, against the look before", () => {
       since: { node: "approval", attempt: 1 },
     });
     expect(first?.text ?? "").not.toMatch(/^[+-]/m);
-    await run.decideHuman("approval", "rejected", "say more");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected", "say more");
     await run.settle();
     // Two steps write between the looks: the person is shown both as one change, from what they saw (v2).
     await run.writeAttachment({ node: "plan", attempt: 2, name: "plan.md", content: "one\n2\n" });

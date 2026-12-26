@@ -104,6 +104,10 @@ export const connectSocket: SocketConnect = (path) =>
     socket.once("error", reject);
   });
 
+/** How long a closed stream waits for a peer that takes nothing, and for one that is still reading. */
+const CLOSE_IDLE_MS = 1_000;
+export const CLOSE_MAX_MS = 5_000;
+
 /** A socket as the byte stream the attach protocol runs over. */
 export const socketStream = (socket: Socket): AttachStream => {
   let closed = false;
@@ -136,8 +140,10 @@ export const socketStream = (socket: Socket): AttachStream => {
     close() {
       if (socket.destroyed) return;
       socket.end();
-      // A peer that never reads would keep the socket open for good.
-      setTimeout(() => socket.destroy(), 1_000).unref();
+      // A peer that does not read would keep the socket open for good. One that is slow is let finish: the timeout of a
+      // socket starts over while what is queued for the peer gets shorter.
+      socket.setTimeout(CLOSE_IDLE_MS, () => socket.destroy());
+      setTimeout(() => socket.destroy(), CLOSE_MAX_MS).unref();
     },
   };
 };

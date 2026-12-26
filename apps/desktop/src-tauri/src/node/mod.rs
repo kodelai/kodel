@@ -10,9 +10,13 @@ pub mod client;
 pub mod remote;
 pub mod remotes;
 pub mod routes;
+pub mod ssh;
+pub mod ssh_tunnel;
 pub mod start;
 pub mod tunnel;
 pub mod voice;
+pub mod watch;
+pub mod windows;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -107,6 +111,8 @@ pub struct Node {
     starter: Starter,
     streams: Streams,
     remotes: Remotes,
+    windows: windows::Windows,
+    ssh: ssh_tunnel::SshTunnels,
 }
 
 impl Node {
@@ -120,6 +126,8 @@ impl Node {
             starter: Starter::new(START_TIMEOUT),
             streams: Streams::default(),
             remotes: Remotes::default(),
+            windows: windows::Windows::default(),
+            ssh: ssh_tunnel::SshTunnels::default(),
         }
     }
 
@@ -200,11 +208,29 @@ impl Node {
         &self.remotes
     }
 
+    /// The forwards of the nodes reached through SSH.
+    pub fn ssh_tunnels(&self) -> &ssh_tunnel::SshTunnels {
+        &self.ssh
+    }
+
+    /// The windows other than the main one, and the node each shows (`docs/desktop.md`, "Windows").
+    pub fn windows(&self) -> &windows::Windows {
+        &self.windows
+    }
+
     /// Where a call for the node `id` goes: [`LOCAL_ID`] (or none) is the socket, any other a remote node.
     pub async fn target(&self, id: Option<&str>) -> Result<Target, CommandError> {
         match id {
             None | Some(LOCAL_ID) => Ok(Target::Local(self.socket()?.to_path_buf())),
             Some(id) => {
+                // A node reached through SSH is a unix socket of this machine, which the app's `ssh` forwards.
+                if let Ok(remote) = self.remotes.get(id)
+                    && let Some(place) = remote.ssh
+                {
+                    let server = ssh::Server::parse(&place.server)?;
+                    let socket = self.ssh.socket(id, &server, &place.socket).await?;
+                    return Ok(Target::Local(socket));
+                }
                 let (address, credential) = self.remotes.credential(id).await?;
                 Ok(Target::Remote {
                     address,
@@ -219,6 +245,9 @@ impl Node {
 /// end with an `error` the reader sees. A reserved stream holds its place before it is open, so streams being opened
 /// count against [`MAX_STREAMS`], and a close of all (a new page, a forgotten node) reaches them before they open.
 struct OpenStream {
+    /// The window that opened it: a new page there, or the window closing, ends it.
+    window: String,
+    /// The node it reads: forgetting the node, or pairing it again, ends it.
     node: String,
     reading: Option<(tokio::task::AbortHandle, tokio::sync::oneshot::Sender<()>)>,
 }
@@ -231,17 +260,18 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// A new id for a stream of `node`, which holds its place until [`Self::insert`] or [`Self::release`], or `None`
-    /// when [`MAX_STREAMS`] are open.
-    pub fn reserve(&self, node: &str) -> Option<u32> {
+    /// A new id for a stream of `node` opened by the window `window`, which holds its place until [`Self::insert`] or
+    /// [`Self::release`], or `None` when that window holds [`MAX_STREAMS`] open.
+    pub fn reserve(&self, window: &str, node: &str) -> Option<u32> {
         let mut open = self.lock();
-        if open.len() >= MAX_STREAMS {
+        if open.values().filter(|s| s.window == window).count() >= MAX_STREAMS {
             return None;
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         open.insert(
             id,
             OpenStream {
+                window: window.to_owned(),
                 node: node.to_owned(),
                 reading: None,
             },
@@ -285,19 +315,22 @@ impl Streams {
         }
     }
 
-    /// Ends every stream (a new page in the window) with an `error` on its channel rather than in silence, so a
-    /// reader that is still there sees it end and opens it again.
-    pub fn close_all(&self) {
-        let ending: Vec<OpenStream> = self.lock().drain().map(|(_, s)| s).collect();
-        ending.into_iter().for_each(Self::cut);
+    /// Ends every stream of the window `window` (a new page in it, or it closed) with an `error` on its channel rather
+    /// than in silence, so a reader that is still there sees it end and opens it again.
+    pub fn close_all(&self, window: &str) {
+        self.close_where(|s| s.window == window);
     }
 
     /// Ends the streams of `node` (it is forgotten, or paired again), each with an `error` on its channel.
     pub fn close_for(&self, node: &str) {
+        self.close_where(|s| s.node == node);
+    }
+
+    fn close_where(&self, which: impl Fn(&OpenStream) -> bool) {
         let mut open = self.lock();
         let ids: Vec<u32> = open
             .iter()
-            .filter(|(_, s)| s.node == node)
+            .filter(|(_, s)| which(s))
             .map(|(id, _)| *id)
             .collect();
         let ending: Vec<OpenStream> = ids.into_iter().filter_map(|id| open.remove(&id)).collect();
@@ -407,20 +440,25 @@ mod tests {
         rt.block_on(async {
             let streams = Streams::default();
             for _ in 0..MAX_STREAMS {
-                let id = streams.reserve(LOCAL_ID).expect("room");
+                let id = streams.reserve("main", LOCAL_ID).expect("room");
                 let task = tokio::spawn(std::future::pending::<()>());
                 assert!(streams.insert(id, task.abort_handle(), tokio::sync::oneshot::channel().0));
             }
-            assert_eq!(streams.reserve(LOCAL_ID), None);
+            assert_eq!(streams.reserve("main", LOCAL_ID), None);
+            // Another window has room of its own.
+            let other = streams
+                .reserve("node-2", "box")
+                .expect("room in another window");
+            streams.release(other);
             streams.close(1);
-            let reserved = streams.reserve(LOCAL_ID).expect("a place again");
+            let reserved = streams.reserve("main", LOCAL_ID).expect("a place again");
             streams.close(999);
             // A reserved stream holds its place until it opens or is given back.
             assert_eq!(streams.len(), MAX_STREAMS);
-            assert_eq!(streams.reserve(LOCAL_ID), None);
+            assert_eq!(streams.reserve("main", LOCAL_ID), None);
             streams.release(reserved);
             assert_eq!(streams.len(), MAX_STREAMS - 1);
-            streams.close_all();
+            streams.close_all("main");
             assert!(streams.is_empty());
         });
     }
@@ -433,12 +471,12 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             let streams = Streams::default();
-            let a = streams.reserve("box").unwrap();
+            let a = streams.reserve("main", "box").unwrap();
             let (cut, mut cut_off) = tokio::sync::oneshot::channel();
             let task = tokio::spawn(std::future::pending::<()>());
             assert!(streams.insert(a, task.abort_handle(), cut));
-            let b = streams.reserve(LOCAL_ID).unwrap();
-            let opening = streams.reserve("box").unwrap();
+            let b = streams.reserve("main", LOCAL_ID).unwrap();
+            let opening = streams.reserve("node-2", "box").unwrap();
             streams.close_for("box");
             // The open stream of the node is told to end; the local one stays.
             assert!(cut_off.try_recv().is_ok());

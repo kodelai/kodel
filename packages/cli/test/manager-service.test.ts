@@ -1,7 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ChatFileStore } from "@kodel-ai/local";
 import {
   type CardNote,
   cardNotesText,
+  type RunCardNote,
   SessionError,
   type SessionEvent,
   type SessionListEntry,
@@ -27,6 +32,8 @@ interface Row {
   spec: SessionSpec;
   stoppedBy?: "person";
   childAlive?: boolean;
+  /** How the record says the session is driven (`sdk` when it says nothing). */
+  mode?: "sdk" | "pty";
 }
 
 /** An in-memory place of manager sessions: names move with `takeName`, as the real adapter does it. */
@@ -35,6 +42,7 @@ class Fake {
   names = new Map<string, string>();
   n = 0;
   sent: { id: string; text: string }[] = [];
+  sentOpts: unknown[] = [];
   notes: { id: string; note: CardNote }[] = [];
   /** What a new session does: speak, or die at once. */
   behave: (spec: SessionSpec, index: number) => "speak" | "die" | "quiet" = () => "speak";
@@ -58,7 +66,7 @@ class Fake {
           ...(row.stoppedBy === undefined ? {} : { stoppedBy: row.stoppedBy }),
           ...(row.childAlive === true ? { childAlive: true } : {}),
         },
-        mode: "sdk" as const,
+        mode: row.mode ?? ("sdk" as const),
         agent: row.agent,
       })),
     status: async (id: string) => {
@@ -71,8 +79,9 @@ class Fake {
     },
     feed: async (id: string, from = 0) =>
       (this.rows.get(id)?.feed ?? []).filter((e) => e.seq > from),
-    send: async (id: string, text: string) => {
+    send: async (id: string, text: string, opts?: unknown) => {
       this.sent.push({ id, text });
+      this.sentOpts.push(opts);
       return { bytes: text.length };
     },
     noteCard: async (id: string, note: CardNote) => {
@@ -511,7 +520,7 @@ describe("jegn manager conversations (stage 4)", () => {
 const CARD = "0190a000-0000-7000-8000-00000000c0de";
 const RUN = "r_0mxaxhwbv_3och";
 
-const noteOf = (over: Partial<CardNote> = {}): CardNote => ({
+const noteOf = (over: Partial<RunCardNote> = {}): RunCardNote => ({
   card: CARD,
   kind: "gate",
   outcome: "approved",
@@ -875,5 +884,123 @@ describe("mgro the limits of an engine's subscription", () => {
       limits: [{ name: "five_hour", used: 0.34, resets_at: 9_000 }],
       limits_at: 5_000,
     });
+  });
+});
+
+describe("files with a message to a manager", () => {
+  let dir: string;
+  let home: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "kodel-mgr-files-"));
+    home = join(dir, "home");
+    mkdirSync(home);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  async function* bytes() {
+    yield PNG;
+  }
+
+  test("send_attachments_manager_states: a running conversation gets the files, in its own folder", async () => {
+    const fake = new Fake();
+    const store = new ChatFileStore({ root: join(dir, "chat-files") });
+    const service = make(fake, { chatFiles: store, home });
+    const one = await service.start({ text: "hello" });
+    const up = await service.attach.upload(one.id, "image.png", bytes(), {});
+    if (!up.ok) throw new Error(up.reason);
+    await service.send(one.id, { text: "", attachments: [up.attachment.id] });
+    const opts = fake.sentOpts.at(-1) as { attachments: { name: string; path: string }[] };
+    expect(opts.attachments[0]).toMatchObject({
+      name: "image.png",
+      path: `${one.id}/${up.attachment.id}/image.png`,
+    });
+    // the folder is the conversation's own, below the manager's folder; the folder itself is not changed
+    expect(existsSync(join(home, ".kodel", "chat-files", opts.attachments[0]?.path ?? "x"))).toBe(
+      true,
+    );
+    expect(fake.started.every((spec) => spec.cwd === home)).toBe(true);
+    expect(fake.sent.at(-1)?.text).toBe("");
+    // nothing waits any more
+    expect(await service.attach.list(one.id)).toEqual({ ok: true, attachments: [] });
+    // no words and no files is no message
+    await expect(service.send(one.id, { text: " " })).rejects.toMatchObject({
+      code: "bad_request",
+    });
+  });
+
+  test("send_attachments_sleeping_manager: the files go with the first turn of the new session, not as paths", async () => {
+    const fake = new Fake();
+    const store = new ChatFileStore({ root: join(dir, "chat-files") });
+    const service = make(fake, { chatFiles: store, home });
+    const one = await service.start({ text: "hello" });
+    const row = fake.rows.get(one.id);
+    if (row !== undefined) row.state = "exited";
+    const up = await service.attach.upload(one.id, "notes.txt", bytes(), {});
+    if (!up.ok) throw new Error(up.reason);
+    await service.send(one.id, { text: "look", attachments: [up.attachment.id] });
+    const spec = fake.started.at(-1);
+    expect(spec?.sdk?.prompt).toContain("look");
+    // A manager has no tool to read a file: a path in its prompt would be of no use to it.
+    expect(spec?.sdk?.prompt).not.toContain("notes.txt");
+    expect(spec?.sdk?.personText).toBe("look");
+    expect(spec?.sdk?.files).toMatchObject([
+      {
+        id: up.attachment.id,
+        name: "notes.txt",
+        path: `${one.id}/${up.attachment.id}/notes.txt`,
+      },
+    ]);
+  });
+
+  test("a conversation on an engine that takes no files refuses them", async () => {
+    const fake = new Fake();
+    const service = make(fake, {
+      chatFiles: new ChatFileStore({ root: join(dir, "chat-files") }),
+      home,
+    });
+    const one = await service.start({ text: "hello" });
+    const row = fake.rows.get(one.id);
+    if (row !== undefined) row.agent = { engine: "gemini" };
+    const up = await service.attach.upload(one.id, "a.png", bytes(), {});
+    expect(up).toMatchObject({ ok: false, code: "unsupported" });
+    expect((await service.get(one.id)).attachments).toBeUndefined();
+  });
+
+  test("attachments_refused_for_a_conversation_driven_in_a_terminal", async () => {
+    const fake = new Fake();
+    const service = make(fake, {
+      chatFiles: new ChatFileStore({ root: join(dir, "chat-files") }),
+      home,
+    });
+    const one = await service.start({ text: "hello" });
+    const row = fake.rows.get(one.id);
+    if (row !== undefined) row.mode = "pty";
+    const up = await service.attach.upload(one.id, "a.png", bytes(), {});
+    // a terminal conversation is not one the service drives at all: refused whatever the code says
+    expect(up.ok).toBe(false);
+    const before = fake.sentOpts.length;
+    await expect(
+      service.send(one.id, { text: "x", attachments: ["a".repeat(32)] }),
+    ).rejects.toBeDefined();
+    expect(fake.sentOpts.length).toBe(before);
+  });
+
+  test("send_attachments_holder_refusal_is_a_readable_error_and_the_files_stay", async () => {
+    const fake = new Fake();
+    const store = new ChatFileStore({ root: join(dir, "chat-files") });
+    const service = make(fake, { chatFiles: store, home });
+    const one = await service.start({ text: "hello" });
+    const up = await service.attach.upload(one.id, "image.png", bytes(), {});
+    if (!up.ok) throw new Error(up.reason);
+    fake.api.send = async () => {
+      throw new SessionError("UNSUPPORTED", "runs a build that takes no attached files");
+    };
+    await expect(
+      service.send(one.id, { text: "look", attachments: [up.attachment.id] }),
+    ).rejects.toMatchObject({ code: "cannot_resume" });
+    // the refusal is not a send: the file is still waiting
+    const listed = await service.attach.list(one.id);
+    expect(listed.ok && listed.attachments.length).toBe(1);
   });
 });

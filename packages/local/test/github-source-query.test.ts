@@ -18,8 +18,9 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { MemoryTaskAdapter } from "../../testkit/src";
 import { BUNDLED_GITHUB_ENTRY, PluginStore, pluginTracker, serveTasksOf } from "../src";
-import { ProjectSecrets } from "../src/project-secrets";
+import { ensureProjectIdentity } from "../src/project-identity";
 import { type FakeGitHub, setIssueField, startFakeGitHub } from "./helpers/fake-github";
+import { describe25 } from "./helpers/node25";
 import { HOST_SCRIPT } from "./helpers/plugins";
 
 const PROJECT = "projects/ghq";
@@ -29,7 +30,7 @@ let root: string;
 let store: PluginStore;
 const o = () => ({ signal: new AbortController().signal });
 
-beforeAll(() => {
+beforeAll(async () => {
   fake = startFakeGitHub();
   base = mkdtempSync(join(tmpdir(), "kodel-nxkz-state-"));
   root = mkdtempSync(join(tmpdir(), "kodel-nxkz-root-"));
@@ -38,6 +39,8 @@ beforeAll(() => {
   execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], {
     cwd: root,
   });
+  // The node knows the project, as `project add` makes it: its origin is recorded then.
+  await ensureProjectIdentity(root, { ...process.env, KODEL_STATE_DIR: base });
   store = new PluginStore(base);
 });
 afterAll(() => {
@@ -51,11 +54,11 @@ async function tracker(): Promise<TaskAdapter & { close(): Promise<void> }> {
     project: PROJECT,
     entry: { ...BUNDLED_GITHUB_ENTRY, prefix: "GH", create: "agent", transition: "agent" },
     store,
-    secrets: new ProjectSecrets(base, PROJECT),
     hostScript: HOST_SCRIPT,
     projectRoot: root,
     env: { ...process.env, KODEL_STATE_DIR: base, KODEL_GITHUB_API: fake.url },
     credential: async (name: string) => (name === "github" ? fake.token : undefined),
+    noPermission: true,
   })) as TaskAdapter & { close(): Promise<void> };
 }
 
@@ -111,7 +114,7 @@ async function failure(work: Promise<unknown>): Promise<KodelError> {
   throw new Error("did not fail");
 }
 
-describe("the GitHub source's selection", () => {
+describe25("the GitHub source's selection", () => {
   test("nxkz_github_query_fields_list_issue_and_org_fields", async () => {
     fake.reset();
     const t = await tracker();

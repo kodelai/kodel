@@ -31,6 +31,10 @@ export interface Flow {
   commentCount?: number;
   /** What the approval does with the comments, once the person said. */
   comments?: "carry" | "drop";
+  /** An approval past these outdated results waits for the person's reason (TASK-S8RK). */
+  outdated?: string[];
+  /** The reason typed for approving past them. */
+  outdatedReason?: string;
   questions: string[];
   /** Which question is on the screen. */
   at: number;
@@ -63,6 +67,7 @@ const checkEffect = (f: Flow): Effect => ({
   decision: f.decision,
   ...(f.reason === undefined ? {} : { reason: f.reason }),
   ...(f.comments === undefined ? {} : { comments: f.comments }),
+  ...(f.outdatedReason === undefined ? {} : { outdatedReason: f.outdatedReason }),
 });
 
 const decideEffect = (f: Flow): Effect => ({
@@ -73,6 +78,7 @@ const decideEffect = (f: Flow): Effect => ({
   decision: f.decision,
   ...(f.reason === undefined ? {} : { reason: f.reason }),
   ...(f.comments === undefined ? {} : { comments: f.comments }),
+  ...(f.outdatedReason === undefined ? {} : { outdatedReason: f.outdatedReason }),
 });
 
 /** `a` or `r` was pressed on a decision: the checks are asked for. */
@@ -105,7 +111,17 @@ export function flowChecked<M extends FlowFields>(m: M, id: number, result: Chec
   if (!f || f.id !== id || f.phase !== "asking") return m;
   if (!result.ok) {
     if (result.needsReason) {
-      return { ...m, flow: { ...f, phase: "reason", text: "", shownAt: m.now } };
+      const outdated = result.code === "GATE_OUTDATED" ? (result.outdated ?? []) : undefined;
+      return {
+        ...m,
+        flow: {
+          ...f,
+          phase: "reason",
+          text: "",
+          shownAt: m.now,
+          ...(outdated === undefined ? {} : { outdated }),
+        },
+      };
     }
     if (result.code === "GATE_COMMENTS_UNDECIDED" && f.comments === undefined) {
       const commentCount = result.comments ?? 0;
@@ -205,9 +221,16 @@ export function flowKey<M extends FlowFields>(m: M, key: string): M {
       if (key === "enter") {
         const reason = f.text.trim();
         if (reason === "") {
-          return { ...m, flow: null, notice: "A rejection needs a reason; nothing was written." };
+          const notice =
+            f.outdated !== undefined
+              ? "Approving with outdated checks needs a reason; nothing was written."
+              : "A rejection needs a reason; nothing was written.";
+          return { ...m, flow: null, notice };
         }
-        const asking: Flow = { ...f, phase: "asking", reason, shownAt: m.now };
+        const asking: Flow =
+          f.outdated !== undefined
+            ? { ...f, phase: "asking", outdatedReason: reason, shownAt: m.now }
+            : { ...f, phase: "asking", reason, shownAt: m.now };
         return { ...m, flow: asking, effects: [...m.effects, checkEffect(asking)] };
       }
       if (key === "backspace") {
@@ -233,6 +256,6 @@ export function flowBar(f: Flow): string {
       return `${bold("y")} yes   ${bold("n")} no   ${bold("↑↓")} read on   ${bold(VERB[f.decision])}${step} «${f.title}»?`;
     }
     case "reason":
-      return `${bold("Reason")} for rejecting «${f.title}»: ${f.text}${inverse(" ")}   ${dim("Enter ok · Esc cancel")}`;
+      return `${bold("Reason")} for ${f.outdated !== undefined ? "approving with outdated checks" : "rejecting"} «${f.title}»: ${f.text}${inverse(" ")}   ${dim("Enter ok · Esc cancel")}`;
   }
 }

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluateConnectorAccess, KodelError } from "@kodel-ai/pipeline-core";
+import { evaluateToolAccess, KodelError } from "@kodel-ai/pipeline-core";
 import {
   type ConnectorPlace,
   connectorConfigHash,
@@ -157,9 +157,7 @@ describe("yx58 the catalog and the local source", () => {
     }
     // The pipeline's masks cannot widen it.
     const facts = await place.source.facts(["echo"], place.scope, o());
-    expect(evaluateConnectorAccess([{ name: "echo", tools: ["*"] }], facts)[0]?.tools).toEqual([
-      "echo",
-    ]);
+    expect(evaluateToolAccess(["mcp.echo.*"], facts)[0]?.tools).toEqual(["echo"]);
   });
 
   test("yx58_a_changed_tool_is_not_served_until_approved_again", async () => {
@@ -226,6 +224,6 @@ describe("yx58 the catalog and the local source", () => {
     await expect(grantConnector(place, "echo2", {})).rejects.toBeInstanceOf(KodelError);
     // A grant of a connector that left the catalog is not configured, never served.
     const facts = await place.source.facts(["echo2"], place.scope, o());
-    expect(evaluateConnectorAccess([{ name: "echo2" }], facts)[0]?.status).toBe("not_configured");
+    expect(evaluateToolAccess(["mcp.echo2.*"], facts)[0]?.status).toBe("not_configured");
   });
 });

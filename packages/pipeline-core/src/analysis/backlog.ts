@@ -18,17 +18,22 @@ export const readyRow = (row: BacklogRow): boolean =>
   row.state === "todo" && row.waitsForApproval !== true && (row.blockedBy?.length ?? 0) === 0;
 
 /**
- * The rows of the Backlog, in the order given (the tracker's). `working`: the keys of tasks a run works or waits on;
- * `queue`: the node's queue of the project when it says one, else every ready task counts as queued; `autostart`
- * absent: the node starts nothing by itself, so nothing is queued.
+ * The rows of the Backlog, in the node's order of the Backlog when it gives one (`places`, TASK-NBWQ), else in the
+ * order given (the tracker's). `working`: the keys of tasks a run works or waits on; `queue`: the node's Queue of the
+ * project; a project whose node says none has nothing queued.
  */
 export function backlogRows<R extends BacklogRow>(
   rows: readonly R[],
   working: ReadonlySet<string>,
-  autostart: { queue?: readonly string[] } | undefined,
+  autostart: { queue?: readonly string[]; places?: Readonly<Record<string, number>> } | undefined,
 ): R[] {
-  const queued = (row: R) =>
-    autostart !== undefined &&
-    (autostart.queue === undefined ? readyRow(row) : autostart.queue.includes(row.key));
-  return rows.filter((row) => row.state !== "done" && !working.has(row.key) && !queued(row));
+  const queued = (row: R) => autostart?.queue?.includes(row.key) === true;
+  const out = rows.filter((row) => row.state !== "done" && !working.has(row.key) && !queued(row));
+  const places = autostart?.places;
+  if (places === undefined) return out;
+  const at = (row: R) => places[row.key] ?? Number.MAX_SAFE_INTEGER;
+  return out
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => at(a.row) - at(b.row) || a.i - b.i)
+    .map((x) => x.row);
 }

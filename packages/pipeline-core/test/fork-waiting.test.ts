@@ -74,11 +74,14 @@ describe("t40 several decisions wait at once", () => {
         reason: "gate",
         node_slug: "gb",
         prompt: "b?",
-        how_to_decide: { cli: 'kodel gate approve|reject r1 --node gb --reason "..."' },
+        how_to_decide: {
+          cli: 'kodel gate approve|reject r1 --node gb --attempt 1 --reason "..."',
+          text: 'run `kodel gate approve|reject r1 --node gb --attempt 1 --reason "..."`',
+        },
       },
     ]);
     expect(step.waiting.how_to_decide.cli).toBe(
-      'kodel gate approve|reject r1 --node ga --reason "..."',
+      'kodel gate approve|reject r1 --node ga --attempt 1 --reason "..."',
     );
   });
 
@@ -87,20 +90,24 @@ describe("t40 several decisions wait at once", () => {
     if (!("waiting" in step)) throw new Error("expected a waiting answer");
     const tell = step.waiting.tell_the_person;
     expect(tell).toContain("The person also has to decide, besides this one");
-    expect(tell).toContain('gate "gb" (kodel gate approve|reject r1 --node gb --reason "...")');
-    expect(tell).toContain("Name each of these to them too, with its command");
+    expect(tell).toContain(
+      'gate "gb" (kodel gate approve|reject r1 --node gb --attempt 1 --reason "...")',
+    );
+    expect(tell).toContain("Name each of these to them too, with how it is decided");
     // once one is decided the other is the only one, and nothing else is named
     const one = play(GATES, [
       START,
       { type: "agent_completed", node: "plan", attempt: 1 },
-      { type: "human_decided", node: "ga", decision: "approved" },
+      { type: "human_decided", node: "ga", attempt: 1, decision: "approved" },
     ]);
     const next = nextStep(GATES, one, 5_000);
     if (!("waiting" in next)) throw new Error("expected a waiting answer");
     expect(next.waiting.node_slug).toBe("gb");
     expect(next.waiting.also_waiting).toBeUndefined();
     expect(next.waiting.tell_the_person).not.toContain("also has to decide");
-    expect(next.waiting.how_to_decide.cli).toBe('kodel gate approve|reject r1 --reason "..."');
+    expect(next.waiting.how_to_decide.cli).toBe(
+      'kodel gate approve|reject r1 --attempt 1 --reason "..."',
+    );
   });
 
   test("t40_reentry_feedback_lists_all_failures", () => {

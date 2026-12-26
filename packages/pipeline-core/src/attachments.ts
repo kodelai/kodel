@@ -18,12 +18,14 @@ export const ATTACHMENT_LIMITS = {
   textBytes: 256 * 1024,
   /** The most bytes of one image version. */
   imageBytes: 2 * 1024 * 1024,
+  /** The most bytes of one file a plugin keeps for the person (a browser's trace). */
+  fileBytes: 24 * 1024 * 1024,
   /** The most names a run holds. */
   names: 20,
   /** The most versions a run holds, over all names. */
   versions: 200,
   /** The most bytes a run stores, over all files. */
-  runBytes: 16 * 1024 * 1024,
+  runBytes: 64 * 1024 * 1024,
 } as const;
 
 /** Extensions kept as text: valid UTF-8 without NUL, redacted before it is stored. */
@@ -46,9 +48,31 @@ export const ATTACHMENT_IMAGE_EXTENSIONS = {
   webp: "webp",
 } as const;
 
+/**
+ * Extensions kept as a file for the person only (`file`): kept as given, never scanned, never handed to an agent. Only
+ * a plugin keeps one (`ctx.attach`, a browser's trace); an agent's tool refuses the type.
+ */
+export const ATTACHMENT_FILE_EXTENSIONS = ["zip"] as const;
+
 export type AttachmentImageType = "png" | "jpeg" | "gif" | "webp";
-export type AttachmentType = "text" | AttachmentImageType;
-export const ATTACHMENT_TYPES: readonly AttachmentType[] = ["text", "png", "jpeg", "gif", "webp"];
+export type AttachmentType = "text" | AttachmentImageType | "file";
+export const ATTACHMENT_TYPES: readonly AttachmentType[] = [
+  "text",
+  "png",
+  "jpeg",
+  "gif",
+  "webp",
+  "file",
+];
+
+/** The most bytes one version of a type holds. */
+export function attachmentCap(type: AttachmentType): number {
+  return type === "text"
+    ? ATTACHMENT_LIMITS.textBytes
+    : type === "file"
+      ? ATTACHMENT_LIMITS.fileBytes
+      : ATTACHMENT_LIMITS.imageBytes;
+}
 
 /** What every list says of an image: principle 3 has this one exception. */
 export const NOT_SCANNED = "not scanned for secrets";
@@ -70,6 +94,7 @@ const extensionOf = (name: string): string => {
 export function attachmentTypeOfName(name: string): AttachmentType | undefined {
   const extension = extensionOf(name);
   if ((ATTACHMENT_TEXT_EXTENSIONS as readonly string[]).includes(extension)) return "text";
+  if ((ATTACHMENT_FILE_EXTENSIONS as readonly string[]).includes(extension)) return "file";
   return (ATTACHMENT_IMAGE_EXTENSIONS as Record<string, AttachmentImageType>)[extension];
 }
 
@@ -82,7 +107,11 @@ export function attachmentNameProblem(name: unknown): string | undefined {
     return "the name is reserved on Windows";
   }
   if (attachmentTypeOfName(name) === undefined) {
-    const known = [...ATTACHMENT_TEXT_EXTENSIONS, ...Object.keys(ATTACHMENT_IMAGE_EXTENSIONS)];
+    const known = [
+      ...ATTACHMENT_TEXT_EXTENSIONS,
+      ...Object.keys(ATTACHMENT_IMAGE_EXTENSIONS),
+      ...ATTACHMENT_FILE_EXTENSIONS,
+    ];
     return `the name must end with one of: ${known.map((e) => `.${e}`).join(" ")}`;
   }
   return undefined;
@@ -221,11 +250,13 @@ export function attachmentLimitProblem(
   records: readonly AttachmentRecord[],
   next: { name: string; type: AttachmentType; bytes: number; stored: boolean },
 ): string | undefined {
-  const cap = next.type === "text" ? ATTACHMENT_LIMITS.textBytes : ATTACHMENT_LIMITS.imageBytes;
+  const cap = attachmentCap(next.type);
   if (next.bytes > cap) {
     return next.type === "text"
-      ? `a text attachment is at most ${ATTACHMENT_LIMITS.textBytes} bytes a version (this one is ${next.bytes})`
-      : `an image attachment is at most ${ATTACHMENT_LIMITS.imageBytes} bytes (this one is ${next.bytes})`;
+      ? `a text attachment is at most ${cap} bytes a version (this one is ${next.bytes})`
+      : next.type === "file"
+        ? `a file attachment is at most ${cap} bytes (this one is ${next.bytes})`
+        : `an image attachment is at most ${cap} bytes (this one is ${next.bytes})`;
   }
   const usage = attachmentUsage(records);
   if (!usage.names.has(next.name) && usage.names.size >= ATTACHMENT_LIMITS.names) {
@@ -330,6 +361,11 @@ export interface AttachmentWriteInput {
   content?: string;
   /** A file in the run's working directory that the host reads; the only way for an image. */
   path?: string;
+  /**
+   * The bytes themselves, from kodel's own side (a plugin's `ctx.attach`), never from an agent's tool: the only way for
+   * a `file`. Exactly one of `content`, `path` and `bytes`.
+   */
+  bytes?: Uint8Array;
   claimToken?: string;
 }
 

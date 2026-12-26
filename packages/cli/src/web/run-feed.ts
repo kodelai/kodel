@@ -25,12 +25,16 @@ import type {
   SessionAdapter,
   SessionEvent,
 } from "@kodel-ai/pipeline-core";
+import { deciderWords, ownersOf, stageOf, stagesOf } from "@kodel-ai/pipeline-core";
 import { agentStoppedAt, idleSinceOf, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
 import {
+  type CheckItem,
   detailToRunView,
   type FeedChangeWindow,
   type FeedEvent,
+  type FeedRich,
   type FeedTurn,
+  type PluginStepView,
   type RunDetail,
   type RunFeedAnswer,
   type RunFeedChanges,
@@ -41,6 +45,7 @@ import {
   type RunView,
   runStartCard,
 } from "@kodel-ai/run-feed";
+import { lastReviewRounds, reviewKey, stepChecks } from "../check-items";
 import { attachmentKey } from "../tui/attachments";
 import { workerRunOf } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
@@ -57,6 +62,13 @@ export interface FeedRun {
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   /** What a command kept of its output, by the `output.ref` of its record. */
   keptOutput?(ref: string): Promise<string | undefined>;
+  /** The rows a reviewer reported in one round of a check judged in rounds. */
+  reviewRows?(
+    node: string,
+    attempt: number,
+    index: number,
+    round: number,
+  ): Promise<Record<string, unknown>[] | undefined>;
   /** The files each gate and each agent hand-in changed, from the trees the run kept. */
   changeWindows?(): Promise<RunChangeWindows>;
   /** What was recorded against one attempt of a step: at a gate, the person's comments. */
@@ -160,6 +172,8 @@ export interface RunFeedInput {
   attachments?: readonly AttachmentInfo[];
   /** Kept outputs of commands, by their `ref`. */
   outputs?: ReadonlyMap<string, string>;
+  /** What reviewers reported, by `reviewKey`. */
+  reviews?: ReadonlyMap<string, readonly Record<string, unknown>[]>;
   records: readonly { record: FeedRecord; events: readonly SessionEvent[] }[];
   /** What each gate and each hand-in changed; absent where the run kept no trees. */
   changes?: RunChangeWindows;
@@ -179,6 +193,13 @@ function markAgentStopped(
   latest: RecordRead | undefined,
 ): RunView {
   if (input.next === undefined || !("node" in input.next) || latest === undefined) return view;
+  // An agent idle while a person intervenes (in any branch of a fork) waits for that person (TASK-S8RK): it has not
+  // stopped.
+  if (input.state.active.some((v) => v.intervention !== undefined)) return view;
+  // Nor while a change of the pipeline waits for the person: the agent handed the step in and waits for that
+  // decision, and kodel gives it the step again once it is made.
+  const change = input.next.node.pipeline_change;
+  if (change !== undefined && change.refused === undefined) return view;
   const at = agentStoppedAt({
     live: latest.record.live,
     idleSince: idleSinceOf(latest.events),
@@ -192,6 +213,85 @@ function markAgentStopped(
   if (open < 0) return view;
   const steps = view.steps.map((s, i) => (i === open ? { ...s, agentStopped: iso(at) } : s));
   return { ...view, steps };
+}
+
+/**
+ * A step a person marked to be skipped when the run comes to it reads its mark (TASK-S8RK), whatever it did before
+ * (a step that passed is marked for its entry along a rework edge), unless it is being worked; a step on the rail that
+ * has no attempt of its own and was skipped before it started (a mark, a skip at a `stop` pause) reads `skipped`.
+ */
+function markSkips(view: RunView, state: RunState, spec?: PipelineSpec): RunView {
+  const marks = new Map((state.skipMarks ?? []).map((m) => [m.node, m.reason]));
+  const ahead = spec === undefined ? new Set<string>() : aheadOf(spec, state);
+  const fixed = spec === undefined ? new Set<string>() : unskippable(spec);
+  if (
+    marks.size === 0 &&
+    ahead.size === 0 &&
+    fixed.size === 0 &&
+    !Object.values(state.nodes).some((n) => n.status === "skipped")
+  ) {
+    return view;
+  }
+  // The last row of each step: the one a mark for its next entry stands on.
+  const lastRow = new Map<string, number>();
+  for (const [i, s] of view.steps.entries()) lastRow.set(s.slug, i);
+  const steps = view.steps.map((s, i) => {
+    if (s.status === "running" || s.status === "waiting") return s;
+    const reason = marks.get(s.slug);
+    if (reason !== undefined) return { ...s, skipMark: { reason } };
+    const no = fixed.has(s.slug) ? { noSkip: true } : {};
+    if (s.status !== "pending") {
+      return ahead.has(s.slug) && lastRow.get(s.slug) === i ? { ...s, ahead: true, ...no } : s;
+    }
+    return state.nodes[s.slug]?.status === "skipped"
+      ? { ...s, status: "skipped" as const }
+      : { ...s, ...no };
+  });
+  return { ...view, steps };
+}
+
+/**
+ * The steps no mark can skip, as far as the pipeline alone tells: a gate, a join, and a step with no plain edge to go
+ * on by. Other refusals (a kind that cannot be skipped, a fork) are the node's to say when asked.
+ */
+function unskippable(spec: PipelineSpec): Set<string> {
+  const out = new Set<string>();
+  for (const n of spec.nodes ?? []) {
+    const plain = spec.edges.some(
+      (e) => e.from === n.slug && (e.when === undefined || PLAIN.has(e.when)),
+    );
+    if (n.kind === "human" || n.join !== undefined || !plain) out.add(n.slug);
+  }
+  return out;
+}
+
+/** The success labels a plain route takes: a step's own and a gate's approval. */
+const PLAIN = new Set(["passed", "approved"]);
+
+/**
+ * The steps the run comes to next along its plain route from where it stands (the edges without a condition, or on a
+ * pass or an approval), the steps it stands at left out. A hint of which past steps a person may mark to be skipped:
+ * the node decides whether a mark is allowed.
+ */
+function aheadOf(spec: PipelineSpec, state: RunState): Set<string> {
+  const open = (state.active ?? []).map((v) => v.node);
+  if (open.length === 0 || ["completed", "failed", "canceled"].includes(state.status)) {
+    return new Set();
+  }
+  const seen = new Set<string>(open);
+  const out = new Set<string>();
+  const queue = [...open];
+  while (queue.length > 0) {
+    const from = queue.shift();
+    for (const e of spec.edges) {
+      if (e.from !== from || (e.when !== undefined && !PLAIN.has(e.when))) continue;
+      if (seen.has(e.to)) continue;
+      seen.add(e.to);
+      out.add(e.to);
+      queue.push(e.to);
+    }
+  }
+  return out;
 }
 
 type RecordRead = RunFeedInput["records"][number];
@@ -221,17 +321,20 @@ export interface RunFeedSnapshot {
 
 /** The time a `seq` counts from (2026-01-01 UTC): an earlier event is put at it. */
 const SEQ_EPOCH = Date.UTC(2026, 0, 1);
-/** Slots of one millisecond: 16 sources of 64 places each. */
-const SEQ_SLOTS = 1024;
+/**
+ * Slots of one millisecond: 16 sources of 1024 places each (a source's seq times 4 parts: 256 events of one session in
+ * one millisecond, which a burst of subagents can reach). The largest seq stays a safe integer past 2040.
+ */
+const SEQ_SLOTS = 16 * 1024;
 
 /**
  * The node's `seq` of an event: its time, then its source (`index` 0 is the journal), then its place there
- * (`local`: the source's own seq and the part of it). Two events share it only if one source wrote events 16
+ * (`local`: the source's own seq and the part of it). Two events share it only if one source wrote events 256
  * apart of its own seq within one millisecond.
  */
 export function feedSeq(ts: number, index: number, local: number): number {
   const ms = Math.max(0, Math.floor(ts) - SEQ_EPOCH);
-  return ms * SEQ_SLOTS + (index % 16) * 64 + (local % 64);
+  return ms * SEQ_SLOTS + (index % 16) * 1024 + (local % 1024);
 }
 
 const SOURCE_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -285,7 +388,9 @@ interface AttemptFact {
   command?: { passed: boolean; exit?: number; ms?: number; outputRef?: string };
   checks: CheckFact[];
   gateAt?: number;
-  decision?: { at: number; decision: string; reason?: string; byAgent: boolean };
+  decision?: { at: number; decision: string; reason?: string; byAgent: boolean; by: string };
+  /** A person skipped the step at a pause after this attempt (TASK-S8RK). */
+  skipped?: { at: number; reason?: string };
   firstSeq: number;
 }
 
@@ -304,6 +409,8 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
   const current = new Map<string, number>();
   for (const r of journal) {
     if (typeof r.node !== "string") continue;
+    // A step skipped before it was entered has no attempt of its own: it is on the rail, not in the feed.
+    if (r.event === "node_skipped" && num(r.attempt) === undefined) continue;
     const n = num(r.attempt) ?? current.get(r.node);
     if (n === undefined) continue;
     const key = `${r.node}:${n}`;
@@ -350,6 +457,13 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
           decision: String(r.decision ?? ""),
           ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
           byAgent: r.decided_by === "agent",
+          by: deciderWords(r),
+        };
+        break;
+      case "node_skipped":
+        a.skipped = {
+          at: r.ts,
+          ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
         };
         break;
       case "node_finished":
@@ -364,7 +478,7 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
   return order.filter((a) => a.enteredAt !== undefined);
 }
 
-/** The agent steps' windows: from entering an attempt to its end (or to now). */
+/** A step's window: from entering an attempt to its end (or to now). */
 interface Window {
   node: string;
   attempt: number;
@@ -372,9 +486,17 @@ interface Window {
   to: number;
 }
 
+/** The kinds kodel works itself: no agent session works them, so none is stamped with them. */
+const NOT_WORKED_BY_A_SESSION = new Set(["command", "pr", "ci", "merge"]);
+
+/**
+ * The windows of the steps a session's lines belong to: an `agent` step, a plugin's step (`<plugin>.<step>`, an agent
+ * step with the plugin's tools), and a gate (what the person and the agent say while it waits is its conversation).
+ * Engine work has none: its cards come from the journal alone.
+ */
 function windowsOf(attempts: readonly AttemptFact[], kindOf: (slug: string) => string): Window[] {
   return attempts
-    .filter((a) => kindOf(a.node) === "agent" && a.enteredAt !== undefined)
+    .filter((a) => !NOT_WORKED_BY_A_SESSION.has(kindOf(a.node)) && a.enteredAt !== undefined)
     .map((a) => ({
       node: a.node,
       attempt: a.attempt,
@@ -383,10 +505,9 @@ function windowsOf(attempts: readonly AttemptFact[], kindOf: (slug: string) => s
     }));
 }
 
-/** The one agent step open at a moment; none when no step is, or several are (a fork: which one is not known). */
-function stepAt(windows: readonly Window[], ts: number): Window | undefined {
-  const open = windows.filter((w) => w.from <= ts && ts <= w.to);
-  return open.length === 1 ? open[0] : undefined;
+/** The windows open at a moment: several in a fork, where time alone does not say which step an event is of. */
+function openAt(windows: readonly Window[], ts: number): Window[] {
+  return windows.filter((w) => w.from <= ts && ts <= w.to);
 }
 
 // ── the sessions: the feed ───────────────────────────────────────────────────
@@ -406,10 +527,50 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 const TURN_STATUS = { ok: "completed", error: "failed", interrupted: "canceled" } as const;
 const TURN_END = { ok: "completed", error: "failed", interrupted: "aborted" } as const;
 
+/** A field of an event that this build's schema may not name (a newer holder's optional field). */
+const field = (e: SessionEvent, key: string): unknown =>
+  (e as unknown as Record<string, unknown>)[key];
+const fieldText = (e: SessionEvent, key: string): string | undefined => {
+  const v = field(e, key);
+  return typeof v === "string" && v !== "" ? v : undefined;
+};
+
 /**
- * One session's events as feed events (the README's mapping). A step's turn is stamped with the step's run and
- * slug; when a turn goes on into another step (an agent that drives its run itself works several steps in one
- * turn), the step's part of it starts with a `turn.start` of its own, so the feed shows each step's block apart.
+ * A call of one of kodel's pipeline tools, as each engine names it: claude `mcp__kodel__pipeline_*` (or under the name
+ * the agent's MCP config gave kodel's server), codex `kodel.pipeline_*`, opencode `kodel_pipeline_*`.
+ */
+const KODEL_TOOL = /^(?:mcp__kodel[a-z0-9-]*__|kodel[._])pipeline_[a-z_]+$/;
+/** The host's turn on a step its agent left open (`stepTurnText` of `serve/drive.ts`, `again`). */
+const STILL_OPEN = /^Kodel run \S+: step ".*" \(attempt \d+\) is still open\./;
+
+/** A subagent's report as a person reads it: without the engine's own tags around it (claude's tool list). */
+function cleanResult(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const clean = text
+    .replace(/<tools-used-before-summary>[\s\S]*?<\/tools-used-before-summary>\s*/g, "")
+    .trim();
+  return clean === "" ? undefined : clean;
+}
+
+/** The step a call of kodel's names in its input or its answer: `node_slug`, or the `node` it handed out. */
+export function namedStep(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const slug = /"node_slug"\s*:\s*"([a-z0-9-]+)"/.exec(text)?.[1];
+  if (slug) return slug;
+  return /"node"\s*:\s*\{[^{}]*?"slug"\s*:\s*"([a-z0-9-]+)"/.exec(text)?.[1];
+}
+
+/**
+ * One session's events as feed events (the README's mapping). A turn is stamped with the step its session works
+ * when the turn starts, whoever started it: a person's message in the middle of a step, and the agent's answer to
+ * it, are both lines of that step, in the order they were said (TASK-PSJR). When a turn goes on into another step
+ * (an agent that drives its run itself works several steps in one turn), the step's part of it starts with a
+ * `turn.start` of its own.
+ *
+ * Which step: the one open window, or, where several are open (a fork), the step the session's own last call of
+ * kodel named (`pipeline_next_step`'s answer, `pipeline_take_step`, `pipeline_complete_step`), if it is open. A
+ * subagent's events (`parent`) are its own: they go to the step its calls of kodel named (a worker of a fork), or to
+ * the step the turn that started it was in.
  */
 function translateSession(
   runId: string,
@@ -418,14 +579,40 @@ function translateSession(
   index: number,
   events: readonly SessionEvent[],
   windows: readonly Window[],
+  /** The attempts earlier sessions of the run worked: a session that goes on with one was started again for it. */
+  before: ReadonlySet<string> = new Set(),
 ): Translated {
   const out: SourcedEvent[] = [];
   const turns = new Map<number, FeedTurn & { parts: FeedTurn[] }>();
   const worked = new Set<string>();
   let truncated = false;
   let open:
-    | { turn: number; base: string; msg: string; step?: Window; person: boolean; error?: string }
+    | {
+        turn: number;
+        base: string;
+        msg: string;
+        step?: Window;
+        person: boolean;
+        error?: string;
+        /** Nothing of the turn came yet but its start: a person's message now is the turn's prompt. */
+        fresh: boolean;
+      }
     | undefined;
+  // The step the session named last in a call of kodel: what it works when several steps are open.
+  let named: string | undefined;
+  // The step each subagent named in its own calls of kodel (a worker of a fork), learnt as its events come: what a
+  // stream sent earlier is never stamped otherwise than a later read of the same events.
+  const subagentStep = new Map<string, string>();
+  // The step each subagent started in, by its id: where its events go when it named no step of its own.
+  const subagentAt = new Map<string, Window | undefined>();
+  const kodelCalls = new Set<string>();
+  const toolNames = new Map<string, string>();
+  const quietTasks = new Set<string>();
+  // What each background task was, for the line that says it ended.
+  const taskWords = new Map<string, string>();
+  // The calls of the open turn that failed, by tool name: an engine that refused one reports it again at the end
+  // of the turn (`permission.denied`), and that marks the call, not a second line.
+  let failedCalls = new Map<string, { callId: string; parent: Record<string, unknown> }>();
 
   const emit = (
     e: SessionEvent,
@@ -435,6 +622,7 @@ function translateSession(
     step: Window | undefined,
   ) => {
     if (step) worked.add(`${step.node}:${step.attempt}`);
+    if (open) open.fresh = false;
     out.push({
       source: record.id,
       pos: e.seq,
@@ -450,11 +638,29 @@ function translateSession(
     });
   };
 
+  /** The step the session works at a moment, by the open windows and the step it named last. */
+  const workedAt = (ts: number, slug: string | undefined = named): Window | undefined => {
+    const now = openAt(windows, ts);
+    if (now.length <= 1) return now[0];
+    return slug === undefined ? undefined : now.find((w) => w.node === slug);
+  };
+
+  /** The step of a subagent's event: the step it named, else the step it started in. */
+  const subagentWindow = (parent: string, ts: number): Window | undefined => {
+    const own = subagentStep.get(parent);
+    if (own !== undefined) {
+      const w = workedAt(ts, own) ?? windows.findLast((x) => x.node === own && x.from <= ts);
+      if (w) return w;
+    }
+    return subagentAt.get(parent);
+  };
+
   /** The step an event of the open turn belongs to; a new step's part of the turn starts here. */
   const stepFor = (e: SessionEvent): Window | undefined => {
-    const now = stepAt(windows, e.ts);
+    const parent = fieldText(e, "parent");
+    if (parent !== undefined) return subagentWindow(parent, e.ts);
+    const now = workedAt(e.ts);
     if (!open) return now;
-    if (open.person) return now;
     if (now && (now.node !== open.step?.node || now.attempt !== open.step?.attempt)) {
       const msg = `${open.base}~${now.node}:${now.attempt}`;
       emit(e, 0, "turn.start", { turn_id: msg, message_id: msg, attempt: now.attempt }, now);
@@ -467,13 +673,67 @@ function translateSession(
     return now ?? open.step;
   };
 
+  const parentOf = (e: SessionEvent): Record<string, unknown> => {
+    const parent = fieldText(e, "parent");
+    return parent === undefined ? {} : { parent_id: `${record.id}:${parent}` };
+  };
+
   for (const e of events) {
+    // `subagent.*` are named by a newer holder; this build's union may not list them yet.
+    const type: string = e.type;
+    if (type === "subagent.started" || type === "subagent.completed") {
+      // The subagent is named by `subagent`, the same string as `parent` on its own events.
+      const id = fieldText(e, "subagent");
+      if (id === undefined) continue;
+      if (type === "subagent.started") {
+        const at = open?.step ?? workedAt(e.ts);
+        subagentAt.set(id, at);
+        const prompt = fieldText(e, "prompt");
+        emit(
+          e,
+          1,
+          "subagent.start",
+          {
+            subagent_id: `${record.id}:${id}`,
+            description: fieldText(e, "title") ?? "Subagent",
+            ...(prompt ? { prompt } : {}),
+            ...parentOf(e),
+          },
+          subagentWindow(id, e.ts) ?? at,
+        );
+      } else {
+        const status = fieldText(e, "status");
+        const result = cleanResult(fieldText(e, "result"));
+        emit(
+          e,
+          1,
+          "subagent.end",
+          {
+            subagent_id: `${record.id}:${id}`,
+            status: status === "completed" || status === undefined ? "passed" : status,
+            ...(result ? { summary: result } : {}),
+            ...parentOf(e),
+          },
+          subagentWindow(id, e.ts),
+        );
+      }
+      continue;
+    }
     switch (e.type) {
       case "turn.started": {
         const base = `${record.id}:${e.turn}`;
         const person = e.origin === "person";
-        const step = person ? undefined : stepAt(windows, e.ts);
-        open = { turn: e.turn, base, msg: base, person, ...(step ? { step } : {}) };
+        const step = workedAt(e.ts);
+        open = { turn: e.turn, base, msg: base, person, fresh: false, ...(step ? { step } : {}) };
+        failedCalls = new Map();
+        if (
+          step &&
+          !worked.has(`${step.node}:${step.attempt}`) &&
+          before.has(`${step.node}:${step.attempt}`)
+        ) {
+          // Another session worked this attempt before: the agent was started again (it was gone, it hit a limit).
+          emit(e, 0, "note", { note: "agent_restarted", text: record.name }, step);
+        }
         turns.set(e.turn, {
           id: base,
           turn_index: 0,
@@ -486,48 +746,183 @@ function translateSession(
           e,
           1,
           "turn.start",
-          { turn_id: base, message_id: base, ...(step ? { attempt: step.attempt } : {}) },
+          {
+            turn_id: base,
+            message_id: base,
+            origin: e.origin,
+            ...(step ? { attempt: step.attempt } : {}),
+          },
           step,
         );
+        if (open) open.fresh = true;
+        break;
+      }
+      case "message.kodel": {
+        // The host's reminder of a step its agent left open: a mark in that step's log. Other words of kodel (the
+        // turn of a step, card notes) are the session's own business here.
+        if (STILL_OPEN.test(e.text))
+          emit(e, 1, "note", { note: "step_reminded", text: "" }, stepFor(e));
         break;
       }
       case "message.person": {
         const row = turns.get(e.turn);
-        if (row) row.prompt = e.text;
+        // A message right at the start of its turn is the turn's prompt (a person's words, a step's instruction, a
+        // wake). A message taken into a turn that already runs (`steer`) is a line of its own where it was said, in
+        // the step the session works then, and never the turn's prompt.
+        if (row && row.prompt === null && open?.turn === e.turn && open.fresh) {
+          row.prompt = e.text;
+          open.fresh = false;
+          break;
+        }
+        const at = stepFor(e);
+        emit(
+          e,
+          1,
+          "person.message",
+          {
+            text: e.text,
+            ...(e.files ? { files: e.files.map((f) => ({ ...f })) } : {}),
+            turn_id: open?.msg ?? "",
+          },
+          at,
+        );
         break;
       }
       case "message.completed": {
         const step = stepFor(e);
-        emit(e, 1, "message", { text: e.text, turn_id: open?.msg ?? "" }, step);
+        emit(e, 1, "message", { text: e.text, turn_id: open?.msg ?? "", ...parentOf(e) }, step);
         break;
       }
       case "tool.started": {
+        if (KODEL_TOOL.test(e.name)) {
+          kodelCalls.add(e.tool);
+          const slug = namedStep(fieldText(e, "input")) ?? namedStep(e.summary);
+          const parent = fieldText(e, "parent");
+          if (slug && parent === undefined) named = slug;
+          else if (slug && parent !== undefined && !subagentStep.has(parent)) {
+            subagentStep.set(parent, slug);
+          }
+        }
         const step = stepFor(e);
+        const body = fieldText(e, "body");
+        toolNames.set(e.tool, e.name);
         emit(
           e,
           1,
           "tool.call",
-          { call_id: `${record.id}:${e.tool}`, tool: e.name, object: e.summary ?? "", input: "" },
+          {
+            call_id: `${record.id}:${e.tool}`,
+            tool: e.name,
+            object: e.summary ?? "",
+            input: fieldText(e, "input") ?? "",
+            ...(body ? { body } : {}),
+            ...parentOf(e),
+          },
           step,
         );
         break;
       }
       case "tool.completed": {
+        const output = fieldText(e, "output") ?? e.summary ?? "";
+        if (kodelCalls.has(e.tool)) {
+          const slug = namedStep(output);
+          const parent = fieldText(e, "parent");
+          if (slug && parent === undefined) named = slug;
+          else if (slug && parent !== undefined && !subagentStep.has(parent)) {
+            subagentStep.set(parent, slug);
+          }
+        }
         const step = stepFor(e);
+        const body = fieldText(e, "body");
+        if (!e.ok) {
+          const name = toolNames.get(e.tool);
+          if (name !== undefined) {
+            failedCalls.set(name, { callId: `${record.id}:${e.tool}`, parent: parentOf(e) });
+          }
+        }
         emit(
           e,
           1,
           "tool.result",
-          { call_id: `${record.id}:${e.tool}`, ok: e.ok, output: e.summary ?? "" },
+          {
+            call_id: `${record.id}:${e.tool}`,
+            ok: e.ok,
+            output,
+            ...(body ? { body } : {}),
+            ...parentOf(e),
+          },
           step,
         );
         break;
       }
+      case "permission.denied": {
+        const step = stepFor(e);
+        const failed = failedCalls.get(e.name);
+        if (failed !== undefined) {
+          // The call that was refused already has its line: the refusal marks it.
+          failedCalls.delete(e.name);
+          emit(
+            e,
+            2,
+            "approval.resolved",
+            {
+              call_id: failed.callId,
+              decision: "deny",
+              via: "policy",
+              policy: e.by,
+              ...failed.parent,
+            },
+            step,
+          );
+          break;
+        }
+        const callId = `${record.id}:denied:${e.seq}`;
+        emit(
+          e,
+          1,
+          "tool.call",
+          { call_id: callId, tool: e.name, object: e.detail ?? "", input: "", ...parentOf(e) },
+          step,
+        );
+        emit(
+          e,
+          2,
+          "approval.resolved",
+          { call_id: callId, decision: "deny", via: "policy", policy: e.by, ...parentOf(e) },
+          step,
+        );
+        break;
+      }
+      case "task.started":
+        // A subagent left at work in the background has its card; a note is for other work (a command).
+        if (/agent/i.test(e.kind)) {
+          quietTasks.add(e.task);
+          break;
+        }
+        taskWords.set(e.task, e.description ?? e.kind);
+        emit(
+          e,
+          1,
+          "note",
+          { note: "background_started", text: e.description ?? e.kind, task: e.task },
+          open?.step ?? workedAt(e.ts),
+        );
+        break;
+      case "task.completed":
+        if (quietTasks.has(e.task)) break;
+        emit(
+          e,
+          1,
+          "note",
+          { note: `background_${e.status}`, text: taskWords.get(e.task) ?? "", task: e.task },
+          open?.step ?? workedAt(e.ts),
+        );
+        break;
       case "error":
         if (open) open.error = e.message;
         break;
       case "turn.completed": {
-        const step = open && !open.person ? open.step : stepAt(windows, e.ts);
+        const step = open ? open.step : workedAt(e.ts);
         const error = open?.error;
         emit(
           e,
@@ -564,8 +959,8 @@ function translateSession(
         truncated = true;
         break;
       default:
-        // `message.delta`, `tool.output.delta` (live only), `permission.denied`, `usage.limits`, `session.*` and
-        // `native` have no counterpart in the feed yet.
+        // `message.delta`, `tool.output.delta` (live only), `usage.limits`, `session.*` and `native` have no
+        // counterpart in the feed yet.
         break;
     }
   }
@@ -595,10 +990,31 @@ function journalEvents(
 ): SourcedEvent[] {
   const out: SourcedEvent[] = [];
   const current = new Map<string, number>();
+  const asked = new Map<string, unknown>();
   for (const r of journal) {
     if (typeof r.node !== "string") continue;
     const attempt = num(r.attempt) ?? current.get(r.node);
     if (r.event === "node_entered" && attempt !== undefined) current.set(r.node, attempt);
+    if (r.event === "question_opened" && typeof r.question === "string") {
+      asked.set(r.question, r.questions);
+    }
+    const note = journalNote(r, asked);
+    if (note !== undefined) {
+      out.push({
+        source: "j",
+        pos: r.seq,
+        event: {
+          seq: feedSeq(r.ts, 0, r.seq),
+          ts: iso(r.ts),
+          type: "note",
+          task_id: taskId,
+          run_id: runId,
+          node_slug: r.node,
+          payload: { note: note.note, text: note.text },
+        },
+      });
+      continue;
+    }
     let status: string | undefined;
     if (r.event === "node_entered") status = "running";
     else if (r.event === "gate_waiting") status = "waiting";
@@ -626,6 +1042,37 @@ function journalEvents(
     });
   }
   return out;
+}
+
+type Fields = Record<string, unknown>;
+const fields = (v: unknown): Fields => (typeof v === "object" && v !== null ? (v as Fields) : {});
+const list = (v: unknown): Fields[] => (Array.isArray(v) ? v.map(fields) : []);
+
+/**
+ * What the journal says happened to a step besides its status, as a line of the step's log: the answer to its
+ * question, a pause and the resume. The texts were redacted when the journal was written.
+ */
+function journalNote(
+  r: JournalRecord,
+  asked: ReadonlyMap<string, unknown>,
+): { note: string; text: string } | undefined {
+  if (r.event === "question_answered") {
+    const items = list(asked.get(String(r.question)));
+    const lines = list(r.answers).map((a) => {
+      const item = items.find((i) => i.id === a.question);
+      const label = list(item?.options).find((o) => o.id === a.option)?.label;
+      const said = text(a.other) ?? text(label) ?? text(a.option) ?? "";
+      const asks = text(item?.question) ?? String(a.question ?? "");
+      return `${asks} — ${said}${a.by === "default" ? " (recommended)" : ""}`;
+    });
+    const reply = text(r.reply);
+    if (reply !== undefined) lines.push(reply);
+    const note = r.decided_by === "agent" ? "question_answered_agent" : "question_answered";
+    return { note, text: lines.join("\n") };
+  }
+  if (r.event === "run_paused") return { note: "run_paused", text: text(r.reason) ?? "" };
+  if (r.event === "run_resumed") return { note: "run_resumed", text: "" };
+  return undefined;
 }
 
 // ── the rail ────────────────────────────────────────────────────────────────
@@ -665,7 +1112,8 @@ function specSnapshot(
         slug: n.slug,
         ...(n.name === undefined ? {} : { name: n.name }),
         type,
-        ...(type === "human" ? { human: { roles: [], prompt } } : {}),
+        ...(type === "human" ? { human: { roles: ownersOf(spec, n.slug), prompt } } : {}),
+        ...(spec.stages === undefined ? {} : { stage: stageOf(spec, n.slug) }),
         ...(n.timeout === undefined ? {} : { timeout: { seconds: n.timeout } }),
       };
     }),
@@ -675,6 +1123,7 @@ function specSnapshot(
       to: e.to,
       when: e.when,
     })),
+    ...(spec.stages === undefined ? {} : { stages: stagesOf(spec) }),
   };
 }
 
@@ -698,29 +1147,35 @@ function rowOf(
   kind: string,
   superseded: boolean,
   facts: HolderFacts,
+  items?: ReadonlyMap<string, CheckItem[]>,
 ): RunNode {
   const type = nodeType(kind);
   const node = input.spec.nodes.find((n) => n.slug === a.node);
   const finished = a.finishedAt !== undefined;
   const runOver = TERMINAL_RUN.has(input.state.status);
   const paused = input.state.pauses.some((p) => p.node === a.node) && !superseded;
-  const status: RunNode["status"] = finished
-    ? a.status === "passed"
-      ? "passed"
-      : "failed"
-    : runOver
-      ? "canceled"
-      : type === "human" && a.gateAt !== undefined
-        ? "waiting"
-        : paused
-          ? "escalated"
-          : "running";
+  // A step a person skipped at a pause reads "skipped" even when its last attempt failed first (a
+  // `consecutive` or `total` pause): the skip, not the failure, closed it.
+  const skipped = a.skipped !== undefined;
+  const status: RunNode["status"] = skipped
+    ? "skipped"
+    : finished
+      ? a.status === "passed"
+        ? "passed"
+        : "failed"
+      : runOver
+        ? "canceled"
+        : type === "human" && a.gateAt !== undefined
+          ? "waiting"
+          : paused
+            ? "escalated"
+            : "running";
   const outcome: RunNode["outcome"] =
     type === "human" && a.decision
       ? a.decision.decision === "approved"
         ? "approved"
         : "rejected"
-      : finished
+      : finished && !skipped
         ? a.status === "passed"
           ? "passed"
           : "failed"
@@ -756,23 +1211,39 @@ function rowOf(
     };
   }
   // A gate the person sent back is closed by its decision, not by a retry: it reads "sent back", never "failed".
-  if (failed && superseded && type !== "human") output.retried = true;
+  if (failed && superseded && type !== "human" && !skipped) output.retried = true;
+  if (a.skipped !== undefined) {
+    output.summary =
+      a.skipped.reason === undefined
+        ? "Skipped by a person."
+        : `Skipped by a person: ${a.skipped.reason}`;
+  }
 
   const holder: RunNodeHolder | null =
     type === "human"
       ? {
           kind: "human",
-          roles: [],
-          decided_by: a.decision ? (a.decision.byAgent ? "agent" : "person") : null,
+          roles: ownersOf(input.spec, a.node),
+          decided_by: a.decision ? a.decision.by : null,
         }
       : type === "check"
         ? { kind: "platform" }
         : agentHolder(a, facts);
 
+  const checkList = items?.get(`${a.node}:${a.attempt}`);
   const reported = input.report?.nodes
     .find((n) => n.node === a.node)
     ?.attempts.find((x) => x.attempt === a.attempt);
   const usage = reported?.usage;
+  // The skills the attempt was given, by version (`docs/skills.md`): what a person reviews the step against.
+  if (type === "agent" && (reported?.skills?.length ?? 0) > 0) {
+    params.push({
+      key: "skills",
+      value: (reported?.skills ?? [])
+        .map((s) => `${s.ref} ${s.hash.slice(0, 12)}${s.invoked ? " (invoked)" : ""}`)
+        .join(", "),
+    });
+  }
   const checks = a.checks.length
     ? {
         passed: a.checks.filter((c) => c.passed).length,
@@ -812,7 +1283,122 @@ function rowOf(
     holder,
     metrics,
     ...(params.length ? { params } : {}),
+    ...(checkList?.length ? { checks: checkList } : {}),
+    ...pluginViewOf(input.journal, a.node, a.attempt, kind, a.finishedAt !== undefined),
   };
+}
+
+/** Narrow rich text of a record: `{ tree?, text }`, or undefined. */
+const richOfRecord = (v: unknown): FeedRich | undefined => {
+  if (typeof v !== "object" || v === null || typeof (v as { text?: unknown }).text !== "string")
+    return undefined;
+  const r = v as { tree?: unknown; text: string };
+  return r.tree === undefined ? { text: r.text } : { tree: r.tree, text: r.text };
+};
+
+/**
+ * What plugins showed of an attempt (TASK-RDET part 8), from the journal: the owner's latest status (the card's
+ * header), its tools' rows, its verdicts, what a check waits for while the attempt is open, an error of the
+ * environment, and the other plugins' statuses, by id. Only the owner of the step's kind sets the header.
+ */
+export function pluginViewOf(
+  journal: readonly JournalRecord[],
+  node: string,
+  attempt: number,
+  kind: string,
+  finished: boolean,
+): { plugin_view?: PluginStepView } {
+  const dot = kind.indexOf(".");
+  const owner = dot > 0 ? kind.slice(0, dot) : undefined;
+  const mine = journal.filter((r) => r.node === node && r.attempt === attempt);
+  const view: PluginStepView = { plugin: owner ?? "" };
+  const others = new Map<string, FeedRich>();
+  for (const r of mine) {
+    const plugin = typeof r.plugin === "string" ? r.plugin : undefined;
+    if (r.event === "step_status" && plugin !== undefined && r.of !== "run") {
+      const rich = richOfRecord(r);
+      if (rich === undefined) continue;
+      if (plugin === owner) view.status = rich;
+      else others.set(plugin, rich);
+    }
+    if (plugin !== owner) continue;
+    if (r.event === "plugin_call" && r.call === "tool") {
+      const display = richOfRecord(r.display);
+      if (display === undefined) continue;
+      const icon = (r.display as { icon?: unknown }).icon;
+      view.rows = view.rows ?? [];
+      view.rows.push({
+        tool: String(r.name),
+        ok: r.ok === true,
+        at: iso(r.ts),
+        display: { ...display, ...(typeof icon === "string" ? { icon } : {}) },
+      });
+    }
+    if (r.event === "plugin_check" && typeof r.kind === "string") {
+      const summary = richOfRecord(r.summary);
+      view.verdicts = view.verdicts ?? [];
+      view.verdicts.push({
+        check: r.kind,
+        passed: r.passed === true,
+        at: iso(r.ts),
+        ...(summary === undefined ? {} : { summary }),
+        ...(typeof r.reason === "string" ? { reason: r.reason.slice(0, 1_000) } : {}),
+      });
+      delete view.waiting;
+    }
+    if (r.event === "check_progress" && !finished) {
+      const text = richOfRecord(r.waiting);
+      view.waiting = {
+        check: String(r.check),
+        at: iso(r.ts),
+        poll: typeof r.poll === "number" ? r.poll : 1,
+        since: typeof r.started_at === "string" ? r.started_at : iso(r.ts),
+        ...(text === undefined ? {} : { text }),
+      };
+    }
+    if (r.event === "check_finished" && typeof r.env === "object" && r.env !== null) {
+      const env = r.env as Record<string, unknown>;
+      if (typeof env.code === "string" && typeof env.message === "string")
+        view.env = {
+          code: env.code,
+          plugin: String(env.plugin ?? owner),
+          message: env.message,
+          ...(typeof env.link === "string" ? { link: env.link } : {}),
+          ...(typeof env.retry_at === "string" ? { retry_at: env.retry_at } : {}),
+        };
+    }
+  }
+  // An error of the environment from a tool pauses the run (`run_paused` with `env`): the same block.
+  for (const r of journal) {
+    if (
+      r.event === "run_paused" &&
+      r.node === node &&
+      r.reason === "environment" &&
+      typeof r.env === "object"
+    ) {
+      const env = r.env as Record<string, unknown>;
+      if (typeof env.code === "string" && typeof env.message === "string")
+        view.env = {
+          code: env.code,
+          plugin: String(env.plugin ?? owner),
+          message: env.message,
+          ...(typeof env.link === "string" ? { link: env.link } : {}),
+        };
+    }
+    if (r.event === "run_resumed" && r.node === node) delete view.env;
+  }
+  if (others.size > 0)
+    view.others = [...others.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([plugin, status]) => ({ plugin, status }));
+  const empty =
+    view.status === undefined &&
+    view.rows === undefined &&
+    view.verdicts === undefined &&
+    view.waiting === undefined &&
+    view.env === undefined &&
+    view.others === undefined;
+  return empty ? {} : { plugin_view: view };
 }
 
 /** An attachment not scanned for secrets (an image) says so wherever it is listed. */
@@ -878,7 +1464,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
   const liveMessage = new Map<string, string>();
   let truncated = false;
   records.forEach(({ record, events: own }, i) => {
-    const t = translateSession(runId, taskId, record, i + 1, own, windows);
+    const t = translateSession(runId, taskId, record, i + 1, own, windows, new Set(worked.keys()));
     events.push(...t.events);
     turns.push(...t.turns);
     for (const key of t.worked) worked.set(key, record);
@@ -898,8 +1484,16 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
   for (const a of attempts) {
     latestAttempt.set(a.node, Math.max(latestAttempt.get(a.node) ?? 0, a.attempt));
   }
+  const items = stepChecks({
+    spec,
+    journal,
+    state,
+    ...(input.outputs === undefined ? {} : { outputs: input.outputs }),
+    ...(input.reviews === undefined ? {} : { reviews: input.reviews }),
+    ...(input.now === undefined ? {} : { now: input.now }),
+  });
   const nodes = attempts.map((a) =>
-    rowOf(a, input, kindOf(a.node), (latestAttempt.get(a.node) ?? 0) > a.attempt, facts),
+    rowOf(a, input, kindOf(a.node), (latestAttempt.get(a.node) ?? 0) > a.attempt, facts, items),
   );
   const started = journal.find((r) => r.event === "run_started");
   const origin =
@@ -928,7 +1522,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     task: state.task,
   };
   const run = markAgentStopped(
-    markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []),
+    markSkips(markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []), state, spec),
     input,
     records.at(-1),
   );
@@ -980,7 +1574,7 @@ export async function loadRunFeed(
       ? kept
       : await readRun(run, state);
   if (cache) cache.read = read;
-  const { journal, spec, next, report, attachments, outputs, changes, sentBack } = read;
+  const { journal, spec, next, report, attachments, outputs, reviews, changes, sentBack } = read;
   return buildRunFeed({
     runId,
     project: deps.project,
@@ -991,6 +1585,7 @@ export async function loadRunFeed(
     ...(report === undefined ? {} : { report }),
     attachments,
     outputs,
+    reviews,
     records,
     ...(changes === undefined ? {} : { changes }),
     ...(sentBack.size === 0 ? {} : { sentBack }),
@@ -1015,6 +1610,8 @@ interface RunRead {
   report: Pick<RunReport, "nodes"> | undefined;
   attachments: AttachmentInfo[];
   outputs: Map<string, string>;
+  /** What reviewers reported in the last round of each check judged in rounds. */
+  reviews: Map<string, Record<string, unknown>[]>;
   changes: RunChangeWindows | undefined;
   sentBack: Map<string, SentComment[]>;
 }
@@ -1059,7 +1656,7 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
   const outputs = new Map<string, string>();
   if (run.keptOutput) {
     const refs = journal
-      .filter((r) => r.event === "command_finished")
+      .filter((r) => r.event === "command_finished" || r.event === "check_finished")
       .map((r) => refOf(r.output))
       .filter((ref): ref is string => ref !== undefined);
     for (const ref of new Set(refs)) {
@@ -1068,8 +1665,16 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
     }
   }
   const sentBack = await readSentBack(run, journal);
+  const reviews = new Map<string, Record<string, unknown>[]>();
+  if (run.reviewRows) {
+    for (const r of lastReviewRounds(journal)) {
+      const rows = await run.reviewRows(r.node, r.attempt, r.index, r.round).catch(() => undefined);
+      if (rows !== undefined) reviews.set(reviewKey(r.node, r.attempt, r.index, r.round), rows);
+    }
+  }
   return {
     seq: state.seq,
+    reviews,
     status: state.status,
     sentBack,
     journal,
@@ -1213,6 +1818,8 @@ export async function openRunFeedStream(
         subs.set(id, sub);
         sub.onEvent((event) => {
           if (event.type !== "message.delta" || event.text === "") return;
+          // A subagent's words are its own: they show in its card when they are complete, not as the agent's.
+          if (event.parent !== undefined) return;
           const messageId = last.liveMessage.get(id) ?? `${id}:${event.turn}`;
           send({ event: "delta", data: { messageId, text: event.text } });
         });

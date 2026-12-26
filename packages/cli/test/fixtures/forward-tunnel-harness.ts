@@ -149,7 +149,7 @@ async function main() {
     tunnelHead(),
     inner(`/__kodel/login?t=${token}`, fwdHost),
   ]);
-  const cookie = /kodel_fwd=[0-9a-f]{64}/.exec(result.login)?.[0] ?? "";
+  const cookie = /kodel_fwd_[0-9a-f]{12}=[0-9a-f]{64}/.exec(result.login)?.[0] ?? "";
   result.page2 = await exchange(nodePort, [
     tunnelHead(),
     inner("/hello", fwdHost, `cookie: ${cookie}\r\nauthorization: Bearer leaked\r\n`),

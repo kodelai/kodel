@@ -4,16 +4,21 @@
  * nothing about the run is decided or written to its journal. The question goes to the agent's live session as a
  * person's message (a person's turn never ends a session); when that session ended at the gate (a run the host drives,
  * decision V13), its conversation is continued with the question as the first turn, and it stays at the gate after.
- * The agent gets the question wrapped in what it may do: answer, change nothing, hand nothing in, end its turn.
+ * The agent gets the question wrapped in what it may do: answer, make the edit or run the command the person asks for
+ * (TASK-S8RK, D-10), hand nothing in, decide nothing, end its turn. What the edit outdated is kodel's to show: the host
+ * records the turn (`gate_turn`) and the gate lists the checks that ran on the old files.
  */
 import { WHOLE_GATE_LOCATION } from "@kodel-ai/node-client";
 import { KodelError, type NextStep, SessionError } from "@kodel-ai/pipeline-core";
+import type { GateTurnWatch } from "./gate-turn";
 import type { AskInput, WorkerStatus } from "./worker-launcher";
 
 /**
- * What the agent gets: the person's question at the gate, and what it may and may not do with it. A gate that records
- * comments (`comments`, the attempt it waits on) lets the agent write the person's answers there: they are what a
- * Send back in the window carries to the step as its reason, so the person decides with a button, not a command.
+ * What the agent gets: the person's question at the gate, and what it may and may not do with it. It does what the
+ * person plainly asks (edit a file, run a command), commits the edit when the run has made commits already, never
+ * pushes, and never completes or decides a step. A gate that records comments (`comments`, the attempt it waits on)
+ * lets the agent write the person's answers there: they are what a Send back in the window carries to the step as its
+ * reason, so the person decides with a button, not a command.
  */
 export function gateQuestionText(
   runId: string,
@@ -25,9 +30,12 @@ export function gateQuestionText(
     ? "pipeline_complete_step or any other tool that completes or decides a step"
     : "pipeline_complete_step, pipeline_report_result or any other tool that completes, reports or decides a step";
   return [
-    `Kodel run ${runId}: this is the person's question at the gate "${gate}", which still waits for their decision.`,
-    `Answer it here, in words. Do not change any file, do not run a command that changes anything, do not call ${forbidden}, and do not call pipeline_next_step to go on.`,
+    `Kodel run ${runId}: this is the person's message at the gate "${gate}", which still waits for their decision.`,
+    "If they ask a question, answer it here, in words.",
+    `If they ask you to change a file or to run a command, do it now when the request is clear (ask when it is not), and only what they asked. If this run has already made commits on its branch, commit your change too; never push. ${EDIT_LIMITS}`,
+    `Do not call ${forbidden}, and do not call pipeline_next_step to go on.`,
     ...(comments ? [recordAnswers(runId, gate, comments.attempt)] : []),
+    "At the end say in a few lines what you changed, if anything: kodel shows the person which checks ran on the old files.",
     "Then end your turn: the gate keeps waiting for the person.",
     "",
     "The person's question:",
@@ -35,8 +43,12 @@ export function gateQuestionText(
   ].join("\n");
 }
 
+/** What an edit at a gate stays within: the person's request, and nothing that decides for them. */
+export const EDIT_LIMITS =
+  "Do not change anything they did not ask for, and do not re-run the pipeline's checks yourself: the person decides what to re-run.";
+
 const recordAnswers = (runId: string, gate: string, attempt: number) =>
-  "If the person answers the open questions or names something to change, record each answer as a comment of this " +
+  "If the person answers the open questions, or names something the step itself should redo, record each answer as a comment of this " +
   `gate with pipeline_report_result (run_id ${runId}, node_slug ${gate}, attempt ${attempt}): one row per answer, ` +
   "in their words and never your own findings, with `id` the question's number when it has one (Q-1), so a later " +
   "answer to it replaces the row, `location` the lines of the question in the plan (attachment:plan.md@<version>:" +
@@ -63,6 +75,16 @@ export interface GateQuestionDeps {
   withWorkerStartLock?<T>(fn: () => Promise<T>): Promise<T>;
   /** Where a run without a worktree works. */
   root: string;
+  /**
+   * Watches the turn the message begins and records it (`gate_turn`, TASK-S8RK): opened before the message goes,
+   * with the live session's id when there is one. Absent: the turn is not recorded.
+   */
+  turn?(input: {
+    runId: string;
+    node: string;
+    attempt: number;
+    sessionId?: string;
+  }): Promise<GateTurnWatch | undefined>;
 }
 
 export type GateQuestionResult =
@@ -97,11 +119,25 @@ export async function askAtGate(
       reason: `run ${runId} has no agent driven over its engine's protocol to ask`,
     };
   }
+  const watchTurn = async (sessionId?: string) =>
+    attempt === undefined || deps.turn === undefined
+      ? undefined
+      : await deps
+          .turn({
+            runId,
+            node: next.waiting.node_slug,
+            attempt,
+            ...(sessionId === undefined ? {} : { sessionId }),
+          })
+          .catch(() => undefined);
   if (latest.state === "running") {
+    const watch = await watchTurn(latest.id);
     try {
       await deps.send(latest.id, text, question);
+      watch?.go();
       return { ok: true, how: "sent" };
     } catch (error) {
+      watch?.cancel();
       if (!(error instanceof SessionError && error.code === "NOT_RUNNING")) throw error;
       // It ended since the records were read: continued below, as one that ended.
     }
@@ -144,7 +180,14 @@ export async function askAtGate(
       if (fresh.stopped === true) {
         return { ok: false, why: "no_agent", reason: `${fresh.name} was stopped by a person` };
       }
-      await ask({ runId, workdir, text, shown: question, via: input.via });
+      const watch = await watchTurn();
+      try {
+        await ask({ runId, workdir, text, shown: question, via: input.via });
+      } catch (error) {
+        watch?.cancel();
+        throw error;
+      }
+      watch?.go();
       return { ok: true, how: "resumed" };
     });
   } catch (error) {

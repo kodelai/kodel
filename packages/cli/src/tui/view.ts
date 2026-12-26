@@ -368,6 +368,7 @@ export type Effect =
       decision: "approve" | "reject" | "resume";
       reason?: string;
       comments?: "carry" | "drop";
+      outdatedReason?: string;
     }
   | {
       type: "decide";
@@ -377,6 +378,7 @@ export type Effect =
       decision: "approve" | "reject" | "resume";
       reason?: string;
       comments?: "carry" | "drop";
+      outdatedReason?: string;
     }
   | { type: "load_task"; key: string }
   | { type: "add_task_comment"; key: string; text: string }

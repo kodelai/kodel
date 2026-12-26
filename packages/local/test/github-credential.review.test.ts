@@ -152,8 +152,18 @@ describe("review the node's GitHub sign-in", () => {
   });
 
   test("review_ghcred_a_refused_or_odd_renewal_keeps_the_sign_in_as_it_was", async () => {
+    // A refusal keeps the token and says it was refused (F26): only that is added.
+    await writeGitHubCredential(base, credential());
+    const refused = github(() => ({ error: "bad_refresh_token" }));
+    expect(await githubToken(base, { fetch: refused.fetch, now: () => NOW })).toBe("gho_old");
+    expect(JSON.parse(await readFile(githubCredentialFile(base), "utf8"))).toEqual({
+      v: 1,
+      ...credential(),
+      refused_at: NOW,
+      refused: "renewal",
+      refused_error: "bad_refresh_token",
+    });
     const answers: unknown[] = [
-      { error: "bad_refresh_token" },
       { access_token: "gho with space" },
       { access_token: "gho_\nnew" },
       { access_token: 12 },

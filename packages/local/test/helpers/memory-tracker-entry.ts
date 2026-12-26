@@ -5,9 +5,11 @@
 import { MemoryTaskAdapter } from "../../../testkit/src/memory-task-adapter";
 
 interface Host {
-  env(name: string): string | undefined;
-  options: Record<string, unknown>;
   tasks: { provide(impl: Record<string, unknown>): void };
+}
+
+interface Ctx {
+  options: Record<string, unknown>;
 }
 
 const a = new MemoryTaskAdapter();
@@ -22,10 +24,10 @@ export default {
       list: (f: never, o: never) => a.list(f, o),
       update: (k: string, p: never, o: never) => a.update(k, p, o),
       approve: (k: string, s: string, o: never) => a.approve(k, s, o),
-      verify: async () =>
-        host.env("MEM_TOKEN") === "good" || !host.options.need_token
+      verify: async (ctx: Ctx) =>
+        ctx.options.token === "good" || !ctx.options.need_token
           ? []
-          : [{ message: "MEM_TOKEN is not accepted" }],
+          : [{ message: "the token is not accepted" }],
     });
   },
 };

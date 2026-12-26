@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KodelError, type McpServerRef, parseConnectorCall } from "@kodel-ai/pipeline-core";
+import { KodelError, parseConnectorCall, type ToolList } from "@kodel-ai/pipeline-core";
 import {
   ConnectorGateway,
   type ConnectorPlace,
@@ -53,10 +53,10 @@ afterAll(async () => {
 
 /** A run of three steps: `plan` asks for echo's `echo`, `impl` for `whoami` too, `review` for nothing. */
 function runOf(open: { slug: string; attempt: number }[]) {
-  const steps: { slug: string; refs: McpServerRef[] }[] = [
-    { slug: "plan", refs: [{ name: "echo", tools: ["echo"] }] },
-    { slug: "impl", refs: [{ name: "echo", tools: ["echo", "whoami"] }] },
-    { slug: "review", refs: [] },
+  const steps: { slug: string; tools: ToolList | undefined }[] = [
+    { slug: "plan", tools: ["mcp.echo.echo"] },
+    { slug: "impl", tools: ["mcp.echo.echo", "mcp.echo.whoami"] },
+    { slug: "review", tools: [] },
   ];
   return { id: "r_0mxyz1234_abcd", steps: async () => steps, open: async () => open };
 }
@@ -66,7 +66,6 @@ const gatewayOf = (open: { slug: string; attempt: number }[]) =>
     source: place.source,
     scope: place.scope,
     run: runOf(open),
-    granted: async () => ["echo"],
     journalDir: journal,
     session: "kw-test",
   });
@@ -80,7 +79,7 @@ const records = async () =>
 describe("yx58 the gateway of kodel's server", () => {
   test("yx58_tools_are_the_union_of_the_runs_steps_from_the_approval", async () => {
     const tools = await gatewayOf([]).tools();
-    expect(tools.map((t) => t.name)).toEqual(["echo__echo", "echo__whoami"]);
+    expect(tools.map((t) => t.name)).toEqual(["mcp_echo__echo", "mcp_echo__whoami"]);
     expect(tools[0]?.description).toContain("[connector echo]");
     expect(tools[0]?.input_schema).toMatchObject({ properties: { text: { type: "string" } } });
   });
@@ -88,11 +87,11 @@ describe("yx58 the gateway of kodel's server", () => {
   test("yx58_a_call_is_checked_against_the_step_being_worked", async () => {
     const plan = gatewayOf([{ slug: "plan", attempt: 1 }]);
     try {
-      expect((await plan.call("echo__echo", { text: "hi" })).content).toEqual([
+      expect((await plan.call("mcp_echo__echo", { text: "hi" })).content).toEqual([
         { type: "text", text: "hi" },
       ]);
       // `whoami` belongs to impl: refused in plan, naming the step and what it may call.
-      const refused = await plan.call("echo__whoami", {}).catch((e: unknown) => e);
+      const refused = await plan.call("mcp_echo__whoami", {}).catch((e: unknown) => e);
       expect(refused).toBeInstanceOf(KodelError);
       expect((refused as KodelError).code).toBe("CONNECTOR_NOT_IN_STEP");
       expect((refused as KodelError).message).toContain('step "plan"');
@@ -101,7 +100,7 @@ describe("yx58 the gateway of kodel's server", () => {
     }
     const impl = gatewayOf([{ slug: "impl", attempt: 2 }]);
     try {
-      expect((await impl.call("echo__whoami", {})).content).toEqual([
+      expect((await impl.call("mcp_echo__whoami", {})).content).toEqual([
         { type: "text", text: "***" },
       ]);
     } finally {
@@ -109,9 +108,9 @@ describe("yx58 the gateway of kodel's server", () => {
     }
     // No step worked (at a gate, between steps): nothing is reached.
     const idle = gatewayOf([{ slug: "review", attempt: 1 }]);
-    await expect(idle.call("echo__echo", { text: "x" })).rejects.toThrow("not available");
+    await expect(idle.call("mcp_echo__echo", { text: "x" })).rejects.toThrow("not available");
     const none = gatewayOf([]);
-    await expect(none.call("echo__echo", { text: "x" })).rejects.toThrow("no step of run");
+    await expect(none.call("mcp_echo__echo", { text: "x" })).rejects.toThrow("no step of run");
     await Promise.all([idle.close(), none.close()]);
   });
 
@@ -119,7 +118,7 @@ describe("yx58 the gateway of kodel's server", () => {
     const g = gatewayOf([{ slug: "plan", attempt: 1 }]);
     try {
       // The server echoes the token back: the agent gets it redacted.
-      const echoed = await g.call("echo__echo", { text: `token=${SECRET}`, api_key: "k-123" });
+      const echoed = await g.call("mcp_echo__echo", { text: `token=${SECRET}`, api_key: "k-123" });
       expect(JSON.stringify(echoed)).not.toContain(SECRET);
     } finally {
       await g.close();
@@ -154,18 +153,17 @@ describe("yx58 the gateway of kodel's server", () => {
     const g = new ConnectorGateway({
       source: place.source,
       scope: place.scope,
-      granted: async () => ["echo"],
     });
     try {
       expect((await g.tools()).map((t) => t.name)).toEqual([
-        "echo__echo",
-        "echo__whoami",
-        "echo__leak_env",
+        "mcp_echo__echo",
+        "mcp_echo__whoami",
+        "mcp_echo__leak_env",
       ]);
-      expect((await g.call("echo__echo", { text: "ok" })).content).toEqual([
+      expect((await g.call("mcp_echo__echo", { text: "ok" })).content).toEqual([
         { type: "text", text: "ok" },
       ]);
-      await expect(g.call("other__x", {})).rejects.toThrow("not available");
+      await expect(g.call("mcp_other__x", {})).rejects.toThrow("not available");
     } finally {
       await g.close();
     }

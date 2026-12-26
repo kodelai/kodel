@@ -109,6 +109,9 @@ async function runAtEngineStep(
   const done = await run.completeStep("plan", 1, "planned");
   if (!done.ok) throw done.error;
   await until(async () => (await run.state()).engineSession?.id !== undefined);
+  // The state is written before the journal's line: wait for the line too, or it lands after the files were looked at.
+  const journal = join((h as LocalHost).store.runDir(run.runId), "journal.jsonl");
+  await until(async () => (await readFile(journal, "utf8")).includes('"engine_session_started"'));
   // the server that waited leaves; the session goes on
   run.stop();
   return run;
@@ -121,7 +124,7 @@ const WRITE_PATHS: Row[] = [
   ["start", (_run, h) => h.start("the task")],
   ["propose", (run) => run.proposeChange({ yaml: PLAIN_TEXT, summary: "drop the engine" })],
   ["accept", (run) => run.acceptChange({ source: "file", text: PLAIN_TEXT })],
-  ["gate", (run) => run.decideHuman("approve", "approved")],
+  ["gate", (run) => run.decideHuman({ node: "approve", attempt: 1 }, "approved")],
   ["resume", (run) => run.resume()],
   ["resume (raw, not looked up)", (run) => run.apply({ type: "resume" })],
   ["tick", (run) => run.tick()],
@@ -349,7 +352,7 @@ describe("t42 people's commands never wait for or start a session", () => {
       engineSessions: () => adapter,
     });
     const { run } = await person.start("t");
-    const decided = await run.decideHuman("approve", "approved");
+    const decided = await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
     expect(decided.ok).toBe(true);
     const at = Date.now();
     // what `kodel gate` does after a decision: wait for the engine's work, up to 30 minutes
@@ -370,7 +373,7 @@ describe("t42 people's commands never wait for or start a session", () => {
       engineSessions: () => adapter,
     });
     const { run } = await person.start("t");
-    await run.decideHuman("approve", "approved");
+    await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
     const before = await filesOf(person.store.runDir(run.runId));
     // what `status`, `report` and `wait` read, from a host without engine steps and from a person's
     for (const reader of [
