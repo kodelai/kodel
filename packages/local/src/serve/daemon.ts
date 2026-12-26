@@ -328,7 +328,7 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
         for (const p of placed) if (!names.includes(p.name)) names.push(p.name);
         return { names };
       }
-      const places: Record<string, Record<string, number>> = {};
+      const places: Record<string, Record<string, number>> = Object.create(null);
       placed.forEach((p, i) => {
         const name = (service.sources[p.source] as { name: string }).name;
         const own = places[name] ?? Object.create(null);

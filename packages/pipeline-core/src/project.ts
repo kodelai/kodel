@@ -6,8 +6,10 @@
  * another host as an archive and the old host's writes are refused (`STALE_EPOCH`). Pure: the uuid and the record
  * ids are made by the adapter.
  */
+
 import { z } from "zod/v3";
 import { KodelError } from "./errors";
+import { withoutTrailing } from "./trailing";
 
 /** An RFC 9562 uuid as the adapters write it: lowercase, any version. */
 export const UUID_PATTERN =
@@ -127,9 +129,7 @@ export const primaryRepository = (identity: ProjectIdentity): Repository => {
  * the folder of the checkout: lowercase, every other character a `-`. `repo` when nothing is left.
  */
 export function repositoryName(cloneUrl: string | undefined, folderName: string): string {
-  const fromUrl = cloneUrl
-    ?.replace(/[?#].*$/, "")
-    .replace(/\/+$/, "")
+  const fromUrl = withoutTrailing(cloneUrl?.split(/[?#]/, 1)[0] ?? "", "/")
     .split(/[/:]/)
     .at(-1)
     ?.replace(/\.git$/, "");

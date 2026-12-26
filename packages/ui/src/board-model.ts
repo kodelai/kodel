@@ -408,7 +408,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
     return { short: needsShort(needs), long: needsLong(needs), connectors: needs };
   }
   const command = stop?.kind === "blocked" ? commandOf(stop.command) : undefined;
-  const signIn = /(\w+) is not signed in for the agents' sandbox/.exec(why);
+  const signIn = /\b(\w+) is not signed in for the agents' sandbox/.exec(why);
   // A reason short enough for the lane is said as it is; a long one gets a few words, and the whole of it in the banner.
   const shortWhy = why.replace(/; nothing is started$/, "");
   return {

@@ -4,8 +4,10 @@
  * first, GitLab later); push is not part of it, git is one for all of them and the node does it. Pure: no network,
  * no clock; what reads an answer of a plugin here checks it, so a broken plugin fails closed.
  */
+
 import { KodelError } from "./errors";
 import type { CallOptions } from "./tasks";
+import { withoutTrailing } from "./trailing";
 
 /** The version of the code host contract; a plugin's code host is written for it. 2 adds `updatePr`. */
 export const CODE_CONTRACT = 2;
@@ -179,7 +181,7 @@ export function parseRemoteUrl(url: string): { host: string; path: string } | un
     host = scp[1] as string;
     path = scp[2] as string;
   } else return undefined;
-  path = path.replace(/\/+$/, "").replace(/\.git$/, "");
+  path = withoutTrailing(path, "/").replace(/\.git$/, "");
   if (path === "" || path.split("/").some((p) => p === "" || p === "." || p === "..")) {
     return undefined;
   }

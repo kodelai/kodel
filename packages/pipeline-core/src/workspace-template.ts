@@ -7,6 +7,7 @@
  *
  * Pure: the shapes, the codec, the choice of a setup for a task and the sandbox of one start.
  */
+
 import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import {
@@ -16,6 +17,7 @@ import {
   type SandboxSettings,
   type SandboxVolume,
 } from "./sandbox";
+import { withoutTrailing } from "./trailing";
 
 export const TEMPLATE_SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 /** The template a project falls back to when no other one is chosen for a task. */
@@ -127,7 +129,7 @@ export function dockerMemoryBytes(size: string): number {
 const plainPath = (path: string): string => {
   const parts = path.split("/");
   if (parts.some((p) => p === "..")) return "";
-  return path.replace(/\/+$/, "").replace(/\/{2,}/g, "/");
+  return withoutTrailing(path, "/").replace(/\/{2,}/g, "/");
 };
 
 const insideRoot = (root: string, path: string): boolean => {
@@ -171,7 +173,7 @@ const volumeTarget = z
   .refine((path) => path.startsWith("/"), "must be an absolute path inside the container")
   .refine((path) => !path.split("/").includes(".."), "must not contain ..")
   .refine((path) => {
-    const p = path.replace(/\/+$/, "");
+    const p = withoutTrailing(path, "/");
     return !RESERVED_TARGETS.some((r) => p === r || (r !== "/" && p.startsWith(`${r}/`)));
   }, "is a folder of the system inside the container");
 
