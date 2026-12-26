@@ -5,7 +5,7 @@
  * changes; the old one takes no new call and finishes the ones in hand.
  */
 import { realpathSync } from "node:fs";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import {
   createCheckoutSyncer,
   createHostDriver,
@@ -13,6 +13,7 @@ import {
   createRunGatherer,
   createServeDaemon,
   ensureProjectIdentity,
+  fileDriveMemory,
   fileQueuePort,
   holdTurnedDownTask,
   type LocalPipelineHost,
@@ -227,6 +228,21 @@ export async function openProjectRuntime<S extends RuntimeScope>(
             finish: (runId) => launcher.finish(runId),
           },
           log: input.log,
+          // In the project's folder under this node's own state base: a node that restarts gives no turn twice.
+          memory: (() => {
+            const file = async () =>
+              fileDriveMemory(
+                join(
+                  (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base }))
+                    .folder,
+                  "drive.json",
+                ),
+              );
+            return {
+              load: async () => (await file()).load(),
+              save: async (given) => (await file()).save(given),
+            };
+          })(),
         });
   // The project's limits at the host and its share of the executor's places, through the node's queue.
   const slots: ServeSlotsPort | undefined =

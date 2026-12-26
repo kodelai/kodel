@@ -495,7 +495,11 @@ no node.
   turn: ``Kodel run <run>: your next step is "<step>" (attempt <n>). Call pipeline_next_step …``. The holder takes
   that turn only while no turn runs and no message of yours waits; else the node asks again at its next look. One
   attempt of a step is given at most twice (the second turn says the step is still open); after that the agent is
-  left as it is, and the usual signs of a quiet agent (`docs/serve.md`) tell you.
+  left as it is, and the usual signs of a quiet agent (`docs/serve.md`) tell you. The turns given are kept in
+  `drive.json` in the project's folder under the state base (machine-local, `v` 1, `fixtures/drive-formats/`), so a
+  node that restarts gives none of them again; the turns of a run are dropped when its agent is let go. A file it
+  cannot read (one of a newer kodel) is said once in the node's log and left as it is: until the node stops, the turns
+  are then kept only in its memory.
 - Nothing is given while the run waits for you (a gate, a pause, a change of its pipeline) or for the engine. After
   your decision the next look gives the next step: no watcher runs in the agent's holder (`kodel wait` is not
   started), and nothing is resumed for an agent that is alive. A run stopped after its step keeps its agent, idle;

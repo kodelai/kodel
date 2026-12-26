@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "given": {
+    "r_0fixture00_drv1:plan#1": 1,
+    "r_0fixture00_drv1:impl#2": 2,
+    "r_0fixture00_drv1:impl#2?q_1": 1,
+    "r_0fixture00_drv1:review#1!i1": 1,
+    "r_0fixture00_drv1:review#1!r1": 1
+  }
+}
