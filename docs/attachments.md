@@ -97,7 +97,8 @@ own record. A record's file is never replaced.
 An image cannot be redacted. A scan of its bytes would find nothing in compressed pixels and would only
 look like protection, so PNG, JPEG, GIF and WebP are stored byte for byte and every one is marked
 `not scanned for secrets`: in its record (`scanned: false`), in every list, at the gate and in the TUI.
-Never put a secret in a screenshot. This is the one exception to principle 3 of `AGENTS.md`.
+Never put a secret in a screenshot. This is one of the two exceptions to
+principle 3 of `AGENTS.md`; the other is an artifact of an automation that is not text (`docs/automations.md`).
 
 ### Files a plugin keeps
 
