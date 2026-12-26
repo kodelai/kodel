@@ -258,7 +258,7 @@ import {
   agentLog,
   lastAgentReport,
 } from "./history/claude-code/report";
-import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
+import { defaultIntegrityDir, FileIntegrity, type IntegrityStore, readTrusted } from "./integrity";
 import { MultiSnapshotter } from "./multi-snapshotter";
 import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
@@ -2122,9 +2122,20 @@ export class LocalRun {
     return shared.location;
   }
 
+  /** The state and whether it is what kodel last wrote, for a caller that is not inside the run's lock. */
+  private readStateTrusted() {
+    const { store, integrity } = this.host;
+    return readTrusted(
+      integrity,
+      this.runId,
+      () => store.readStateRaw(this.runId),
+      (raw) => raw?.hash,
+    );
+  }
+
   private async readLocation(): Promise<{ path: string; branch?: string } | undefined> {
-    const raw = await this.host.store.readStateRaw(this.runId);
-    if (raw && (await this.host.integrity.trusts(this.runId, raw.hash)) === false) {
+    const { value: raw, trusted } = await this.readStateTrusted();
+    if (trusted === false) {
       throw new KodelError(
         "STATE_MODIFIED_EXTERNALLY",
         `the state of run ${this.runId} was changed outside kodel; look at what changed, then accept it with "kodel ack ${this.runId}"`,
@@ -3564,12 +3575,11 @@ export class LocalRun {
   /** Whether the state file is what kodel last wrote. `unknown`: kodel has not seen this run yet. */
   async integrityStatus(): Promise<"ok" | "modified" | "unknown"> {
     // A format this kodel does not read is not a modified state; that error is passed on as it is.
-    const raw = await this.host.store.readStateRaw(this.runId).catch((error: unknown) => {
+    const { value: raw, trusted } = await this.readStateTrusted().catch((error: unknown) => {
       if (error instanceof KodelError && error.code === "UNSUPPORTED_FORMAT") throw error;
-      return undefined;
+      return { value: undefined, trusted: undefined };
     });
     if (!raw) return "modified";
-    const trusted = await this.host.integrity.trusts(this.runId, raw.hash);
     if (trusted === undefined) return "unknown";
     return trusted ? "ok" : "modified";
   }
@@ -3866,13 +3876,18 @@ export class LocalRun {
   private async verifiedJournal(): Promise<JournalRecord[] | undefined> {
     const { store, integrity } = this.host;
     const name = `${this.runId}.journal`;
-    const { records, chain } = await store.readJournalChained(this.runId);
-    const trusted = await integrity.trusts(name, chain);
+    const {
+      value: { records, chain },
+      trusted,
+    } = await readTrusted(
+      integrity,
+      name,
+      () => store.readJournalChained(this.runId),
+      (journal) => journal.chain,
+    );
     if (trusted !== undefined) return trusted ? records : undefined;
-    const raw = await store.readStateRaw(this.runId);
-    if (raw === undefined || (await integrity.trusts(this.runId, raw.hash)) === false) {
-      return undefined;
-    }
+    const state = await this.readStateTrusted();
+    if (state.value === undefined || state.trusted === false) return undefined;
     await integrity.set(name, chain);
     return records;
   }

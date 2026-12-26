@@ -3,7 +3,14 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePipeline } from "@kodel-ai/pipeline-core";
-import { defaultIntegrityDir, FileIntegrity, LocalHost, MemoryIntegrity, sha256 } from "../src";
+import {
+  defaultIntegrityDir,
+  FileIntegrity,
+  LocalHost,
+  MemoryIntegrity,
+  readTrusted,
+  sha256,
+} from "../src";
 
 let dir: string;
 let stateDir: string;
@@ -276,5 +283,70 @@ describe("sealing a finished run", () => {
     const { run } = await h.start("t");
     await expect(h.seal(run.runId)).rejects.toThrow("only a finished run can be sealed");
     await expect(h.seal("r_000000009_aaaa")).rejects.toThrow("there is no run");
+  });
+});
+
+describe("a read outside the lock beside a write of kodel's own", () => {
+  /** An integrity whose next look comes just after `between`: the read before it is old by then. */
+  class LateLook extends MemoryIntegrity {
+    between: (() => Promise<void>) | undefined;
+    override async trusts(name: string, hash: string) {
+      const act = this.between;
+      this.between = undefined;
+      await act?.();
+      return super.trusts(name, hash);
+    }
+  }
+
+  /** The state file with other bytes, as a commit leaves it (`trusted`) or as an edit does. */
+  async function rewrite(h: LocalHost, integrity: LateLook, runId: string, trusted: boolean) {
+    const text = `${await readFile(statePath(h, runId), "utf8")}\n`;
+    await writeFile(statePath(h, runId), text);
+    if (trusted) await integrity.set(runId, sha256(text));
+  }
+
+  for (const [look, ask] of [
+    ["the status", (run: { integrityStatus(): Promise<string> }) => run.integrityStatus()],
+    [
+      "the place the run works in",
+      (run: { location(): Promise<unknown> }) =>
+        run.location().then(
+          () => "ok",
+          (error: { code?: string }) =>
+            error.code === "STATE_MODIFIED_EXTERNALLY" ? "modified" : String(error),
+        ),
+    ],
+  ] as const) {
+    test(`a commit between the read and the look is not tampering: ${look}`, async () => {
+      const integrity = new LateLook();
+      const h = new LocalHost(WAITING, { root: dir, heartbeatMs: 0, integrity });
+      const { run } = await h.start("t");
+      integrity.between = () => rewrite(h, integrity, run.runId, true);
+      expect(await ask(run)).toBe("ok");
+      expect(integrity.between === undefined).toBe(true);
+    });
+
+    test(`an edit between the read and the look is still noticed: ${look}`, async () => {
+      const integrity = new LateLook();
+      const h = new LocalHost(WAITING, { root: dir, heartbeatMs: 0, integrity });
+      const { run } = await h.start("t");
+      await rewrite(h, integrity, run.runId, false);
+      integrity.between = () => rewrite(h, integrity, run.runId, false);
+      expect(await ask(run)).toBe("modified");
+    });
+  }
+
+  test("a file that never settles is not trusted, after a bounded number of reads", async () => {
+    const integrity = new MemoryIntegrity();
+    await integrity.set("r", "good");
+    let reads = 0;
+    const read = await readTrusted(
+      integrity,
+      "r",
+      async () => `bad ${++reads}`,
+      (value) => value,
+    );
+    expect(read.trusted).toBe(false);
+    expect(reads).toBe(20);
   });
 });

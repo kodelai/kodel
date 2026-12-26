@@ -80,7 +80,7 @@ import {
   type RunCodeTools,
   type RunHostOp,
 } from "./host";
-import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
+import { defaultIntegrityDir, FileIntegrity, type IntegrityStore, readTrusted } from "./integrity";
 import {
   type PipelinePlace,
   pipelinePlace,
@@ -1408,7 +1408,12 @@ export class LocalPipelineHost implements PipelineHost {
     const meta = await this.store.readMeta(runId);
     if (!meta || this.store.isForeign(meta)) return undefined;
     // An unreadable state throws with its own code: "unsupported format", "cannot read" and "modified" stay apart.
-    const raw = await this.store.readStateRaw(runId);
+    const { value: raw, trusted } = await readTrusted(
+      this.integrity(),
+      runId,
+      () => this.store.readStateRaw(runId),
+      (read) => read?.hash,
+    );
     if (!raw) return undefined;
     const { state } = raw;
     const journal = await this.store.readJournal(runId);
@@ -1429,7 +1434,6 @@ export class LocalPipelineHost implements PipelineHost {
             task_size: patch === undefined ? { not_collected: true as const } : measurePatch(patch),
           };
     const workdir = state.workdir ?? meta.workdir;
-    const trusted = await this.integrity().trusts(runId, raw.hash);
     const seal =
       state.status === "running" || state.status === "paused"
         ? ("open" as const)
