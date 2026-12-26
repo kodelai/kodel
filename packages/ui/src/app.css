@@ -11761,6 +11761,16 @@ button.au-made:hover {
   min-height: 0;
   overflow: auto;
 }
+.au-artbody[hidden] {
+  display: none;
+}
+.au-page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
 .au-artcol {
   max-width: 900px;
   margin: 0 auto;

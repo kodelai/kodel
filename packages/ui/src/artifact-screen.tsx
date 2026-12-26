@@ -7,9 +7,11 @@ import type { ArtifactView, NodeClient } from "@kodel-ai/node-client";
 import { isTextKind } from "@kodel-ai/pipeline-core/automations";
 import { useEffect, useState } from "preact/hooks";
 import { dataUrlOf, FileShown, type Opened, saveInPage, sizeText } from "./attachments";
+import { Seg } from "./automation-form";
 import { messageOf, useStart } from "./automation-parts";
-import { isShown, KIND_WORDS } from "./automations-model";
+import { isPage, isShown, KIND_WORDS } from "./automations-model";
 import { useClient, usePlatform } from "./context";
+import { HtmlPreview } from "./html-preview";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
@@ -19,6 +21,8 @@ const PIECE = 8 * 1024 * 1024;
 /** A longer text shows its beginning and its end. */
 const TEXT_WHOLE = 1024 * 1024;
 const TEXT_END = 256 * 1024;
+/** A longer page is shown as code only. */
+const PAGE_WHOLE = 20 * 1024 * 1024;
 /** A longer picture or video is not read before the person asks for it. */
 const MEDIA_WHOLE = 200 * 1024 * 1024;
 
@@ -91,6 +95,7 @@ export const savingWords = (share: number): string =>
 
 type Shown =
   | { kind: "text"; text: string }
+  | { kind: "page"; html: string }
   | { kind: "ends"; head: string; tail: string; left: number }
   | { kind: "media"; opened: Opened };
 
@@ -116,10 +121,19 @@ export function ArtifactScreen(props: {
   const [shown, setShown] = useState<Shown | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [copied, setCopied] = useState(false);
+  const [asCode, setAsCode] = useState(false);
+  const frames = usePlatform().pluginFrames === true;
   const saver = useSaveArtifact();
   const record = file?.versions.find((v) => v.version === (picked ?? file.version));
   const kind = file?.kind;
   const key = record === undefined ? "" : `${props.artifact}@${record.version}`;
+  const pages =
+    frames &&
+    file !== undefined &&
+    record !== undefined &&
+    isPage(file) &&
+    record.bytes <= PAGE_WHOLE;
+  const page = pages && !asCode;
   const of: FileOf | undefined =
     file === undefined || record === undefined
       ? undefined
@@ -131,6 +145,7 @@ export function ArtifactScreen(props: {
     let gone = false;
     let url: string | undefined;
     const load = async (): Promise<Shown | undefined> => {
+      if (page) return { kind: "page", html: await (await readFile(api, of)).text() };
       if (isTextKind(kind)) {
         if (of.bytes <= TEXT_WHOLE) {
           return { kind: "text", text: await (await readFile(api, of)).text() };
@@ -172,7 +187,7 @@ export function ArtifactScreen(props: {
       gone = true;
       if (url !== undefined) URL.revokeObjectURL(url);
     };
-  }, [key, kind]);
+  }, [key, kind, page]);
 
   const text = shown?.kind === "text" ? shown.text : undefined;
   const big = of !== undefined && kind !== undefined && !isTextKind(kind) && of.bytes > MEDIA_WHOLE;
@@ -203,6 +218,17 @@ export function ArtifactScreen(props: {
           />
         ) : null}
         <span class="ws-sp" />
+        {pages ? (
+          <Seg
+            label="Show as"
+            value={asCode ? "code" : "page"}
+            options={[
+              ["page", "Preview"],
+              ["code", "Code"],
+            ]}
+            onChange={(to) => setAsCode(to === "code")}
+          />
+        ) : null}
         {text === undefined || big ? null : (
           <button
             type="button"
@@ -233,7 +259,10 @@ export function ArtifactScreen(props: {
           </button>
         )}
       </header>
-      <div class="au-artbody">
+      {shown?.kind === "page" && of !== undefined ? (
+        <HtmlPreview key={key} html={shown.html} name={of.file.name} />
+      ) : null}
+      <div class="au-artbody" hidden={shown?.kind === "page"}>
         <div class={`au-artcol${kind === "markdown" ? " text" : ""}`}>
           {(saver.error ?? error ?? (read.value === undefined ? read.error : undefined)) ? (
             <p class="ws-bad">{saver.error ?? error ?? read.error}</p>

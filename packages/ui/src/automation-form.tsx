@@ -93,7 +93,7 @@ export function Field(props: {
   );
 }
 
-function Seg<T extends string>(props: {
+export function Seg<T extends string>(props: {
   label: string;
   value: T;
   options: readonly (readonly [T, string])[];

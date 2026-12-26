@@ -192,6 +192,10 @@ export const KIND_WORDS: Record<ArtifactKind, string> = {
   file: "File",
 };
 
+/** Whether it is a page: shown as one, and as its code. */
+export const isPage = (file: { name: string; kind: ArtifactKind }): boolean =>
+  file.kind === "code" && /\.html?$/i.test(file.name);
+
 /** Whether the window shows it; the rest is only saved. */
 export const isShown = (kind: ArtifactKind): boolean =>
   kind !== "pdf" && kind !== "archive" && kind !== "file";

@@ -14,6 +14,7 @@ import {
   draftOfSpec,
   draftProblem,
   groupsOf,
+  isPage,
   lineOf,
   markOf,
   momentWords,
@@ -309,4 +310,12 @@ test("auto1_window_names_the_engine_the_model_and_the_effort_a_start_runs_on", (
   expect(runsOnOf(engines, { engine: "claude", model: "old" }).model).toBe("old");
   expect(runsOnOf([], nothing)).toEqual(nothing);
   expect(runsOnWords(runsOnOf(engines, nothing))).toBe("claude · opus · effort high");
+});
+
+test("auto1_window_shows_an_html_file_as_a_page", () => {
+  expect(isPage({ name: "card.html", kind: "code" })).toBe(true);
+  expect(isPage({ name: "OLD.HTM", kind: "code" })).toBe(true);
+  expect(isPage({ name: "card.html.ts", kind: "code" })).toBe(false);
+  // The kind is the node's word: a name alone makes no page.
+  expect(isPage({ name: "card.html", kind: "file" })).toBe(false);
 });

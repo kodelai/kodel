@@ -100,8 +100,11 @@ folder may be removed, the artifact stays. They have no limit of size, number or
 - A file that would leave less than 1 GB free on the node's disk is refused.
 - `artifact_list` and `artifact_read` also give the files of earlier starts of the same automation, to compare with.
 
-The window shows Markdown, text, code, logs, CSV, pictures and video; a long text by its head and tail. HTML is shown as
-text, never as a page. The rest is downloaded. The node serves every file as an attachment, in pieces of at most 8 MB,
+The window shows Markdown, text, code, logs, CSV, pictures and video; a long text by its head and tail. The rest
+is downloaded. An HTML file of at most 20 MB is shown as a page (Preview) or as its text (Code). The page is what an agent
+nobody watched wrote, so it stands in a frame with an empty `sandbox`: it runs no script, loads nothing by address, sends
+no form, opens no link and sees nothing of the window. Its own styles, and the pictures and fonts kept inside the file,
+are shown. The node serves every file as an attachment, in pieces of at most 8 MB,
 and names a type only for pictures and videos.
 
 ## What its agent may do
