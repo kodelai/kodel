@@ -4,8 +4,8 @@
 //! node gave it (a 401 or a 404 included), status, headers and body, without `Set-Cookie`. A stream is not read
 //! here but by `node_stream_open`.
 //!
-//! A file goes to a chat (`routes::UPLOADS`) as bytes, in base64 over the IPC, and a picture comes back the same way;
-//! every other body is text. A call the window numbers (`call`) can be cancelled (`node_fetch_cancel`): the request
+//! A file goes to a chat (`routes::UPLOADS`) as bytes, in base64 over the IPC, and a picture, a video or any body that
+//! is not whole UTF-8 (a piece of a long text cut inside a character) comes back the same way; every other body is text. A call the window numbers (`call`) can be cancelled (`node_fetch_cancel`): the request
 //! is dropped, and the node keeps nothing of an upload it did not finish reading.
 
 use std::collections::HashMap;
@@ -67,19 +67,32 @@ pub struct FetchAnswer {
     pub headers: Vec<(String, String)>,
     /// The answer as text; empty when it is bytes (`body_base64`).
     pub body: String,
-    /// A picture's bytes, in base64.
+    /// The bytes of a picture, a video or a body that is no text, in base64.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body_base64: Option<String>,
 }
 
-/// An answer that is a picture: its bytes go to the window as they are, not as text.
+/// An answer that is a picture, a video or a file: its bytes go to the window as they are, not as text.
 fn is_binary(headers: &[(String, String)]) -> bool {
     headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("content-type") && {
             let value = value.to_ascii_lowercase();
-            value.starts_with("image/") || value.starts_with("application/octet-stream")
+            value.starts_with("image/")
+                || value.starts_with("video/")
+                || value.starts_with("application/octet-stream")
         }
     })
+}
+
+/// The body of an answer for the window: its text, and its bytes in base64 when it is not one.
+fn answer_body(headers: &[(String, String)], bytes: Vec<u8>) -> (String, Option<String>) {
+    if is_binary(headers) {
+        return (String::new(), Some(STANDARD.encode(&bytes)));
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, None),
+        Err(e) => (String::new(), Some(STANDARD.encode(e.as_bytes()))),
+    }
 }
 
 /// The body of a request: text, or a file's bytes on an upload route.
@@ -168,20 +181,12 @@ pub async fn node_fetch<R: Runtime>(
             answer?
         }
     };
-    Ok(if is_binary(&head.headers) {
-        FetchAnswer {
-            status: head.status,
-            headers: head.headers,
-            body: String::new(),
-            body_base64: Some(STANDARD.encode(&bytes)),
-        }
-    } else {
-        FetchAnswer {
-            status: head.status,
-            headers: head.headers,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-            body_base64: None,
-        }
+    let (body, body_base64) = answer_body(&head.headers, bytes);
+    Ok(FetchAnswer {
+        status: head.status,
+        headers: head.headers,
+        body,
+        body_base64,
     })
 }
 
@@ -231,6 +236,21 @@ mod tests {
             body_base64: bytes.map(str::to_owned),
             timeout_ms: None,
             call: None,
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_no_text_goes_as_its_bytes() {
+        let of = |kind: &str, bytes: &[u8]| {
+            answer_body(&[("Content-Type".into(), kind.into())], bytes.to_vec())
+        };
+        let text = "text/plain; charset=utf-8";
+        assert_eq!(of(text, "да".as_bytes()), ("да".into(), None));
+        // a piece of a text cut inside a character
+        let cut = &"да".as_bytes()[..3];
+        assert_eq!(of(text, cut), (String::new(), Some(STANDARD.encode(cut))));
+        for kind in ["video/mp4", "image/png", "application/octet-stream"] {
+            assert_eq!(of(kind, b"abc"), (String::new(), Some("YWJj".into())));
         }
     }
 
