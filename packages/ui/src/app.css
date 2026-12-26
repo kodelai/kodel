@@ -5500,17 +5500,16 @@ body:has(.ws) {
   display: grid;
   gap: 8px;
 }
-/* Below the feed, over its last lines: shown when the person scrolled up and something came below. */
+/*
+ * Below the feed, in a row of its own: shown when the person scrolled up and something came below. It takes its own
+ * place rather than lie over the feed's last lines, where it would hide a card's buttons.
+ */
 .tf-follow-at {
-  position: relative;
-  height: 0;
   display: flex;
   justify-content: center;
+  padding-top: 6px;
 }
 .tf-follow {
-  position: absolute;
-  bottom: 10px;
-  z-index: 2;
   padding: 5px 12px;
   border: 1px solid var(--ws-line);
   border-radius: 99px;
@@ -5562,6 +5561,20 @@ body:has(.ws) {
 }
 .tf-msg.you.queued {
   opacity: 0.6;
+}
+/* The person's answer to a step's question: one line a question, under a small heading. */
+.tf-msg.you.tf-answer {
+  display: grid;
+  gap: 2px;
+  white-space: normal;
+}
+.tf-answer-h {
+  font-size: 11.5px;
+  color: var(--ws-faint);
+}
+.tf-answer-l {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* What the person asked, the first message of a run's feed: the title, then the body. */
 .tf-msg.tf-ask {
@@ -15926,6 +15939,572 @@ span.ct-shot {
 .tf-ls .ls-chip {
   display: flex;
   width: 100%;
+}
+
+/* ── The run feed as spans (TASK-PSJR) ─────────────────────────────────────────────────────────────────────────
+ * A step the main session works is a span: a plaque on top that keeps to the top of the feed while the span is on
+ * screen, and a bar down its left side in the step's hue to its end. Everything said while it ran stands inside, in
+ * order. Subagents and workers are cards of their own; what waits for the person is one card with its buttons. */
+.tf {
+  /* The hues of steps: none is a hue of a state (done, failed, waiting). */
+  --st-0: #7a52c7;
+  --st-1: #3b63d9;
+  --st-2: #0f766e;
+  --st-3: #0e7490;
+  --st-4: #be4b8b;
+  --st-5: #5b6b7f;
+}
+:root[data-theme="dark"] .tf {
+  --st-0: #b79cf0;
+  --st-1: #8aa6f2;
+  --st-2: #4fc2b4;
+  --st-3: #5cc8e8;
+  --st-4: #f08cc4;
+  --st-5: #9fb0c4;
+}
+.tf-card.tf-span {
+  --st-c: var(--st, var(--ws-faint));
+  border: 0;
+  border-left: 3px solid var(--st-c);
+  border-radius: 0;
+  background: none;
+  overflow: visible;
+}
+.tf-card.tf-span.gate {
+  --st-c: var(--ws-ink);
+}
+.tf-span > .tf-ch {
+  position: sticky;
+  top: -18px;
+  z-index: 2;
+  margin-left: -3px;
+  border-left: 3px solid var(--st-c);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--st-c) 10%, var(--ws-bg));
+  padding: 7px 12px 7px 11px;
+}
+.tf-span > .tf-ch:hover {
+  background: color-mix(in srgb, var(--st-c) 16%, var(--ws-bg));
+}
+.tf-span > .tf-ch .tf-name {
+  color: var(--st-c);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+.tf-span.gate > .tf-ch .tf-name {
+  color: var(--ws-ink);
+}
+.tf-span > .tf-cb {
+  border-top: 0;
+  padding: 8px 0 10px 14px;
+}
+.tf-span > .tf-cb[hidden] {
+  display: none;
+}
+/* An attempt that goes on the span of the attempt before it: the bar runs on, a divider says why. */
+.tf-span.cont {
+  margin-top: -8px;
+}
+.tf-attdiv {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 2px 14px;
+  min-width: 0;
+}
+.tf-attdiv::after {
+  content: "";
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--st-c) 35%, var(--ws-line));
+}
+.tf-attdiv .tf-meta {
+  order: 2;
+  margin-left: 0;
+}
+.tf-attb {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 70%;
+}
+.tf-attb b {
+  color: var(--st-c);
+  font-family: var(--mono);
+}
+.tf-waitb {
+  font-size: 11.5px;
+  border-radius: 999px;
+  padding: 0 8px;
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
+  white-space: nowrap;
+}
+/* What waits for the person inside the span of its step: the same card as above the composer. */
+.tf-inline-wait {
+  display: grid;
+  gap: 8px;
+}
+.tf-gate-card {
+  border: 1px solid color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+  background: color-mix(in srgb, var(--ws-wait-soft) 55%, var(--ws-bg));
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.tf-runwait {
+  display: grid;
+  gap: 8px;
+}
+
+/* The steps of a fork that ran side by side: one frame, the steps in it. */
+.tf-fork {
+  display: grid;
+  gap: 8px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 12px;
+  padding: 8px 10px 10px;
+}
+.tf-forkh {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.tf-fork .tf-span > .tf-ch {
+  top: -10px;
+}
+
+/* A call of a tool: a row that opens to its request and response; a series of calls folds to one row. */
+.tf-callh,
+.tf-seriesh,
+.tf-givenh {
+  width: 100%;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  align-items: center;
+}
+.tf-callh:hover .o,
+.tf-seriesh:hover .o,
+.tf-givenh:hover .o {
+  color: var(--ws-ink);
+}
+.tf-fold {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--ws-faint);
+  border-bottom: 1.5px solid var(--ws-faint);
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+  margin: 0 2px;
+}
+.tf-call.open > .tf-callh .tf-fold,
+.tf-series.open > .tf-seriesh .tf-fold,
+.tf-given.open > .tf-givenh .tf-fold,
+.tf-sub.open > .tf-subh .tf-fold {
+  transform: rotate(45deg);
+  margin-top: -3px;
+}
+.tf-mark {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-done);
+}
+.tf-mark.bad {
+  background: var(--ws-fail);
+}
+.tf-mark.ref {
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  background: none;
+  border: 1.5px solid var(--ws-fail);
+}
+.tf-mark.live {
+  background: var(--ws-run);
+  animation: tf-blink 1.2s infinite;
+}
+.tf-dur {
+  flex: none;
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.tf-seriesb {
+  display: grid;
+  gap: 2px;
+  padding: 2px 0 2px 14px;
+}
+.tf-callb {
+  margin: 2px 0 6px 15px;
+  padding-left: 10px;
+  border-left: 2px solid var(--ws-line);
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.tf-calll {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.tf-callb pre,
+.tf-givenb {
+  margin: 0;
+  padding: 6px 8px;
+  background: var(--ws-side);
+  border: 1px solid var(--ws-line);
+  border-radius: 6px;
+  font: 11.5px / 1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  color: var(--ws-ink);
+}
+.tf-callb pre.bad {
+  color: var(--ws-fail);
+}
+.tf-more {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-accent);
+  cursor: pointer;
+  justify-self: start;
+}
+.tf-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.tf-wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tf-queued {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+/* A subagent, a worker of a fork: a card with its own log; while it works, a tail of fixed height. */
+.tf-sub {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  min-width: 0;
+}
+.tf-sub.running {
+  border-color: color-mix(in srgb, var(--ws-run) 45%, var(--ws-line-2));
+}
+.tf-sub.failed {
+  border-color: color-mix(in srgb, var(--ws-fail) 45%, var(--ws-line-2));
+}
+.tf-subh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: none;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 10px;
+  min-width: 0;
+}
+.tf-subh:hover {
+  background: var(--ws-hover);
+}
+.tf-subn {
+  flex: none;
+  font-weight: 600;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-subs {
+  flex: 1;
+  min-width: 0;
+  color: var(--ws-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-badge {
+  flex: none;
+  font-size: 11px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  padding: 0 7px;
+  color: var(--ws-muted);
+}
+.tf-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ws-faint);
+}
+.tf-dot.running {
+  background: var(--ws-run);
+  animation: tf-blink 1.6s infinite;
+}
+.tf-dot.passed {
+  background: var(--ws-done);
+}
+.tf-dot.failed,
+.tf-dot.err {
+  background: var(--ws-fail);
+}
+.tf-dot.wait {
+  background: var(--ws-wait);
+}
+.tf-subb {
+  border-top: 1px solid var(--ws-line);
+  padding: 6px 10px 8px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-subtail.live {
+  max-height: 280px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* What waits for the person above the composer: one card each, folded to a line but the first. */
+.tf-waits {
+  display: grid;
+  gap: 6px;
+  max-height: 36vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.tf-dk {
+  border: 1px solid color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+  background: var(--ws-wait-soft);
+  border-radius: 12px;
+  min-width: 0;
+}
+.tf-dk.err {
+  border-color: color-mix(in srgb, var(--ws-fail) 50%, var(--ws-line-2));
+  background: var(--tf-fail-soft);
+}
+.tf-dk.plain {
+  border-color: var(--ws-line-2);
+  background: var(--ws-bg);
+}
+.tf-dkh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 0;
+  min-width: 0;
+}
+.tf-dkt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  padding: 7px 0 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.tf-dk.open .tf-dkt .tf-chev {
+  transform: rotate(90deg);
+}
+.tf-dkn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.tf-dkgo {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tf-dkb {
+  padding: 0 6px 6px;
+}
+.tf-dkb[hidden] {
+  display: none;
+}
+/* A tall card scrolls inside the stack: its buttons stay at the bottom of what is shown, never cut off. */
+.tf-dkb .tf-question {
+  max-height: none;
+  overflow: visible;
+}
+.tf-dkb .tf-pin > .tf-pin-acts {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 6px 0 2px;
+  background: var(--ws-wait-soft);
+}
+.tf-dk.err .tf-dkb .tf-pin > .tf-pin-acts {
+  background: var(--tf-fail-soft);
+}
+.tf-dk.plain .tf-dkb .tf-pin > .tf-pin-acts {
+  background: var(--ws-bg);
+}
+/* The card's own frame stands inside the folding frame: one frame is enough. */
+.tf-dkb > .tf-pin,
+.tf-dkb > * > .tf-pin {
+  border: 0;
+  background: none;
+  padding: 2px 4px 4px;
+}
+
+/* A phone: the bar keeps to the edge, the plaque spans the width, the buttons are as wide as the card. */
+@media (max-width: 759px) {
+  .tf-col {
+    padding: 0 10px;
+  }
+  .tf-span > .tf-cb {
+    padding-left: 10px;
+  }
+  .tf-span > .tf-ch {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    white-space: normal;
+  }
+  .tf-span > .tf-ch .tf-meta {
+    flex-basis: 100%;
+    margin-left: 18px;
+  }
+  .tf-attdiv {
+    padding-left: 10px;
+  }
+  .tf-callh,
+  .tf-seriesh,
+  .tf-givenh {
+    min-height: 36px;
+  }
+  .tf-msg.you {
+    max-width: 85%;
+  }
+  .tf-subn {
+    max-width: 55%;
+  }
+  .tf-subs {
+    display: none;
+  }
+  .tf-waits {
+    max-height: 50vh;
+  }
+  /* A card's head with buttons: the words on their own line, whole; the buttons under them. */
+  .tf-pin-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .tf-pin-bar .tf-pin-name {
+    flex-basis: calc(100% - 30px);
+    white-space: normal;
+  }
+  .tf-pin-bar .tf-pin-acts {
+    flex: 1 1 100%;
+  }
+  /* Two buttons a row; a long label wraps inside its button, never widening the card past the screen. */
+  .tf-pin-acts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tf-pin-acts .ws-btn {
+    min-height: 40px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
+  /* A confirmation ("Are you sure?") has long labels: one button a row, the whole width. */
+  .tf-pin-acts:has(> .tf-pin-sure) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tf-pin-acts:has(> .tf-pin-sure) > * {
+    grid-column: 1 / -1;
+  }
+  .tf-pin-acts .ws-btn:only-child,
+  .tf-pin-acts .ws-btn.primary:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .tf-fork {
+    padding: 6px;
+  }
+  .tf-dkgo {
+    font-size: 0;
+  }
+  .tf-dkgo::before {
+    content: "↑";
+    font-size: 14px;
+  }
+}
+
+/* The lines of a span never widen it: a long path or a call's text wraps or is cut inside its own line. */
+.tf-span > .tf-cb,
+.tf-log,
+.tf-subb,
+.tf-seriesb,
+.tf-callb,
+.tf-inline-wait,
+.tf-fork {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.tf-call,
+.tf-series,
+.tf-sub,
+.tf-given,
+.tf-callh,
+.tf-seriesh,
+.tf-givenh,
+.tf-subh {
+  min-width: 0;
+  max-width: 100%;
+}
+.tf-callh .o,
+.tf-seriesh .o,
+.tf-givenh .o {
+  flex: 1 1 auto;
 }
 
 /* ── The Terminal window of a workspace (TASK-7GGE) ── */

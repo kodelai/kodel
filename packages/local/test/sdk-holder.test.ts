@@ -16,7 +16,9 @@ import {
 import { join } from "node:path";
 import {
   type ByeMessage,
+  CALL_BODIES_DIR,
   createFrameDecoder,
+  decodeCallBody,
   decodeEvents,
   encodeEventFrame,
   encodeFrame,
@@ -137,6 +139,7 @@ const start = (
   opts: {
     prompt?: string;
     limit?: number;
+    bodiesLimit?: number;
     env?: Record<string, string>;
     input?: Partial<HolderInput>;
     sdk?: Partial<NonNullable<HolderInput["sdk"]>>;
@@ -183,6 +186,7 @@ const start = (
       flushMs: 1,
       killGraceMs: 500,
       ...(opts.limit !== undefined ? { eventsLimit: opts.limit } : {}),
+      ...(opts.bodiesLimit !== undefined ? { bodiesLimit: opts.bodiesLimit } : {}),
       ...(opts.timers !== undefined ? { timers: opts.timers } : {}),
       onSignal: (_signal, listener) => {
         signals.push(listener);
@@ -1270,5 +1274,133 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
       world.signal();
       await world.done;
     });
+  });
+});
+
+describe("the calls and subagents of an sdk session (TASK-PSJR)", () => {
+  const bodiesOf = () => {
+    const at = join(dir, CALL_BODIES_DIR);
+    return existsSync(at) ? readdirSync(at) : [];
+  };
+  const big = "y".repeat(10_000);
+  const steps = [
+    {
+      kind: "event" as const,
+      event: {
+        type: "tool.started" as const,
+        tool: "c1",
+        name: "mcp__kodel__pipeline_complete_step",
+        input: { run_id: "r_1", claim_token: "ct-plain-value-1234", nested: { api_key: "k" } },
+      },
+    },
+    {
+      kind: "event" as const,
+      event: { type: "tool.completed" as const, tool: "c1", ok: true, output: `ok ${SECRET}` },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "subagent.started" as const,
+        subagent: "c2",
+        title: "Look around",
+        prompt: "List the files",
+      },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "tool.started" as const,
+        tool: "c3",
+        name: "Read",
+        parent: "c2",
+        input: { path: big },
+      },
+    },
+    {
+      kind: "event" as const,
+      event: { type: "message.delta" as const, text: "the sub", parent: "c2" },
+    },
+    {
+      kind: "event" as const,
+      event: { type: "message.completed" as const, text: "the subagent's words", parent: "c2" },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "tool.completed" as const,
+        tool: "c3",
+        ok: true,
+        parent: "c2",
+        output: `${big}END`,
+      },
+    },
+    {
+      kind: "event" as const,
+      event: {
+        type: "subagent.completed" as const,
+        subagent: "c2",
+        status: "completed" as const,
+        result: "done",
+      },
+    },
+    { kind: "message" as const, text: "the agent's own words" },
+  ];
+
+  test("psjr_holder_keeps_inputs_outputs_bodies_and_subagents", async () => {
+    const world = start({ turns: [{ steps }] });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const feed = world.feed();
+    const [first, second] = ofType(feed, "tool.started");
+    // the input is masked (every credential field) and kept as text, never as an object
+    expect(first?.input).toBe('{"run_id":"r_1","claim_token":"•••","nested":{"api_key":"•••"}}');
+    expect(world.feedText()).not.toContain("ct-plain-value-1234");
+    // a long input is cut to its head and marked
+    expect(second).toMatchObject({ parent: "c2", truncated: true });
+    expect(Buffer.byteLength(second?.input ?? "")).toBeLessThanOrEqual(4 * 1024);
+    const [done1, done3] = ofType(feed, "tool.completed");
+    expect(done1?.output).not.toContain(SECRET);
+    expect(done3).toMatchObject({ parent: "c2", truncated: true });
+    expect(done3?.output?.endsWith("END")).toBe(true);
+    // the subagent and its words, joined by the id of its call
+    expect(ofType(feed, "subagent.started")).toMatchObject([
+      { subagent: "c2", title: "Look around", prompt: "List the files" },
+    ]);
+    expect(ofType(feed, "subagent.completed")).toMatchObject([
+      { subagent: "c2", status: "completed", result: "done" },
+    ]);
+    expect(ofType(feed, "message.completed").map((m) => [m.text, m.parent])).toEqual([
+      ["the subagent's words", "c2"],
+      ["the agent's own words", undefined],
+    ]);
+    // the bodies: one file a call, named by the id its completion carries, redacted and whole
+    expect(bodiesOf().sort()).toEqual([`${done1?.body}.json`, `${done3?.body}.json`].sort());
+    const body = decodeCallBody(
+      JSON.parse(readFileSync(join(dir, CALL_BODIES_DIR, `${done3?.body}.json`), "utf8")),
+    );
+    expect(body).toMatchObject({ ok: true, body: { tool: "c3", name: "Read" } });
+    if (body.ok) {
+      expect(body.body.output).toBe(`${big}END`);
+      expect(body.body.input).toBe(`{"path":"${big}"}`);
+    }
+    const kept = readFileSync(join(dir, CALL_BODIES_DIR, `${done1?.body}.json`), "utf8");
+    expect(kept).not.toContain(SECRET);
+    expect(kept).not.toContain("ct-plain-value-1234");
+    // the feed still reads with every line
+    expect(decodeEvents(world.feedText())).toMatchObject({ ok: true, skipped: 0 });
+    world.signal();
+    await world.done;
+  });
+
+  test("psjr_holder_stops_keeping_bodies_past_its_cap", async () => {
+    const world = start({ turns: [{ steps }] }, { bodiesLimit: 1_000 });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const done = ofType(world.feed(), "tool.completed");
+    // the first body fits, the second does not: its event has no `body`, and none is written past the cap
+    expect(done[0]?.body).toBeDefined();
+    expect(done[1]?.body).toBeUndefined();
+    expect(done[1]?.output?.endsWith("END")).toBe(true);
+    expect(bodiesOf()).toEqual([`${done[0]?.body}.json`]);
+    world.signal();
+    await world.done;
   });
 });

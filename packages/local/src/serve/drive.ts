@@ -5,8 +5,16 @@
  * not: a run started by hand on the node is the host's to drive too. It decides nothing about a run: the gates, the
  * pauses and the stops stay the person's, and the checks stay the engine's.
  */
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { NextStep } from "@kodel-ai/pipeline-core";
-import { planHostTurn } from "@kodel-ai/pipeline-core/serve";
+import {
+  DRIVE_MEMORY_VERSION,
+  decodeDriveMemory,
+  encodeDriveMemory,
+  planHostTurn,
+} from "@kodel-ai/pipeline-core/serve";
+import { readText, writeAtomic } from "../exclusive-record";
 import type { RunSummary } from "../pipeline-host";
 import type { RunMeta } from "../store";
 import { ENDED } from "./gather";
@@ -37,6 +45,39 @@ export interface DriveExecutorPort {
   finish(runId: string): Promise<void>;
 }
 
+/** Where the drive keeps the turns it gave, so a node that restarts does not give them again. */
+export interface DriveMemoryPort {
+  load(): Promise<Map<string, number>>;
+  save(given: ReadonlyMap<string, number>): Promise<void>;
+}
+
+/**
+ * The drive's memory in one file (`drive.json` in the project's folder under the node's state base). A file that
+ * cannot be read is said and read as empty: the turns of a step are then given again, as before the file was kept.
+ */
+export function fileDriveMemory(file: string): DriveMemoryPort {
+  return {
+    async load() {
+      const text = await readText(file);
+      if (text === undefined) return new Map();
+      let raw: unknown;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        throw new Error(`${file} cannot be read: not JSON`);
+      }
+      const decoded = decodeDriveMemory(raw);
+      if (!decoded.ok) throw new Error(`${file} cannot be read: ${decoded.why}`);
+      return new Map(Object.entries(decoded.memory.given));
+    },
+    async save(given) {
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      const text = encodeDriveMemory({ v: DRIVE_MEMORY_VERSION, given: Object.fromEntries(given) });
+      await writeAtomic(file, text, process.pid);
+    },
+  };
+}
+
 export interface HostDriver {
   /** One look at the runs; never throws: what went wrong is logged once per change. */
   drive(): Promise<void>;
@@ -47,12 +88,56 @@ export function createHostDriver(deps: {
   executor: DriveExecutorPort;
   log: (line: string) => void;
   now?: () => number;
+  /** Where the turns given are kept beyond the life of the node; without it, only in this process. */
+  memory?: DriveMemoryPort;
 }): HostDriver {
   const now = deps.now ?? Date.now;
   /** When each run was first seen over while its agent lived: its turn may still be ending. */
   const overSince = new Map<string, number>();
-  /** Turns given, by `turnKey`: how many for each attempt of a step. Kept for the life of the node. */
-  const given = new Map<string, number>();
+  /** Turns given, by `turnKey`: how many for each attempt of a step. Read from `memory` at the first look. */
+  let given = new Map<string, number>();
+  let loaded = deps.memory === undefined;
+  /** The memory could not be read: it is not written over (a newer kodel's file stays), and the turns live here only. */
+  let unread = false;
+  /** The last trouble with the memory, said once. */
+  let memoryProblem: string | undefined;
+  const memorySays = (why: string | undefined) => {
+    if (why !== undefined && why !== memoryProblem) deps.log(why);
+    memoryProblem = why;
+  };
+  const load = async () => {
+    if (loaded || deps.memory === undefined) return;
+    loaded = true;
+    try {
+      given = await deps.memory.load();
+      memorySays(undefined);
+    } catch (error) {
+      unread = true;
+      memorySays(
+        `the turns the host gave are not known, and are kept only until the node stops: ${messageOf(error)}`,
+      );
+    }
+  };
+  const save = async () => {
+    if (deps.memory === undefined || unread) return;
+    try {
+      await deps.memory.save(given);
+      memorySays(undefined);
+    } catch (error) {
+      memorySays(`the turns the host gave cannot be kept: ${messageOf(error)}`);
+    }
+  };
+  /** Forget the turns of a run that is over; true when there were any. */
+  const forget = (runId: string): boolean => {
+    let any = false;
+    for (const key of [...given.keys()]) {
+      if (key.startsWith(`${runId}:`)) {
+        given.delete(key);
+        any = true;
+      }
+    }
+    return any;
+  };
   /** Ended runs whose agent was let go: not read again. */
   const done = new Set<string>();
   let problem: string | undefined;
@@ -65,6 +150,7 @@ export function createHostDriver(deps: {
   };
 
   const drive = async (): Promise<void> => {
+    await load();
     let summaries: RunSummary[];
     try {
       summaries = await deps.host.runSummaries({ skip: (runId) => done.has(runId) });
@@ -90,12 +176,16 @@ export function createHostDriver(deps: {
       return;
     }
     say(undefined);
+    let changed = false;
     for (const summary of runs) {
       const runId = summary.meta.runId;
       const agent = agents.get(runId);
       if (agent?.hostDriven !== true) {
         // Not an agent the host drives (or none): an ended run is not looked at again.
-        if (ENDED.includes(summary.state?.status ?? "")) done.add(runId);
+        if (ENDED.includes(summary.state?.status ?? "")) {
+          done.add(runId);
+          if (forget(runId)) changed = true;
+        }
         continue;
       }
       const live = agent.state === "starting" || agent.state === "running";
@@ -124,7 +214,7 @@ export function createHostDriver(deps: {
           deps.log(`run ${runId} is over: its agent is let go`);
           done.add(runId);
           overSince.delete(runId);
-          for (const key of given.keys()) if (key.startsWith(`${runId}:`)) given.delete(key);
+          if (forget(runId)) changed = true;
         } else if (action.kind === "turn") {
           const taken = await deps.executor.turn({
             runId,
@@ -134,11 +224,13 @@ export function createHostDriver(deps: {
           });
           if (taken) {
             given.set(action.key, (given.get(action.key) ?? 0) + 1);
+            changed = true;
             deps.log(`run ${runId}: the agent is given step ${action.node}#${action.attempt}`);
           }
         } else if (!live && ENDED.includes(summary.state?.status ?? "")) {
           done.add(runId);
           overSince.delete(runId);
+          if (forget(runId)) changed = true;
         }
         troubles.delete(runId);
       } catch (error) {
@@ -147,6 +239,7 @@ export function createHostDriver(deps: {
         troubles.set(runId, why);
       }
     }
+    if (changed) await save();
   };
 
   return { drive };

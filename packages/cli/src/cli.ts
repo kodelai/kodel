@@ -2583,6 +2583,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           );
         },
         runFeed: async (runId) => (await loadRunFeed(feedDeps, runId))?.answer,
+        // One call of an agent of the run, whole: looked for in the run's own sessions only.
+        callBody: async (runId, body) => {
+          const read = adapter.callBody?.bind(adapter);
+          if (read === undefined) return undefined;
+          for (const record of await feedDeps.sessions.records(runId)) {
+            const found = await read(record.id, body).catch(() => undefined);
+            if (found !== undefined) return found;
+          }
+          return undefined;
+        },
         checkOutput: async (runId, node, attempt, index) => {
           const run = await h.open(runId).catch(() => undefined);
           return run ? readCheckOutput(run, node, attempt, index) : undefined;

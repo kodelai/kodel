@@ -1,11 +1,12 @@
 ## task feed: the step's card
 step work#1 running
   meta: Waiting for you · the agent stopped (hh:mm)
-  tool_call: Agent
+  subagent: List directory entries · 1
   tool_call: Bash
-  tool_call: Bash
+  note: Sleep briefly, then print a word
   response: I started the `ls` subagent and the `sleep 8; echo slept` command in th…
   response: The subagent has finished: it saw 1 entry, `greeting.txt`. The `sleep 8…
+  note: Sleep briefly, then print a word
   tool_call: Read
   response: The subagent reported 1 entry in the directory (`greeting.txt`), and th…
 ## task feed: outside the step
@@ -20,6 +21,7 @@ turns: completed, completed, completed
   note: In the background: Sleep briefly, then print a word
   message: I started the `ls` subagent and the `sleep 8; echo slept` command in th…
   turn: Turn ok · $n
+  note: Subagent: 1 entry (`greeting.txt`), counted with `ls | wc -l`.
   turn: Went on after its background work
   message: The subagent has finished: it saw 1 entry, `greeting.txt`. The `sleep 8…
   turn: Turn ok · $n
@@ -32,6 +34,7 @@ limits: seven_day
 ## manager
   turn: turn 1 started (start)
   tool: Agent: {"description":"List directory entries","prompt":"Run `ls` in th…
+  subagent: started: List directory entries
   background: local_agent started: List directory entries
   tool_done: ok: Async agent launched successfully. (This tool result is internal me…
   tool: Bash: sleep 8; echo slept
@@ -41,7 +44,9 @@ limits: seven_day
   tool_done: ok: 1 greeting.txt
   agent: I started the `ls` subagent and the `sleep 8; echo slept` command in th…
   turn_end: turn 1 ok
+  subagent: 1 entry (`greeting.txt`), counted with `ls | wc -l`.
   background: completed
+  subagent: completed: 1 entry (`greeting.txt`), counted with `ls | wc -l`.
   turn: turn 2 started (engine)
   agent: The subagent has finished: it saw 1 entry, `greeting.txt`. The `sleep 8…
   turn_end: turn 2 ok
@@ -52,4 +57,4 @@ limits: seven_day
   agent: The subagent reported 1 entry in the directory (`greeting.txt`), and th…
   turn_end: turn 3 ok
 turn state: idle (turn 3)
-idle since: event 22
+idle since: event 25

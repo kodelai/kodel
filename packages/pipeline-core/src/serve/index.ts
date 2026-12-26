@@ -5,6 +5,7 @@
  */
 export * from "./agent-stopped";
 export * from "./drive";
+export * from "./drive-memory";
 export * from "./engine-limit";
 export * from "./plan";
 export * from "./points";

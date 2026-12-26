@@ -615,6 +615,11 @@ describe("the place is never built by hand", () => {
         file: "packages/local/src/skill-proposals.ts",
         contains: 'join(base, "skills", "proposals")',
       },
+      // The throwaway project of a feed scenario (TASK-PSJR) keeps kodel's folders out of its git: a text, not a path.
+      {
+        file: "packages/testkit/src/scenarios/feed/project.ts",
+        contains: 'put(".gitignore", ".kodel/runs',
+      },
     ];
     const pathLiteral = /\.kodel\/(?:runs|proposals)\b/;
     // A string "runs" or "proposals" as an argument of join/resolve, or `/runs` in a template string.
