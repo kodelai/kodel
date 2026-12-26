@@ -5151,6 +5151,9 @@ class Machine {
       visit.phase = "agent";
       visit.answered = open.id;
       this.run(visit.node).status = "running";
+      // The asker held the step while it waited; a fork's worker reports and ends instead of waiting, so the answered
+      // step is free to be taken again now, not when the asker's hold runs out.
+      delete this.run(visit.node).claim;
       const node = this.node(visit.node);
       const begin = this.handler(node).begin(node.params, this.render);
       if (begin.needs === "agent") {

@@ -44,7 +44,7 @@ press Start. Ctrl+C stops the node.
 | `subagent` | two Task subagents inside one step |
 | `gone` | the agent's process exits in the middle of a step (once: a restarted agent finishes it) |
 | `denied` | two tools the agent's permissions refuse; the step still passes |
-| `stopped` | the agent ends its turn without handing the step in; the person's "go on" finishes it |
+| `stopped` | the agent ends its turn without handing the step in, and again after kodel's reminder; the person's "go on" finishes it |
 | `change` | the agent proposes a change of the pipeline; the run waits after the step |
 | `all` | a long demo through most of the above |
 

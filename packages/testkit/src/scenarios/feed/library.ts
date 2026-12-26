@@ -734,6 +734,11 @@ const stopped: FeedScenario = {
       },
     ],
     repeat: [
+      // Kodel wakes it on the step it left open (its turn, then a reminder): it still waits for the person.
+      {
+        match: WAKE,
+        steps: [say("The step is still open: I wait for your answer about hello() first.")],
+      },
       reply(
         say('You said: "$MESSAGE". Going on and handing the step in.'),
         drive({ impl: implementing }),
@@ -743,7 +748,8 @@ const stopped: FeedScenario = {
   },
   guide: [
     "Board: open the task and press Start.",
-    "The agent ends its turn with impl still open: the feed shows a step left without a hand-in.",
+    "The agent ends its turn with impl still open; kodel reminds it once (a mark in impl's log), and it stops again.",
+    "The feed shows a step left without a hand-in, waiting for you.",
     'Write to the agent ("go on"): it hands the step in and the run finishes.',
   ],
 };

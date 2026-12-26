@@ -494,6 +494,23 @@ describe("psjr: a fork, its steps and its workers", () => {
     expect(view.stepPrompts[`${RUN}:impl`] ?? []).not.toContain(again);
   });
 
+  test("psjr_the_hosts_reminder_kept_as_kodels_words_is_a_mark_of_the_step", () => {
+    const again = `Kodel run ${RUN}: step "impl" (attempt 1) is still open. Call pipeline_next_step.`;
+    const view = viewOf(IMPL_OPEN, [
+      [1_500, { type: "turn.started", turn: 1, origin: "start" }],
+      [2_000, { type: "message.completed", turn: 1, text: "Stopping here." }],
+      [3_000, { type: "turn.completed", turn: 1, status: "ok" }],
+      [4_000, { type: "turn.started", turn: 2, origin: "wake" }],
+      [4_000, { type: "message.kodel", turn: 2, text: again }],
+      [5_000, { type: "message.completed", turn: 2, text: "Still waiting." }],
+      [6_000, { type: "turn.completed", turn: 2, status: "ok" }],
+    ]);
+    const log = view.stepLogs[`${RUN}:impl`]?.[0] ?? [];
+    expect(
+      log.map((e) => (e.kind === "note" ? `note:${e.decision}` : `${e.kind}:${e.text}`)),
+    ).toEqual(["response:Stopping here.", "note:step_reminded", "response:Still waiting."]);
+  });
+
   test("psjr_named_step_reads_a_node_slug_or_the_node_an_answer_handed_out", () => {
     expect(namedStep(`{"run_id":"r","node_slug":"docs"}`)).toBe("docs");
     expect(namedStep(`{"node":{"slug":"review-code","attempt":2}}`)).toBe("review-code");

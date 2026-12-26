@@ -1563,7 +1563,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         // The host's turn (decision V13): only into an idle session, never queued behind a person's message
         // nor steered into a turn that runs; the host asks again at its next look.
         if (inTurn !== undefined || queue.length > 0 || !started || over) return 0;
-        beginTurn(text, "wake");
+        // Kept as kodel's words: the run's feed tells by them what the host gave (a reminder of a step left open).
+        beginTurn(text, "wake", undefined, text);
         return Buffer.byteLength(text);
       }
       const kept = files !== undefined && files.length > 0 ? files : undefined;

@@ -196,6 +196,10 @@ function markAgentStopped(
   // An agent idle while a person intervenes (in any branch of a fork) waits for that person (TASK-S8RK): it has not
   // stopped.
   if (input.state.active.some((v) => v.intervention !== undefined)) return view;
+  // Nor while a change of the pipeline waits for the person: the agent handed the step in and waits for that
+  // decision, and kodel gives it the step again once it is made.
+  const change = input.next.node.pipeline_change;
+  if (change !== undefined && change.refused === undefined) return view;
   const at = agentStoppedAt({
     live: latest.record.live,
     idleSince: idleSinceOf(latest.events),
@@ -536,6 +540,8 @@ const fieldText = (e: SessionEvent, key: string): string | undefined => {
  * the agent's MCP config gave kodel's server), codex `kodel.pipeline_*`, opencode `kodel_pipeline_*`.
  */
 const KODEL_TOOL = /^(?:mcp__kodel[a-z0-9-]*__|kodel[._])pipeline_[a-z_]+$/;
+/** The host's turn on a step its agent left open (`stepTurnText` of `serve/drive.ts`, `again`). */
+const STILL_OPEN = /^Kodel run \S+: step ".*" \(attempt \d+\) is still open\./;
 
 /** A subagent's report as a person reads it: without the engine's own tags around it (claude's tool list). */
 function cleanResult(text: string | undefined): string | undefined {
@@ -749,6 +755,13 @@ function translateSession(
           step,
         );
         if (open) open.fresh = true;
+        break;
+      }
+      case "message.kodel": {
+        // The host's reminder of a step its agent left open: a mark in that step's log. Other words of kodel (the
+        // turn of a step, card notes) are the session's own business here.
+        if (STILL_OPEN.test(e.text))
+          emit(e, 1, "note", { note: "step_reminded", text: "" }, stepFor(e));
         break;
       }
       case "message.person": {
