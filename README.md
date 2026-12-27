@@ -12,6 +12,8 @@ You describe how work is done as a pipeline: steps for the agent, checks, and th
 Kodel hands the steps out one by one and checks every result itself, so an agent cannot skip a step or claim a
 result it does not have. Everything runs on your machine, with the agent and the subscription you have.
 
+![The Kodel window: a run whose plan, code, tests and review are done waits for a person to approve it or send it back](https://raw.githubusercontent.com/kodelai/kodel/main/docs/images/window-gate.png)
+
 - **Pipelines** in YAML: agent steps, commands, reviews, human gates, forks and joins.
 - **Tasks**: a local backlog, or the tracker of a plugin; Kodel can start ready tasks in the background.
 - **One window** for all projects: what waits for you, what the agents do, the changes at a gate. It is a desktop app,
@@ -90,24 +92,10 @@ See [docs/web.md](https://github.com/kodelai/kodel/blob/main/docs/web.md) for pa
 
 ## Forks and subagents
 
-A pipeline may fork: several branches run at once and meet at a `join: all` step. How the agent works
-the steps that are open at the same time is set in the project config (`.kodel/config.yaml`):
-
-```yaml
-agents:
-  subagents: auto   # yes: one subagent (worker) per open step; no: one step after another;
-                    # auto (default): in parallel only when the agent says it can start subagents
-  max_parallel: 8   # how many steps may be worked at once (1-64); the others wait their turn
-  claim_ttl_s: 900  # how long a worker's hold on its step lasts unless it renews it (1-86400)
-```
-
-The engine still checks every step itself; a worker's hold only keeps two workers off one step.
-With `auto`, until the agent has said what it can do, the answer that hands out the open steps one by
-one tells it how: if it can start subagents, it calls `pipeline_next_step` again with
-`subagents: {can: true}` and the steps are handed out to workers; if it cannot, it carries on one step
-at a time. With `no` it is not asked. What the agent says it can do (`subagents` on `pipeline_next_step`) is kept by the
-running server only, not in the run's files: after the server restarts, the steps are handed out one
-by one until the agent says it again.
+A pipeline may fork: several branches run at once and meet at a `join: all` step
+([`examples/pipelines/fork.yaml`](https://github.com/kodelai/kodel/blob/main/examples/pipelines/fork.yaml)). An agent
+that can start subagents gives each open step to one; any other works them one after another. The settings are in
+[docs/pipelines.md](https://github.com/kodelai/kodel/blob/main/docs/pipelines.md#forks-and-subagents).
 
 ## Commands for people
 
