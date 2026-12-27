@@ -141,7 +141,9 @@ describe("TASK-WS forwards of the ports of a workspace", () => {
       `const s=require("node:http").createServer();s.listen(0,"127.0.0.1",()=>require("node:fs").writeFileSync(${JSON.stringify(`${portFile}2`)},String(s.address().port)));`,
     ]);
     try {
-      for (let i = 0; i < 100 && !(existsSync(portFile) && existsSync(`${portFile}2`)); i++) {
+      // written, not only there: a file is empty for a moment first
+      const written = (file: string) => existsSync(file) && readFileSync(file, "utf8") !== "";
+      for (let i = 0; i < 100 && !(written(portFile) && written(`${portFile}2`)); i++) {
         await new Promise((r) => setTimeout(r, 50));
       }
       const port = Number(readFileSync(portFile, "utf8"));
