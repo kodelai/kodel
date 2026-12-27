@@ -183,9 +183,10 @@ tools (`docs/mcp-roles.md`):
   without `flow`, then with it). It is the same engine and mechanism, in a new conversation told to go on with the run
   (`pipeline_next_step`), under the name of the record that ended; the run and its task are kept, and nothing is
   written to the journal. The engine's preflight is asked first, so a refusal (an engine too old, not signed in) comes
-  back in its words. A run that waits for a decision, an agent that is alive and one that ended at a wait (the decision
-  resumes it) are refused. An agent a person stopped (`kodel agent stop`, Stop agent) or a manager stopped for them
-  (`manager_stop_agent`) while its run works a step is started again too: the daemon leaves it stopped, and this
+  back in its words. A run that only waits for a decision, an agent that is alive and one that ended at a wait (the
+  decision resumes it) are refused. In a fork, an agent that left a step of one branch open while another branch waits
+  (say `ci-fix` beside a gate) is started again: that step waits for no decision. An agent a
+  person stopped (`kodel agent stop`, Stop agent) or a manager stopped for them (`manager_stop_agent`) while its run works a step is started again too: the daemon leaves it stopped, and this
   button is how the person brings it back. On a node the
   restart goes through the node's executor like any start. The card and the run's window ("The agent stopped") offer it
   beside **Cancel run**.

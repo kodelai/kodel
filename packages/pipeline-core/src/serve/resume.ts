@@ -314,6 +314,11 @@ export interface ResumeRunView {
   status: RunStatus;
   /** The run waits for a person now (a gate, a pause, a change of the pipeline). */
   waitsForPerson: boolean;
+  /**
+   * A step is open for the agent beside a wait of another branch (`workBesideWait`): an agent that ended then did not
+   * end at that wait, it left its step. Set where a person is told of the agent or restarts it.
+   */
+  workBesideWait?: boolean;
   marks?: DecisionInfo;
 }
 
@@ -408,7 +413,9 @@ function settledVerdict(
     return no("not_at_wait");
   }
   if (run.waitsForPerson) return no("waiting_person");
-  if (decision === undefined || decision.seq <= lastWait.seq) return no("undecided");
+  if (decision === undefined || decision.seq <= lastWait.seq) {
+    return no(run.workBesideWait === true ? "not_at_wait" : "undecided");
+  }
   // An agent that decided where the run is worked goes on with it itself; one that decided through a
   // manager does not, and the worker is resumed.
   if (decision.byAgent && decision.viaManager !== true) return no("agent_decided");
