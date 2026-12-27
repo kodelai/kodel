@@ -15,6 +15,7 @@ import {
 } from "@kodel-ai/pipeline-core/cards";
 import type { ComponentType } from "preact";
 import { useMemo } from "preact/hooks";
+import { AutomationCard, AutomationProposalCard } from "./automation-proposal";
 import { CardVia, GateBody } from "./card-gate";
 import { RunBody, TaskBody } from "./card-items";
 import { InboxCard, TasksCard } from "./card-lists";
@@ -81,6 +82,8 @@ export const CARD_CATALOGUE: Partial<Record<CardUri, ComponentType<CardProps>>> 
   "ui://kodel/plugin-proposal": PluginProposalCard,
   "ui://kodel/settings-proposal": SettingsProposalCard,
   "ui://kodel/skill-proposal": SkillProposalCard,
+  "ui://kodel/automation-proposal": AutomationProposalCard,
+  "ui://kodel/automation": AutomationCard,
 };
 
 /** A card line of a conversation: its card, or the quiet line when this window cannot draw it. */

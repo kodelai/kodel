@@ -16,6 +16,10 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import type {
   ArtifactKind,
+  AutomationChange,
+  AutomationFacts,
+  AutomationField,
+  AutomationProposalKind,
   AutomationRef,
   AutomationRun,
   AutomationSpec,
@@ -893,6 +897,8 @@ export interface SkillView {
   args?: string;
   /** The label of a skill of kodel's own. */
   title?: string;
+  /** It talks with a person: an automation cannot start it. */
+  with_person?: true;
 }
 
 /** A project's or the node's skill as the window's form edits it (`docs/skills.md`, "Writing a skill"). */
@@ -2508,6 +2514,8 @@ export interface ProjectSettingsView {
 
 /** One thing that waits for a person, with the project it is in (`/v1/inbox`). */
 export interface InboxView {
+  /** The same for a proposal of the whole node in each of its projects. */
+  id?: string;
   project: string;
   kind: string;
   run_id?: string;
@@ -3255,7 +3263,11 @@ export type {
 
 export type {
   ArtifactKind,
+  AutomationChange,
+  AutomationFacts,
+  AutomationField,
   AutomationLimits,
+  AutomationProposalKind,
   AutomationRun,
   AutomationSpec,
   AutomationTrigger,
@@ -3379,6 +3391,52 @@ export interface AutomationsView {
   time_zone: string;
   /** The agents of this node run in no sandbox: said before one is turned on. */
   no_sandbox?: true;
+  /** What managers proposed and nobody decided yet, newest first; the outdated ones among them. */
+  proposals: AutomationProposalView[];
+}
+
+/** What a manager proposed about an automation (`docs/automations.md`, "Proposals"). */
+export interface AutomationProposalView {
+  id: string;
+  kind: AutomationProposalKind;
+  automation: string;
+  /** The automation's name now; of a new one, as proposed. */
+  name: string;
+  /** Why, in the manager's words. */
+  reason: string;
+  projects: string[];
+  /** It concerns what works in every project of the node. */
+  node?: true;
+  /** The conversation it came from, or the MCP access of a client. */
+  by: { session?: string; access?: string };
+  proposed_at: number;
+  /** `outdated`: the automation changed or was deleted since; it can only be discarded. */
+  state: "waits" | "outdated" | "accepted" | "discarded" | "replaced";
+  /** The automation it is about was deleted. */
+  gone?: true;
+  /** Why it cannot be accepted now, though it still waits. */
+  blocked?: string;
+  /** Why a new one can only be accepted turned off. */
+  on_blocked?: string;
+  /** What the automation would do; of a delete, on or off what it does now. */
+  facts?: AutomationFacts;
+  /** What a change changes, was and becomes, while it can be accepted. */
+  changes?: AutomationChange[];
+  decision?: {
+    at: number;
+    by: string;
+    edited: AutomationField[];
+    enabled?: boolean;
+    replaced_by?: string;
+  };
+}
+
+/** One proposal for its form: the whole automation as proposed, and as it is now for a change. */
+export interface AutomationProposalDetail extends AutomationProposalView {
+  spec?: AutomationSpec;
+  was?: AutomationSpec;
+  /** The automation is on now: an accepted change works from its next start. */
+  enabled?: boolean;
 }
 
 /** The automation that created a task, beside the task's card. */

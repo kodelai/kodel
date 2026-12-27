@@ -8,7 +8,7 @@ import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeArtifact } from "@kodel-ai/local";
+import { proposeAutomation, writeArtifact } from "@kodel-ai/local";
 import type { AutomationStartDetail, AutomationView } from "@kodel-ai/node-client";
 import {
   type AutomationSpec,
@@ -43,6 +43,7 @@ const ports: AutomationPorts = {
   changes: async () => undefined,
   states: async (created) => created.map(() => undefined),
   noSandbox: () => false,
+  serves: () => true,
   project: (id) => ({ id }),
 };
 const spec: AutomationSpec = {
@@ -141,6 +142,61 @@ describe("the routes of the automations", () => {
     expect((await call("DELETE", at)).status).toBe(200);
     expect(read(await call("GET", "/v1/automations")).automations).toEqual([]);
     expect(audit.join("\n")).toContain(`deleted the automation ${made.id}`);
+  });
+
+  test("auto2_a_proposal_is_read_and_decided_by_a_paired_device_only", async () => {
+    const { call, audit } = calls();
+    const propose = async (name: string) =>
+      (
+        await proposeAutomation(
+          {
+            base,
+            now: Date.now(),
+            timeZone: "UTC",
+            project: (id) => ({ id }),
+            everyProject: true,
+          },
+          {
+            kind: "create",
+            reason: "you asked",
+            by: { session: "km-1" },
+            fields: {
+              name,
+              schedule: { repeat: "hourly" },
+              as: "worker",
+              project: "shop",
+              prompt: "look",
+              budget_start: 1,
+              budget_day: 2,
+            },
+          },
+        )
+      ).proposal.id;
+    const id = await propose("Look");
+    const at = `/v1/automation-proposals/${id}`;
+    for (const [method, path] of [
+      ["GET", at],
+      ["POST", `${at}/accept`],
+      ["POST", `${at}/discard`],
+    ] as const) {
+      expect((await call(method, path, {}, false)).status).toBe(401);
+    }
+    expect(JSON.parse(String((await call("GET", at)).body)).proposal).toMatchObject({
+      id,
+      state: "waits",
+      spec: { name: "Look" },
+    });
+    expect((await call("POST", `${at}/accept`, { enabled: true, extra: 1 })).status).toBe(400);
+    expect((await call("POST", `${at}/accept`, { enabled: true })).status).toBe(200);
+    expect((await call("POST", `${at}/accept`, { enabled: true })).status).toBe(409);
+    expect(read(await call("GET", "/v1/automations")).automations).toHaveLength(1);
+    const other = await propose("Other");
+    const discard = await call("POST", `/v1/automation-proposals/${other}/discard`);
+    expect(discard.status).toBe(200);
+    expect(read(await call("GET", "/v1/automations")).automations).toHaveLength(1);
+    expect(audit.join("\n")).toContain(id);
+    expect((await call("GET", "/v1/automation-proposals/..%2F..%2Fx")).status).toBe(404);
+    expect((await call("GET", "/v1/automation-proposals/aup_000000000000")).status).toBe(404);
   });
 
   test("auto1_a_body_or_an_id_that_is_not_one_is_refused", async () => {

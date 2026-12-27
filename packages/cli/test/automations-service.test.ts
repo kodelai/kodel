@@ -34,6 +34,7 @@ class Sessions {
   room = true;
   unknown = false;
   opening = false;
+  gone = new Set<string>();
   seq = 0;
   constructor(private readonly now: () => number) {}
 
@@ -98,6 +99,7 @@ class Sessions {
       states: async (created) => created.map(() => undefined),
       noSandbox: () => false,
       project: (id) => ({ id, uuid: `u-${id}` }),
+      serves: (run) => run.project === undefined || !this.gone.has(run.project.id),
     };
   }
 }

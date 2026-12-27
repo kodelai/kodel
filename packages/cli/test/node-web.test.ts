@@ -20,6 +20,7 @@ import {
   isWaiting,
   pickProject,
   projectToOpen,
+  waitingCount,
 } from "@kodel-ai/ui/projects";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -738,6 +739,9 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/automations/{automation}/starts/{start}/stop device",
       "POST /v1/automations/{automation}/starts/{start}/seen device",
       "GET /v1/automations/{automation}/starts/{start}/artifacts/{artifact}/content device",
+      "GET /v1/automation-proposals/{proposal} device",
+      "POST /v1/automation-proposals/{proposal}/accept device",
+      "POST /v1/automation-proposals/{proposal}/discard device",
       "GET /v1/settings/proposals device",
       "GET /v1/skills/proposals device",
       "POST /v1/skills/proposals/{proposal}/accept device",
@@ -912,6 +916,8 @@ describe("jegn the node's /v1 API", () => {
     const gate = { project: "api", kind: "gate", run_id: "r_2" };
     // Only what waits for the person is counted (the tab's badge, the page's title); the turn-on is shown apart.
     expect([serving, gate].filter(isWaiting)).toEqual([gate]);
+    const node = { ...gate, kind: "automation_proposal", id: "ev_1" };
+    expect(waitingCount([serving, gate, node, { ...node, project: "b" }])).toBe(2);
     expect(inboxText(serving)).toBe("Agents start here · the node starts and resumes agents here");
     expect(inboxText(gate)).toBe("Approve · r_2");
   });

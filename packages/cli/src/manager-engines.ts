@@ -241,7 +241,7 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
-          ...(await managerSkills(deps)),
+          ...(await managerSkills(deps, input.automation !== undefined)),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           ...(settings?.wake === false || input.automation !== undefined
             ? {}
@@ -320,7 +320,7 @@ export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef 
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
-          ...(await managerSkills(deps)),
+          ...(await managerSkills(deps, input.automation !== undefined)),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           ...(settings?.wake === false || input.automation !== undefined
@@ -418,7 +418,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           // an idle conversation frees its process; the next message continues it
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
-          ...(await managerSkills(deps)),
+          ...(await managerSkills(deps, input.automation !== undefined)),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4),
@@ -561,8 +561,12 @@ export async function managerConnectorTools(
  */
 async function managerSkills(
   deps: Pick<NodeManagersDeps, "base" | "environment">,
+  automation: boolean,
 ): Promise<{ skills?: { dir: string; personal: boolean; record?: string } }> {
-  const skills = projectSkills({ env: { ...deps.environment, KODEL_STATE_DIR: deps.base } });
+  const skills = projectSkills({
+    automation,
+    env: { ...deps.environment, KODEL_STATE_DIR: deps.base },
+  });
   if (skills === undefined) return {};
   try {
     const { dir, record } = await skills.writeSessionCatalog(

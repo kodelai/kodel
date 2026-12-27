@@ -1339,7 +1339,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
           (event) =>
             event.type === "ui.show" &&
             event.id === note.card &&
-            (note.kind === "settings"
+            ("proposal" in note
               ? cardNamesProposal(event, note.proposal)
               : cardNamesRun(event, note.run)),
         );

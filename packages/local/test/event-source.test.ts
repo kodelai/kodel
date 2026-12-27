@@ -127,6 +127,22 @@ const session = (runId: string, id: string, state: "running" | "lost" | "exited"
   ({ id, name: `kw-${runId}`, mode: "pipes", status: { state } }) as SessionListEntry;
 
 describe("vakc the event source", () => {
+  test("auto2_source_tells_once_of_a_proposal_of_an_automation", async () => {
+    let waits = [{ id: "aup_0123456789ab", title: "Digest", proposed_at: T0 }];
+    const source = createEventSource({
+      project: PROJECT,
+      host: fakeHost([]).host,
+      automationProposals: async () => waits,
+    });
+    const watch = consumer(source, "nothing");
+    expect((await watch.look()).events).toMatchObject([
+      { kind: "automation_proposal", proposal: "aup_0123456789ab", title: "Digest" },
+    ]);
+    expect((await watch.look()).events).toEqual([]);
+    waits = [];
+    expect((await watch.look()).events).toEqual([]);
+  });
+
   test("vakc_source_sees_task_approval", async () => {
     const tracker = fakeTracker();
     const source = createEventSource({

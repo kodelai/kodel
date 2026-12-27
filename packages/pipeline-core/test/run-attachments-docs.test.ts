@@ -53,12 +53,13 @@ describe("t45 the notes about attachments", () => {
   test("t45_docs_name_the_exception_to_principle_3", () => {
     const doc = read("docs/attachments.md");
     expect(doc).toContain(`\`${NOT_SCANNED}\``);
-    expect(doc).toContain("the one exception to principle 3");
+    expect(doc).toContain("one of the two exceptions to\nprinciple 3");
     // and the principle itself says so, where a reader of the principles meets it
     const principle = read("AGENTS.md")
       .split("\n")
       .find((line) => line.startsWith("3. **Redact at every write path.**"));
-    expect(principle).toContain("The one exception is an image");
+    expect(principle).toContain("an image a step keeps with the run");
+    expect(principle).toContain("an artifact of an automation that is not text");
     expect(principle).toContain(NOT_SCANNED);
     expect(principle).toContain("docs/attachments.md");
     // the limit the person accepted is stated, with the test that pins it

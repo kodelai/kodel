@@ -63,10 +63,12 @@ export function automationPorts(input: AutomationPortsInput): AutomationPorts {
   };
 
   const skillProblem = (
-    answer: { skills: { agent_name: string; version: string }[] },
+    answer: { skills: { agent_name: string; version: string; with_person?: true }[] },
     run: AutomationRun,
   ): { problem?: string; skill_hash?: string } => {
-    const skill = answer.skills.find((s) => s.agent_name === run.skill);
+    const skill = answer.skills.find(
+      (s) => s.agent_name === run.skill && s.with_person === undefined,
+    );
     return skill === undefined
       ? { problem: `There is no skill /${run.skill} for a ${run.as}.` }
       : { skill_hash: skill.version };
@@ -359,6 +361,8 @@ export function automationPorts(input: AutomationPortsInput): AutomationPorts {
     },
 
     noSandbox: () => input.sandboxMode() === "none",
+
+    serves: (run) => run.project === undefined || projectOf(run) !== undefined,
 
     project: (id) => {
       const view = input.projects().find((p) => p.id === id);

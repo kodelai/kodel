@@ -260,6 +260,7 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
       .catch((e) => {
         if (e instanceof ApiError && e.status === 404) setAutomations((old) => old ?? null);
       });
+    let proposed = "";
     const events = api.nodeEvents({
       open: () => setLive(true),
       error: () => {
@@ -296,8 +297,15 @@ export function useNodeData(options: NodeDataOptions = {}): NodeData {
           const data = JSON.parse(raw) as { managers: ManagerView[] };
           setManagers(data.managers);
         },
-        automations: (raw) =>
-          setAutomations({ view: JSON.parse(raw) as AutomationsView, at: Date.now() }),
+        automations: (raw) => {
+          const view = JSON.parse(raw) as AutomationsView;
+          setAutomations({ view, at: Date.now() });
+          // This event also tells of every start; the inbox holds only the proposals.
+          const waits = (view.proposals ?? []).map((p) => `${p.id} ${p.state}`).join();
+          if (waits === proposed) return;
+          proposed = waits;
+          refreshInbox();
+        },
       },
     });
     return () => events.close();

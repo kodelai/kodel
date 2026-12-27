@@ -18,3 +18,14 @@ export function parseAutomationRef(text: string): AutomationRef | undefined {
   return rest.length === 0 && read.success ? read.data : undefined;
 }
 export const automationRefText = (ref: AutomationRef): string => `${ref.id}/${ref.start}`;
+
+/** A proposal of a manager about an automation (`proposal.ts`). */
+export const AUTOMATION_PROPOSAL_ID = /^aup_[0-9a-f]{12}$/;
+export const AUTOMATION_PROPOSAL_KINDS = [
+  "create",
+  "change",
+  "delete",
+  "enable",
+  "disable",
+] as const;
+export type AutomationProposalKind = (typeof AUTOMATION_PROPOSAL_KINDS)[number];

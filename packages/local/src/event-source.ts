@@ -218,6 +218,10 @@ export interface EventSourceDeps {
   settingsProposals?: () => Promise<
     readonly { id: string; title: string; scope: string; project?: string; proposed_at: number }[]
   >;
+  /** The proposals of automations that wait for the person, of this project and of the node's: listed the same way. */
+  automationProposals?: () => Promise<
+    readonly { id: string; title: string; proposed_at: number }[]
+  >;
 }
 
 /** A fact a look saw and does not vouch for yet. The inbox lists it; a watch waits. */
@@ -732,6 +736,18 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
             ...(p.project === undefined ? {} : { project: p.project }),
             command:
               "the person accepts or discards it in kodel's window: its card, or Settings › Proposals",
+            at: iso(p.proposed_at),
+            part: "runs",
+          });
+        }
+        for (const p of (await deps.automationProposals?.().catch(() => undefined)) ?? []) {
+          proposals.facts.push({
+            kind: "automation_proposal",
+            id: factId("automation_proposal", monitorKey.automation_proposal(p.id), facts),
+            proposal: p.id,
+            title: p.title,
+            command:
+              "the person accepts or discards it in kodel's window: its card, or Automations",
             at: iso(p.proposed_at),
             part: "runs",
           });

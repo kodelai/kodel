@@ -609,6 +609,11 @@ describe("the place is never built by hand", () => {
         file: "packages/local/src/settings/records-file.ts",
         contains: 'join(folder(base), "proposals")',
       },
+      // The node's proposals of automations (docs/automations.md): its own folder under the state base.
+      {
+        file: "packages/local/src/automations/proposals.ts",
+        contains: 'join(automationsDir(base), "proposals")',
+      },
       // The skills agents proposed (docs/skills.md): addresses of the node's API and its folder under the state base.
       { file: "packages/node-client/src/client.ts", contains: "/v1/skills/proposals/" },
       {

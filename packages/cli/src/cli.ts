@@ -2932,6 +2932,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       },
       // Read and proposed here; only the node's own process writes a setting (TASK-9W9E).
       settings: (await import("./settings-node")).nodeSettingsService({ base }),
+      // The same here: a proposal is kept, and only the node changes an automation when a person accepted it.
+      automations: {
+        base,
+        now: Date.now,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        skills: async (as, project) => {
+          const root =
+            project === undefined
+              ? undefined
+              : (await readRegistry(base)).projects.find((p) => p.id === project)?.path;
+          const skills = projectSkills({
+            automation: true,
+            // A manager is given the node's skills and kodel's, whatever project it looks after.
+            ...(root === undefined || as === "manager" ? {} : { root }),
+            env: { ...(env.environment ?? process.env), KODEL_STATE_DIR: base },
+          });
+          return (await skills?.catalog(as))?.skills.map((s) => s.agent_name);
+        },
+      },
     };
   }
 

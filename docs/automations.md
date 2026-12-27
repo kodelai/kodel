@@ -5,7 +5,7 @@ manager, by a schedule or by Run now. Each start ends with one line of result, m
 in a history. The node keeps and starts them; the Automations page of the window is where a person makes them.
 
 What an automation starts is told to an agent nobody watches, so every one is made and changed by a person: no agent
-tool creates, changes, starts or stops one.
+tool creates, changes, starts or stops one. A manager may propose, and the person decides ("Proposals", below).
 
 ## What it says
 
@@ -73,6 +73,51 @@ the first look after the start.
 **Deleting** takes it from the list. Its history and artifacts stay on the disk of the node (`automations/<id>/` in the
 state base), and no screen shows them. One that works must be stopped first.
 
+## Proposals
+
+The node's manager proposes to create, change, delete, turn on or turn off an automation; nothing happens until the
+person accepts it in the window. **Ask the manager** on the Automations page starts a message to it with
+`/kodel-automation`, kodel's skill for that conversation (`docs/skills.md`).
+
+| Tool of the manager | What it does |
+| --- | --- |
+| `automation_docs` | says what an automation is made of and the rules of a proposal |
+| `automation_list`, `automation_get` | read the automations, their last starts and what is proposed; secrets in a prompt read as `[REDACTED]` |
+| `automation_check` | reads fields as a proposal would, says the next starts and what is wrong; keeps nothing |
+| `automation_propose_change` | keeps a proposal and shows its card |
+| `show_automation_proposal`, `show_automation` | the cards: a proposal again; an automation with Run now, which the person presses |
+
+**What a proposal holds.** Its kind, the reason (shown as the manager's words) and, for a change, only the fields that
+change, with the revision they were read from: the rest stays as the person has it. It has one trigger, a schedule,
+whose id the node sets. A text with a secret, with `[REDACTED]`, or with characters a reader does not see (zero width,
+a change of the direction of writing) is refused, so the person reads what the agent will be told.
+
+**Deciding.** The card says when, what, who and the budget as the node reads them. Review opens the form of the
+Automations page with the proposed values; a changed field is marked, and its old value is behind the mark. The person
+may correct anything there. What is kept is what the form held, and the record says which fields they corrected. A new
+one is accepted on or off. Deleting and turning on or off need no form. Accepting twice makes one automation.
+
+| What happened meanwhile | The proposal |
+| --- | --- |
+| the automation changed, or another proposal about it was accepted | outdated: only Discard is left |
+| it was deleted | outdated |
+| it works now | a change is accepted and holds from the next start; deleting waits until it is stopped |
+| it is already on, or off | the same cannot be accepted |
+| the time of a `once` passed | a new one can be accepted off; turning on cannot be accepted |
+| the project left the node | cannot be accepted |
+| the same conversation proposed again for the same automation | replaced, with a link to the newer one |
+
+A new automation has no id to be replaced by: the manager names the proposal it replaces (`replaces`), its own only.
+At most 20 proposals wait, 5 of them from clients of MCP access. A decided one is kept a week, at most 50.
+
+**Where it waits.** In the conversation, on the Automations page, in Waiting for you, in Settings › Proposals, and in
+the manager's inbox (`automation_proposal`). Deleting the conversation leaves it in the others.
+
+**Who may propose.** A manager the person talks to. A worker, and a manager an automation started, have neither these
+tools nor the skill: an automation cannot make another. A client of MCP access (`docs/mcp-roles.md`) reads with the
+group `see` and proposes with `propose`, only for automations of the projects its token sees, before and after the
+change; one of the whole node needs a token that sees every project. The cards are shown only in kodel's window.
+
 ## Budgets
 
 They stop the next turn and the next start, never the turn that runs: an engine says what a turn cost when it ends. The
@@ -110,7 +155,7 @@ and names a type only for pictures and videos.
 ## What its agent may do
 
 A worker has what a session started by hand has. A manager has one fixed set, whatever `decisions.agent` of a project
-says: it reads, works with tasks and proposes (pipelines, skills, plugins, settings). No tool of it starts, stops,
+says: it reads, works with tasks and proposes (pipelines, skills, plugins, settings, never an automation). No tool of it starts, stops,
 decides or executes, and one that looks after a project sees no other. Both get the four tools of a start
 (`docs/mcp-roles.md`, "A session of an automation").
 
@@ -133,10 +178,13 @@ In the state base, under `automations/<id>/`:
 | `starts/<start>/end.json` | the end, made exclusively: whoever makes it first has ended the start | the session's server or the node |
 | `starts/<start>/artifacts.jsonl`, `artifacts/`, `created.jsonl` | the files, their versions, what was created | the session's server |
 
+A proposal is `automations/proposals/<proposal>.json`, written by the manager's server when it is proposed and by the node
+when it is decided. The server never writes an automation.
+
 Each has a `v` and a codec in `@kodel-ai/pipeline-core/automations`, with fixtures in `fixtures/formats/`. The routes are
 in `docs/web.md`, "Automations".
 
 ## Not there yet
 
-Automations proposed by a manager, a pipeline as what is started, starts by kodel's own events, by an API call and by
+A pipeline as what is started, starts by kodel's own events, by an API call and by
 plugins, access profiles, sending a result outside, cron expressions, downloading all files at once.

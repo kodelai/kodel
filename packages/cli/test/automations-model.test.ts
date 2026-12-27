@@ -1,6 +1,10 @@
 /** What the screens of automations say and check (`docs/automations.md`): the list, the words of a start, the form. */
 import { expect, test } from "bun:test";
-import type { AutomationStartView, AutomationView } from "@kodel-ai/node-client";
+import type {
+  AutomationProposalView,
+  AutomationStartView,
+  AutomationView,
+} from "@kodel-ai/node-client";
 import { automationOnProblem } from "@kodel-ai/pipeline-core/automations";
 import {
   type AutomationDraft,
@@ -11,8 +15,10 @@ import {
   blankDraft,
   comingOf,
   costWords,
+  draftChanges,
   draftOfSpec,
   draftProblem,
+  fieldMark,
   groupsOf,
   isPage,
   lineOf,
@@ -21,10 +27,13 @@ import {
   monthWords,
   nextWords,
   pastWords,
+  proposalBadge,
+  proposalWords,
   runsOnOf,
   runsOnWords,
   sameDraft,
   specOfDraft,
+  wordDiff,
   workWords,
 } from "@kodel-ai/ui/automations-model";
 import {
@@ -106,6 +115,107 @@ test("auto1_window_addresses_open_their_panel_or_place", () => {
     expect("route" in target && hashOf(target.route)).toBe(hash);
   }
   expect(targetOf("#/automation-form/a-1/s-2")).toEqual({ route: { kind: "home" } });
+});
+
+const proposal = (over: Partial<AutomationProposalView>): AutomationProposalView => ({
+  id: "aup_0123456789ab",
+  kind: "create",
+  automation: "a-9",
+  name: "Digest",
+  reason: "you asked",
+  projects: ["kodel"],
+  by: { session: "km-1" },
+  proposed_at: NOW,
+  state: "waits",
+  ...over,
+});
+
+test("auto2_window_a_proposal_has_an_address_and_waits_in_its_projects", () => {
+  expect(windowOf(targetOf(automationFormHash("aup_0123456789ab")))).toEqual({
+    kind: "automation-form",
+    id: "aup_0123456789ab",
+  });
+  const list = [
+    proposal({ id: "aup_1", proposed_at: 2 }),
+    proposal({ id: "aup_2", projects: ["web"], proposed_at: 1 }),
+    proposal({ id: "aup_3", projects: [], node: true, proposed_at: 3 }),
+  ];
+  expect(groupsOf([], { all: true }, list).proposals.map((p) => p.id)).toEqual([
+    "aup_2",
+    "aup_1",
+    "aup_3",
+  ]);
+  expect(groupsOf([], { all: false, project: "kodel" }, list).proposals.map((p) => p.id)).toEqual([
+    "aup_1",
+    "aup_3",
+  ]);
+});
+
+test("auto2_window_a_proposal_says_what_it_is_and_what_became_of_it", () => {
+  expect(proposalWords(proposal({}))).toBe("New, proposed by the manager");
+  expect(proposalWords(proposal({ kind: "change", by: { access: "mcp" } }))).toBe(
+    "Change proposed by an MCP client",
+  );
+  expect(proposalWords(proposal({ state: "outdated", gone: true }))).toContain("gone");
+  const decided = { at: NOW, by: "device d", edited: [] };
+  expect(
+    proposalBadge(proposal({ state: "accepted", decision: { ...decided, enabled: true } })).text,
+  ).toBe("Accepted, on");
+  expect(
+    proposalBadge(proposal({ state: "accepted", decision: { ...decided, enabled: false } })).text,
+  ).toBe("Accepted, off");
+  expect(proposalBadge(proposal({ kind: "delete", state: "accepted" })).text).toBe("Accepted");
+});
+
+test("auto2_window_a_changed_field_is_marked_until_the_person_changes_it", () => {
+  const was = filled({ repeat: "daily", time: "09:00", budgetDay: "6.00" });
+  const proposed = { ...was, repeat: "weekly" as const, days: ["fri" as const], time: "08:00" };
+  expect(fieldMark(was, proposed, proposed, "time")).toEqual({ on: true, was: "09:00" });
+  // A daily one has no days: nothing is said to have been Monday.
+  expect(fieldMark(was, proposed, proposed, "days")).toEqual({ on: true, was: "None" });
+  expect(fieldMark(was, proposed, proposed, "budgetDay")).toBeUndefined();
+  expect(fieldMark(was, proposed, { ...proposed, budgetDay: "1" }, "budgetDay")).toBeUndefined();
+  expect(fieldMark(was, proposed, { ...proposed, time: "07:00" }, "time")).toEqual({
+    on: false,
+    was: "09:00",
+    proposed: "08:00",
+  });
+});
+
+test("auto2_window_what_changes_follows_the_form", () => {
+  const was = specOfDraft(filled());
+  const d = draftOfSpec(was, MOSCOW);
+  expect(draftChanges(was, d)).toEqual([]);
+  expect(draftChanges(was, { ...d, budgetDay: "3" })).toEqual([
+    { field: "budget_day", was: "$6.00", becomes: "$3.00" },
+  ]);
+  expect(draftChanges(was, { ...d, budgetDay: "x" })).toEqual([
+    { field: "budget_day", was: "$6.00" },
+  ]);
+});
+
+test("auto2_window_a_text_is_compared_by_words", () => {
+  const from = "Say what failed, then stop.";
+  const to = "Say in five lines what failed, then stop.";
+  const parts = wordDiff(from, to);
+  expect(
+    parts
+      .filter((p) => p.kind !== "ins")
+      .map((p) => p.text)
+      .join(""),
+  ).toBe(from);
+  expect(
+    parts
+      .filter((p) => p.kind !== "del")
+      .map((p) => p.text)
+      .join(""),
+  ).toBe(to);
+  expect(parts.filter((p) => p.kind === "del")).toEqual([]);
+  expect(wordDiff("", "new")).toEqual([{ kind: "ins", text: "new" }]);
+  // A long text is compared in time, and still whole.
+  const long = Array.from({ length: 4000 }, (_, i) => `w${i}`).join(" ");
+  const other = Array.from({ length: 4000 }, (_, i) => `x${i}`).join(" ");
+  expect(wordDiff(long, other).map((p) => p.kind)).toEqual(["del", "ins"]);
 });
 
 test("auto1_window_times_are_said_in_the_zone_of_the_automation", () => {

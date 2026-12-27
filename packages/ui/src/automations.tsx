@@ -19,6 +19,7 @@ import {
   useAutomationRead,
   useStart,
 } from "./automation-parts";
+import { ProposalPanel, ProposalRow } from "./automation-proposal";
 import {
   artifactHash,
   automationFormHash,
@@ -26,6 +27,7 @@ import {
   badgeOf,
   costWords,
   groupsOf,
+  isProposalId,
   isShown,
   KIND_WORDS,
   leftWords,
@@ -37,6 +39,7 @@ import {
   moneyWords,
   monthWords,
   nextWords,
+  PROPOSAL_TITLES,
   pastWords,
   pausedWords,
   runsOnOf,
@@ -49,6 +52,8 @@ import {
   zoneOf,
 } from "./automations-model";
 import { useClient } from "./context";
+import { readDraft } from "./draft-store";
+import { COMPOSER_DRAFT, openComposer } from "./home";
 import { Icon, type IconName } from "./icons";
 import type { NodeData } from "./node-data";
 import { openSkillProposal } from "./skill-proposal";
@@ -72,8 +77,12 @@ export const freshAutomations = (data: NodeData, filter: ProjectFilter): number 
 /** The words of a panel of an automation, for its tab. */
 export function automationTitle(data: NodeData, ref: WinRef): string {
   const [id = "", start] = ref.id.split("/");
-  if (ref.kind === "automation-form") return id === "new" ? "New automation" : "Edit automation";
   const view = data.automations?.view;
+  if (isProposalId(id)) {
+    const kind = view?.proposals.find((p) => p.id === id)?.kind;
+    return kind === undefined ? "Proposal" : PROPOSAL_TITLES[kind];
+  }
+  if (ref.kind === "automation-form") return id === "new" ? "New automation" : "Edit automation";
   const automation = view?.automations.find((a) => a.id === id);
   if (ref.kind === "automation" || start === undefined) return automation?.name ?? "Automation";
   const at = automation?.recent.find((s) => s.id === start);
@@ -153,6 +162,29 @@ function StateBadge(props: { automation: AutomationView }) {
   return badge === undefined ? null : <span class={`au-badge ${badge.tone}`}>{badge.text}</span>;
 }
 
+/** Goes to the start of a conversation with the manager, its words begun: the person says the rest there. */
+function AskButton(props: { data: NodeData; about?: AutomationView }) {
+  const { about } = props;
+  // A node with no manager sessions has nobody to ask.
+  if (props.data.managers === null) return null;
+  const ask = () => {
+    const words = about === undefined ? "" : `Why does "${about.name}" (${about.id}) fail? `;
+    // What was typed there before is not lost.
+    const old = (readDraft<string>(COMPOSER_DRAFT) ?? "").replace(/^\/kodel-automation\s*/, "");
+    openComposer(`/kodel-automation ${old.includes(words) ? "" : words}${old}`);
+  };
+  return (
+    <button
+      type="button"
+      class="ws-btn"
+      id={about === undefined ? "ws-automation-ask" : "ws-automation-ask-why"}
+      onClick={ask}
+    >
+      Ask the manager
+    </button>
+  );
+}
+
 // ── the list ────────────────────────────────────────────────────────────────
 
 function Row(props: { automation: AutomationView; data: NodeData }) {
@@ -196,13 +228,20 @@ export function AutomationsScreen(props: { data: NodeData; filter: ProjectFilter
       <h1>Automations</h1>
       <span class="ws-sp" />
       {got ? (
-        <a class="ws-btn primary" id="ws-automation-new" href={automationFormHash()}>
-          New automation
-        </a>
+        <>
+          <AskButton data={data} />
+          <a class="ws-btn primary" id="ws-automation-new" href={automationFormHash()}>
+            New automation
+          </a>
+        </>
       ) : null}
     </header>
   );
-  const { waiting, groups } = groupsOf(got?.view.automations ?? [], props.filter);
+  const { waiting, proposals, groups } = groupsOf(
+    got?.view.automations ?? [],
+    props.filter,
+    got?.view.proposals,
+  );
   const problems = got?.view.problems ?? [];
   return (
     <div class="ws-view au" id="ws-automations-view">
@@ -225,7 +264,7 @@ export function AutomationsScreen(props: { data: NodeData; filter: ProjectFilter
           </div>
         ) : got === null ? (
           <p class="ws-soon">This node has no automations.</p>
-        ) : groups.length === 0 && problems.length === 0 ? (
+        ) : groups.length + proposals.length + problems.length === 0 ? (
           <div class="au-empty" id="ws-automations-empty">
             <h2>No automations yet</h2>
             <p>Work kodel starts by itself, on a schedule.</p>
@@ -235,10 +274,13 @@ export function AutomationsScreen(props: { data: NodeData; filter: ProjectFilter
           </div>
         ) : (
           <div class="au-col">
-            {waiting.length + problems.length > 0 ? (
+            {waiting.length + proposals.length + problems.length > 0 ? (
               <section id="ws-automations-waiting">
                 <h2 class="au-h">Waiting for you</h2>
                 <div class="au-group wants">
+                  {proposals.map((p) => (
+                    <ProposalRow key={p.id} proposal={p} />
+                  ))}
                   {waiting.map((w) => (
                     <div class="au-todo" key={w.automation.id}>
                       <StartMark mark={w.start === undefined ? "failed" : "no_result"} />
@@ -303,7 +345,11 @@ export function AutomationPanel(props: { at: WinRef; data: NodeData }) {
   const [id = "", start = ""] = at.id.split("/");
   switch (at.kind) {
     case "automation-form":
-      return <AutomationForm id={id} data={data} />;
+      return isProposalId(id) ? (
+        <ProposalPanel id={id} data={data} />
+      ) : (
+        <AutomationForm id={id} data={data} />
+      );
     case "automation-start":
       return <StartPanel id={id} start={start} data={data} />;
     default:
@@ -416,13 +462,14 @@ function OnePanel(props: { id: string; data: NodeData }) {
           <div class="au-notice bad" id="ws-automation-paused">
             <b>{pausedWords(a.paused.failures)}</b>
             <p>Open the last session to see why, change the automation, then turn it on again.</p>
-            {last?.session === undefined ? null : (
-              <div class="au-acts">
+            <div class="au-acts">
+              {last?.session === undefined ? null : (
                 <a class="ws-btn" href={sessionHash(last.session)}>
                   Open last session
                 </a>
-              </div>
-            )}
+              )}
+              <AskButton data={data} about={a} />
+            </div>
           </div>
         ) : null}
         {blocked ? (

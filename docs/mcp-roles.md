@@ -307,6 +307,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | `pipeline_change` | yes | a change of a run's pipeline waits to be accepted |
 | `proposal` | yes | a pipeline proposed outside a run waits to be accepted |
 | `settings_proposal` | yes | a change of settings a manager proposed waits to be accepted or discarded (`docs/settings.md`); one of the node is listed in each of its projects, with the same id |
+| `automation_proposal` | yes | a new automation, or a change of one, a manager proposed waits to be accepted or discarded (`docs/automations.md`); one of the whole node is listed in each of its projects, with the same id |
 | `unreadable` (`modified`, `newer_format`, `cannot_read`) | yes | a run stands until the person accepts the changed state or upgrades kodel |
 | `task_approval` | yes | a task an agent made or changed, which the daemon does not start without `kodel task approve` |
 | `task_open` | yes | a run ended, its task is open and the project asks the person to close it |
@@ -381,6 +382,7 @@ with a new cursor version.
 | `pipeline_change` | run id; hash of the change; the number of the journal line that proposed it (empty for a file edited by hand) |
 | `proposal` | name; time it was proposed |
 | `settings_proposal` | id of the proposal (`sp_…`) |
+| `automation_proposal` | id of the proposal (`aup_…`) |
 | `unreadable` | run id; reason; hash of the raw state file (empty when there is none) |
 | `task_approval` | task key; time of the agent's last edit, else of its creation by an agent |
 | `task_open` | run id; task key |
@@ -556,6 +558,10 @@ The settings (TASK-9W9E, `docs/settings.md`): the node manager's tools `settings
 `settings_propose_change`, the card `show_settings_proposal`, the inbox kind `settings_proposal`, and the codes
 `SETTINGS_CHANGED`, `SETTINGS_INVALID`, `SETTINGS_WRITE_FAILED`, `SETTINGS_NOT_ON_NODE` and `NOTHING_TO_CHANGE`.
 
+The automations (`docs/automations.md`, "Proposals"): the node manager's tools `automation_docs`, `automation_list`,
+`automation_get`, `automation_check` and `automation_propose_change`, the cards `show_automation_proposal` and
+`show_automation`, and the inbox kind `automation_proposal`.
+
 ## Limits
 
 - The descriptions of the tools follow the role and the flags. A single tool removed with `mcp.roles` is not
@@ -596,6 +602,11 @@ differences are meant:
   lines out, types a credential the agent never sees, and accepts or discards it; it takes no credential's value and
   needs no right of a project, since it applies nothing. No tool applies a setting. Over HTTP the three need a token
   that sees every project for the node's settings, and `settings_propose_change` the group `propose`;
+- `automation_docs`, `automation_list`, `automation_get` and `automation_check` read the node's automations and check
+  fields (the group `see`); `automation_propose_change` keeps a proposal of an automation and shows it as a card (the
+  group `propose`; `docs/automations.md`, "Proposals"). They need no right of a project: no tool makes, changes or starts
+  an automation. Over HTTP a token sees and proposes only those of its projects. A manager an automation started is
+  not served them;
 - the acting tools are always listed, and every call is checked against `decisions.agent` **as committed** in that project
   (the manager project server reads the working copy once, at its start); a project whose config is not in git gives the
   manager no rights; the refusal names the project and the key;

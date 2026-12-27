@@ -171,6 +171,8 @@ export const monitorKey = {
   proposal: (id: string): KeyPart[] => [id],
   /** A proposal of settings a manager made (TASK-9W9E): its id is new each time. */
   settings_proposal: (id: string): KeyPart[] => [id],
+  /** A proposal of an automation a manager made: its id is new each time. */
+  automation_proposal: (id: string): KeyPart[] => [id],
   /** `stateHash`: of the raw state file; absent when there is no file. */
   unreadable: (runId: string, problem: string, stateHash?: string): KeyPart[] => [
     runId,

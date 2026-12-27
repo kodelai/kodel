@@ -11,20 +11,27 @@ import {
   artifactFiles,
   claimEnd,
   createStart,
+  listAutomationProposals,
   newAutomationId,
+  proposalIsOutdated,
   readArtifactVersions,
+  readAutomationProposal,
   readAutomations,
   readCreated,
   readCursor,
   readEnd,
   readStarts,
+  withAutomationProposals,
   writeAutomation,
+  writeAutomationProposal,
   writeCursor,
   writeStart,
 } from "@kodel-ai/local";
 import type {
   AutomationCreatedView,
   AutomationDetail,
+  AutomationProposalDetail,
+  AutomationProposalView,
   AutomationSessionRef,
   AutomationStartDetail,
   AutomationStartView,
@@ -37,10 +44,14 @@ import {
   AUTOMATION_VERSION,
   type Automation,
   type AutomationCreated,
+  type AutomationProposal,
   type AutomationRef,
   type AutomationRun,
   type AutomationSpec,
   type AutomationStart,
+  applyAutomationFields,
+  automationChanges,
+  automationFacts,
   automationOnProblem,
   automationProblem,
   automationZone,
@@ -55,8 +66,11 @@ import {
   readTrigger,
   START_VERSION,
   type StartEnd,
+  shortAutomationChanges,
   specOf,
   startIsOpen,
+  timeHasPassed,
+  triggerWords,
   turnsOf,
 } from "@kodel-ai/pipeline-core/automations";
 
@@ -126,6 +140,8 @@ export interface AutomationPorts {
   noSandbox(): boolean;
   /** The project as the node has it now, its lasting id included. */
   project(id: string): { id: string; uuid?: string };
+  /** Whether the node still has the project a run names, whatever state it is in. */
+  serves(run: AutomationRun): boolean;
 }
 
 export interface AutomationsDeps {
@@ -156,7 +172,19 @@ export interface AutomationsService {
   change(id: string, rev: number, spec: AutomationSpec, who: string): Promise<AutomationView>;
   enable(id: string, on: boolean, who: string): Promise<AutomationView>;
   remove(id: string, who: string): Promise<void>;
-  run(id: string, args?: string): Promise<AutomationStartView>;
+  /** With `rev`, the one the person was shown: another one now refuses. */
+  run(id: string, args?: string, rev?: number): Promise<AutomationStartView>;
+  proposal(id: string): Promise<AutomationProposalDetail>;
+  /**
+   * Apply a proposal and record the decision, one step for whoever looks: `spec` is what was in the person's form,
+   * `enabled` whether a new one is turned on with it.
+   */
+  accept(
+    id: string,
+    input: { spec?: AutomationSpec; enabled?: boolean },
+    who: string,
+  ): Promise<AutomationProposalDetail>;
+  discard(id: string, who: string): Promise<AutomationProposalDetail>;
   start(id: string, start: string): Promise<AutomationStartDetail>;
   stop(id: string, start: string): Promise<void>;
   seen(id: string, start: string): Promise<void>;
@@ -196,6 +224,10 @@ const startedSince = (k: Kept, from: number) =>
 const money = (usd: number): string => `$${usd.toFixed(2)}`;
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+const TIME_PASSED = "This time has passed";
+const WORKS_NOW = "It works now: stop it first.";
+const GONE = "The automation was deleted.";
 
 export async function createAutomations(deps: AutomationsDeps): Promise<AutomationsService> {
   const { base, ports, now } = deps;
@@ -793,10 +825,7 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
       enabled: automation.enabled,
       ...(automation.paused === undefined ? {} : { paused: automation.paused }),
       ...(problem === undefined ? {} : { problem }),
-      when: automation.on.map((t) => {
-        const read = readTrigger(t);
-        return read.ok ? read.words : t.trigger;
-      }),
+      when: triggerWords(automation.on),
       time_zone: zone,
       ...(next === undefined ? {} : { next_at: next }),
       ...(spent ? { budget_reached: true as const } : {}),
@@ -841,6 +870,304 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
       ? spec
       : { ...spec, run: { ...spec.run, project: ports.project(spec.run.project.id) } };
 
+  // ── the four changes of a definition, each inside the automation's lane
+
+  const make = async (
+    id: string,
+    spec: AutomationSpec,
+    enabled: boolean,
+    who: string,
+  ): Promise<Kept> => {
+    checkSpec(spec, enabled);
+    const at = now();
+    const automation: Automation = {
+      v: AUTOMATION_VERSION,
+      ...pinned(spec),
+      id,
+      rev: 1,
+      enabled,
+      ...(enabled ? { enabled_at: at } : {}),
+      created_at: at,
+      changed_at: at,
+      changed_by: who,
+    };
+    const k: Kept = {
+      automation,
+      until: {},
+      starts: [],
+      created: new Map(),
+      artifacts: new Map(),
+    };
+    await writeAutomation(base, automation);
+    await fromNow(k, spec.on);
+    kept.set(id, k);
+    changed();
+    return k;
+  };
+
+  const change = async (
+    id: string,
+    rev: number,
+    spec: AutomationSpec,
+    who: string,
+  ): Promise<Kept> => {
+    const k = find(id);
+    const old = k.automation;
+    if (old.rev !== rev) {
+      throw new AutomationsError("conflict", "The automation changed since you opened it.");
+    }
+    checkSpec(spec, old.enabled);
+    const moved = spec.on.filter((t) => {
+      const was = old.on.find((o) => o.id === t.id);
+      return was === undefined || JSON.stringify(was) !== JSON.stringify(t);
+    });
+    await save(k, {
+      ...old,
+      ...pinned(spec),
+      rev: old.rev + 1,
+      changed_at: now(),
+      changed_by: who,
+    });
+    await fromNow(k, moved);
+    delete k.problem;
+    return k;
+  };
+
+  const enable = async (id: string, on: boolean, who: string): Promise<Kept> => {
+    const k = find(id);
+    const old = k.automation;
+    if (old.enabled === on) return k;
+    // One that cannot start now is turned on all the same: the list says so, and it starts once that is fixed.
+    if (on) checkSpec(specOf(old), true);
+    // Before it is on: a node killed between the two makes up nothing of the time it was off.
+    if (on) await fromNow(k, old.on);
+    const { paused: _paused, ...rest } = old;
+    await save(k, {
+      ...(on ? rest : old),
+      enabled: on,
+      ...(on ? { enabled_at: now() } : {}),
+      changed_at: now(),
+      changed_by: who,
+    });
+    return k;
+  };
+
+  const worksNow = (k: Kept): boolean =>
+    k.starts.some((s) => s.state === "running" || s.state === "starting");
+  const remove = async (id: string, who: string): Promise<void> => {
+    const k = find(id);
+    if (worksNow(k)) throw new AutomationsError("refused", WORKS_NOW);
+    for (const start of k.starts.filter((s) => s.state === "queued")) {
+      await close(k, start, { outcome: "skipped", reason: "The automation was deleted." });
+    }
+    await save(k, {
+      ...k.automation,
+      enabled: false,
+      deleted_at: now(),
+      changed_at: now(),
+      changed_by: who,
+    });
+  };
+
+  // ── what managers proposed
+
+  const aboutOf = (p: AutomationProposal): Kept | undefined => {
+    const k = kept.get(p.automation);
+    return k === undefined || k.automation.deleted_at !== undefined ? undefined : k;
+  };
+  const isOutdated = (p: AutomationProposal): boolean => {
+    const k = aboutOf(p);
+    return proposalIsOutdated(p, k === undefined ? [] : [k.automation]);
+  };
+
+  /** The automation as this proposal makes it; what is not in a change is the automation's own. */
+  const proposedSpec = (p: AutomationProposal): AutomationSpec => {
+    if (p.spec !== undefined) return p.spec;
+    const k = aboutOf(p);
+    if (k === undefined) throw new AutomationsError("conflict", GONE);
+    if (p.fields === undefined) return specOf(k.automation);
+    const made = applyAutomationFields(specOf(k.automation), p.fields, deps.timeZone, (id) =>
+      ports.project(id),
+    );
+    if (!made.ok) throw new AutomationsError("bad_request", made.why);
+    return made.spec;
+  };
+
+  /** Why it cannot be accepted as it stands now, by the state of the automation: its `rev` does not say these. */
+  const blockedOf = (p: AutomationProposal, spec: AutomationSpec): string | undefined => {
+    if (!ports.serves(spec.run)) {
+      return `The project ${spec.run.project?.id ?? ""} is not on this node.`;
+    }
+    const k = aboutOf(p);
+    if (k === undefined) return undefined;
+    switch (p.kind) {
+      case "enable":
+        if (k.automation.enabled) return "Already on";
+        return timeHasPassed(spec, now()) ? TIME_PASSED : automationOnProblem(spec);
+      case "disable":
+        return k.automation.enabled ? undefined : "Already off";
+      case "delete":
+        return worksNow(k) ? WORKS_NOW : undefined;
+      default:
+        return undefined;
+    }
+  };
+
+  const proposalView = (p: AutomationProposal): AutomationProposalView => {
+    const k = aboutOf(p);
+    const outdated = p.decision === undefined && isOutdated(p);
+    const open = p.decision === undefined && !outdated;
+    let spec = p.spec;
+    let unread: string | undefined;
+    try {
+      if (open) spec = proposedSpec(p);
+    } catch (error) {
+      unread = messageOf(error);
+    }
+    const blocked = open ? (unread ?? (spec && blockedOf(p, spec))) : undefined;
+    const { decision } = p;
+    return {
+      id: p.id,
+      kind: p.kind,
+      automation: p.automation,
+      name: p.kind === "create" ? p.name : (k?.automation.name ?? p.name),
+      reason: p.reason,
+      projects: p.projects,
+      ...(p.node === undefined ? {} : { node: p.node }),
+      by: {
+        ...(p.by.session === undefined ? {} : { session: p.by.session }),
+        ...(p.by.access === undefined ? {} : { access: p.by.access }),
+      },
+      proposed_at: p.proposed_at,
+      state: outdated ? "outdated" : (decision?.outcome ?? "waits"),
+      ...(p.kind !== "create" && k === undefined ? { gone: true as const } : {}),
+      ...(blocked === undefined ? {} : { blocked }),
+      ...(open && p.kind === "create" && spec !== undefined && timeHasPassed(spec, now())
+        ? { on_blocked: TIME_PASSED }
+        : {}),
+      ...(spec === undefined ? {} : { facts: automationFacts(spec, deps.timeZone) }),
+      ...(open && p.kind === "change" && k !== undefined && spec !== undefined
+        ? { changes: shortAutomationChanges(specOf(k.automation), spec) }
+        : {}),
+      ...(decision === undefined
+        ? {}
+        : {
+            decision: {
+              at: decision.at,
+              by: decision.by,
+              edited: decision.edited,
+              ...(decision.enabled === undefined ? {} : { enabled: decision.enabled }),
+              ...(decision.replaced_by === undefined ? {} : { replaced_by: decision.replaced_by }),
+            },
+          }),
+    };
+  };
+
+  const readProposal = async (id: string): Promise<AutomationProposal> => {
+    const p = await readAutomationProposal(base, id).catch(() => undefined);
+    if (p === undefined) throw new AutomationsError("not_found", "There is no such proposal.");
+    return p;
+  };
+  const detailOf = (p: AutomationProposal): AutomationProposalDetail => {
+    const shown = proposalView(p);
+    const k = aboutOf(p);
+    if (shown.state !== "waits" || (p.kind !== "create" && k === undefined)) return shown;
+    if (p.kind !== "create" && p.kind !== "change") return shown;
+    return {
+      ...shown,
+      ...(shown.facts === undefined ? {} : { spec: proposedSpec(p) }),
+      ...(p.kind === "change" && k !== undefined
+        ? { was: specOf(k.automation), enabled: k.automation.enabled }
+        : {}),
+    };
+  };
+
+  /** Decide a proposal that still waits: in the lane of its automation and under the lock of the proposals. */
+  const decide = async (
+    id: string,
+    work: (p: AutomationProposal) => Promise<NonNullable<AutomationProposal["decision"]>>,
+  ): Promise<AutomationProposalDetail> => {
+    const { automation } = await readProposal(id);
+    const decided = await lane(automation, () =>
+      withAutomationProposals(base, async () => {
+        const p = await readProposal(id);
+        if (p.decision !== undefined) {
+          throw new AutomationsError(
+            "conflict",
+            p.decision.outcome === "replaced"
+              ? "A newer proposal replaced this one."
+              : `This proposal was ${p.decision.outcome} already.`,
+          );
+        }
+        const next = { ...p, decision: await work(p) };
+        await writeAutomationProposal(base, next);
+        return next;
+      }),
+    );
+    changed();
+    return detailOf(decided);
+  };
+
+  const accept = async (
+    p: AutomationProposal,
+    input: { spec?: AutomationSpec; enabled?: boolean },
+    who: string,
+  ): Promise<NonNullable<AutomationProposal["decision"]>> => {
+    const k = aboutOf(p);
+    const done = { outcome: "accepted" as const, at: now(), by: who, edited: [] };
+    if (p.kind === "create" && kept.has(p.automation)) {
+      // Made already, by a node that stopped before it wrote the decision: never made twice.
+      return { ...done, enabled: kept.get(p.automation)?.automation.enabled === true };
+    }
+    if (p.kind !== "create" && k === undefined) throw new AutomationsError("conflict", GONE);
+    if (isOutdated(p)) {
+      throw new AutomationsError(
+        "conflict",
+        "The automation changed since. Ask for a new proposal.",
+      );
+    }
+    if (p.kind !== "create" && p.kind !== "change" && input.spec !== undefined) {
+      throw new AutomationsError("bad_request", `To ${p.kind} it takes no other fields.`);
+    }
+    if (p.kind !== "create" && input.enabled !== undefined) {
+      throw new AutomationsError("bad_request", "Only a new automation is turned on with it.");
+    }
+    const proposed = proposedSpec(p);
+    const spec = input.spec ?? proposed;
+    const blocked = blockedOf(p, spec);
+    if (blocked !== undefined) throw new AutomationsError("refused", blocked);
+    const edited = automationChanges(proposed, spec)
+      // The form names what a start runs on where the proposal left it to the node: no correction of a person's.
+      .filter((c) => c.was !== undefined || !["engine", "model", "effort"].includes(c.field))
+      .map((c) => c.field);
+    switch (p.kind) {
+      case "create": {
+        const enabled = input.enabled === true;
+        if (enabled && timeHasPassed(spec, now())) {
+          throw new AutomationsError("refused", TIME_PASSED);
+        }
+        await make(p.automation, spec, enabled, who);
+        return { ...done, edited, enabled };
+      }
+      case "change": {
+        const old = (k as Kept).automation;
+        const moved = JSON.stringify(old.on) !== JSON.stringify(spec.on);
+        if (old.enabled && moved && timeHasPassed(spec, now())) {
+          throw new AutomationsError("refused", TIME_PASSED);
+        }
+        await change(p.automation, old.rev, spec, who);
+        return { ...done, edited };
+      }
+      case "delete":
+        await remove(p.automation, who);
+        return done;
+      case "enable":
+      case "disable":
+        await enable(p.automation, p.kind === "enable", who);
+        return done;
+    }
+  };
+
   const service: AutomationsService = {
     async list() {
       const live = [...kept.values()].filter((k) => k.automation.deleted_at === undefined);
@@ -849,6 +1176,9 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
         problems,
         time_zone: deps.timeZone,
         ...(ports.noSandbox() ? { no_sandbox: true as const } : {}),
+        proposals: (await listAutomationProposals(base))
+          .filter((p) => p.decision === undefined)
+          .map(proposalView),
       };
     },
     async detail(id, before) {
@@ -863,98 +1193,19 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
       };
     },
     async create(spec, enabled, who) {
-      checkSpec(spec, enabled);
       const id = newAutomationId();
-      return lane(id, async () => {
-        const at = now();
-        const automation: Automation = {
-          v: AUTOMATION_VERSION,
-          ...pinned(spec),
-          id,
-          rev: 1,
-          enabled,
-          ...(enabled ? { enabled_at: at } : {}),
-          created_at: at,
-          changed_at: at,
-          changed_by: who,
-        };
-        const k: Kept = {
-          automation,
-          until: {},
-          starts: [],
-          created: new Map(),
-          artifacts: new Map(),
-        };
-        await writeAutomation(base, automation);
-        await fromNow(k, spec.on);
-        kept.set(id, k);
-        changed();
-        return view(k);
-      });
+      return lane(id, async () => view(await make(id, spec, enabled, who)));
     },
-    change: (id, rev, spec, who) =>
-      lane(id, async () => {
-        const k = find(id);
-        const old = k.automation;
-        if (old.rev !== rev) {
-          throw new AutomationsError("conflict", "The automation changed since you opened it.");
-        }
-        checkSpec(spec, old.enabled);
-        const moved = spec.on.filter((t) => {
-          const was = old.on.find((o) => o.id === t.id);
-          return was === undefined || JSON.stringify(was) !== JSON.stringify(t);
-        });
-        await save(k, {
-          ...old,
-          ...pinned(spec),
-          rev: old.rev + 1,
-          changed_at: now(),
-          changed_by: who,
-        });
-        await fromNow(k, moved);
-        delete k.problem;
-        return view(k);
-      }),
-    enable: (id, on, who) =>
-      lane(id, async () => {
-        const k = find(id);
-        const old = k.automation;
-        if (old.enabled === on) return view(k);
-        // One that cannot start now is turned on all the same: the list says so, and it starts once that is fixed.
-        if (on) checkSpec(specOf(old), true);
-        // Before it is on: a node killed between the two makes up nothing of the time it was off.
-        if (on) await fromNow(k, old.on);
-        const { paused: _paused, ...rest } = old;
-        await save(k, {
-          ...(on ? rest : old),
-          enabled: on,
-          ...(on ? { enabled_at: now() } : {}),
-          changed_at: now(),
-          changed_by: who,
-        });
-        return view(k);
-      }),
-    remove: (id, who) =>
-      lane(id, async () => {
-        const k = find(id);
-        if (k.starts.some((s) => s.state === "running" || s.state === "starting")) {
-          throw new AutomationsError("refused", "It works now: stop it first.");
-        }
-        for (const start of k.starts.filter((s) => s.state === "queued")) {
-          await close(k, start, { outcome: "skipped", reason: "The automation was deleted." });
-        }
-        await save(k, {
-          ...k.automation,
-          enabled: false,
-          deleted_at: now(),
-          changed_at: now(),
-          changed_by: who,
-        });
-      }),
-    run: async (id, args) => {
+    change: (id, rev, spec, who) => lane(id, async () => view(await change(id, rev, spec, who))),
+    enable: (id, on, who) => lane(id, async () => view(await enable(id, on, who))),
+    remove: (id, who) => lane(id, () => remove(id, who)),
+    run: async (id, args, rev) => {
       const k = find(id);
       const start = await lane(id, async () => {
         find(id);
+        if (rev !== undefined && rev !== k.automation.rev) {
+          throw new AutomationsError("conflict", "The automation changed since it was shown.");
+        }
         if (args !== undefined && k.automation.run.skill === undefined) {
           throw new AutomationsError("bad_request", "Only a skill takes arguments.");
         }
@@ -1030,6 +1281,10 @@ export async function createAutomations(deps: AutomationsDeps): Promise<Automati
           : { session_state: look === undefined ? "gone" : look.live ? "live" : "over" }),
       };
     },
+    proposal: async (id) => detailOf(await readProposal(id)),
+    accept: (id, input, who) => decide(id, (p) => accept(p, input, who)),
+    discard: (id, who) =>
+      decide(id, async () => ({ outcome: "discarded", at: now(), by: who, edited: [] })),
     stop: (id, startId) =>
       lane(id, async () => {
         const k = find(id);

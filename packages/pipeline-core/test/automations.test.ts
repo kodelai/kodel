@@ -7,12 +7,15 @@ import {
   type AutomationStart,
   artifactKindOf,
   artifactNameProblem,
+  automationChanges,
   automationOnProblem,
   automationProblem,
   createdCodec,
   cursorCodec,
   decodeAutomation,
+  decodeAutomationProposal,
   encodeAutomation,
+  encodeAutomationProposal,
   failuresInARow,
   firstMessage,
   isNewResult,
@@ -151,6 +154,31 @@ describe("auto1 formats", () => {
       if (!read.ok) throw new Error(`${file}: ${read.why}`);
       expect(codec.encode(read.value as never)).toBe(stored);
     }
+  });
+
+  test("auto2_the_fixture_of_a_proposal_is_read_and_written_back_as_it_is", () => {
+    const stored = readFileSync(join(FIXTURES, "proposal.json"), "utf8");
+    const read = decodeAutomationProposal(JSON.parse(stored));
+    if (!read.ok) throw new Error(read.why);
+    expect(encodeAutomationProposal(read.proposal).trimEnd()).toBe(stored.trimEnd());
+    expect(decodeAutomationProposal({ ...read.proposal, v: 2 })).toMatchObject({
+      ok: false,
+      code: "NEWER_FORMAT",
+    });
+    // A change without its fields, or a new one without its definition, is not a proposal.
+    const { fields: _fields, ...bare } = read.proposal;
+    expect(decodeAutomationProposal(bare).ok).toBe(false);
+    expect(decodeAutomationProposal({ ...bare, kind: "create", rev: undefined }).ok).toBe(false);
+  });
+
+  test("auto2_what_changes_is_read_from_the_two_definitions", () => {
+    const was = specOf(automation());
+    const becomes = { ...was, limits: { ...was.limits, budget_start: 1.5, time_minutes: 90 } };
+    expect(automationChanges(was, becomes).map((c) => [c.field, c.becomes])).toEqual([
+      ["budget_start", "$1.50"],
+      ["time_minutes", "90 min"],
+    ]);
+    expect(automationChanges(was, was)).toEqual([]);
   });
 
   test("auto1_a_newer_format_is_not_read_and_an_unknown_field_is_dropped", () => {

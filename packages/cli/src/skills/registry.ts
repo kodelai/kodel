@@ -13,12 +13,13 @@ import {
   skillAgentName,
 } from "@kodel-ai/pipeline-core";
 import analyze from "../../../../skills/analyze/SKILL.md" with { type: "text" };
+import automation from "../../../../skills/automation/SKILL.md" with { type: "text" };
 import design from "../../../../skills/design/SKILL.md" with { type: "text" };
 import kodelRun from "../../../../skills/kodel-run/SKILL.md" with { type: "text" };
 import { PLUGIN_DEV_RULES } from "../plugin-dev-rules";
 
 /** A place in the window where a button starts a skill. */
-export type SkillButton = "pipelines.design" | "plugins.develop";
+export type SkillButton = "pipelines.design" | "plugins.develop" | "automations.ask";
 
 export interface BuiltinSkillDef {
   /** The skill's name; the agent sees `kodel-<name>`, a pipeline names `kodel.<name>`. */
@@ -29,6 +30,8 @@ export interface BuiltinSkillDef {
   /** What it takes after its name, for the `/` menu. */
   args?: string;
   buttons: SkillButton[];
+  /** It talks with a person and needs their tools: a session an automation started is not given it. */
+  with_person?: true;
   /** The whole SKILL.md, frontmatter included. */
   text: string;
 }
@@ -73,6 +76,15 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDef[] = [
     buttons: [],
     text: analyze,
   },
+  {
+    name: "automation",
+    roles: ["manager"],
+    title: "Set up an automation",
+    args: "[what should happen, and when]",
+    buttons: ["automations.ask"],
+    with_person: true,
+    text: automation,
+  },
 ];
 
 /** A built-in skill's files as a source gives them: its frontmatter names it by its own name. */
@@ -80,9 +92,9 @@ export const builtinSkillFiles = (def: BuiltinSkillDef): SkillFile[] => [
   { path: "SKILL.md", text: renderSkillText(def.text, def.name) },
 ];
 
-/** Kodel's skills as `LocalSkills` lists them. */
-export const builtinSkills = (): BuiltinSkill[] =>
-  BUILTIN_SKILLS.map((def) => ({
+/** Kodel's skills as `LocalSkills` lists them; `automation`: for a session an automation started. */
+export const builtinSkills = (automation = false): BuiltinSkill[] =>
+  BUILTIN_SKILLS.filter((def) => !automation || def.with_person !== true).map((def) => ({
     name: def.name,
     roles: def.roles,
     files: builtinSkillFiles(def),

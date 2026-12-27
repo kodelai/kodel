@@ -34,6 +34,7 @@ import {
   serveTasksOf,
   sessionAgents,
   sessionPlace,
+  waitingAutomationProposals,
 } from "@kodel-ai/local";
 import {
   type CursorBase,
@@ -464,9 +465,20 @@ export async function openMonitorSource(input: {
       .filter((p) => p.decision === undefined && (p.scope !== "project" || p.project === nodeId))
       .map((p) => (p.scope === "project" ? p : { ...p, title: "a change of the node's settings" }));
   };
+  const automationProposals = async () =>
+    (await waitingAutomationProposals(base))
+      .filter((p) => p.node !== undefined || (nodeId !== undefined && p.projects.includes(nodeId)))
+      .map((p) => ({
+        id: p.id,
+        proposed_at: p.proposed_at,
+        // Kodel's words for one that reaches past this project, for the same reason.
+        title:
+          p.node === undefined && p.projects.length === 1 ? p.name : "an automation of the node",
+      }));
   return createEventSource({
     project: input.place.projectId ?? root,
     settingsProposals,
+    automationProposals,
     host: input.host,
     ...(tasks === undefined ? {} : { tasks }),
     ...(trackerKind === undefined ? {} : { trackerKind }),

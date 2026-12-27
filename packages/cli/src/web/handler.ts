@@ -55,6 +55,7 @@ import {
   CARD_VIA_PATTERN,
   type CallBody,
   type CardNote,
+  cardNoteSubject,
   cardOfVia,
   checkCardNote,
   type Decider,
@@ -4043,7 +4044,7 @@ export function createHandler(options: HandlerOptions): Handler {
         const told = await source.managers?.()?.note(note);
         if (told === "told" || told === "kept") {
           options.audit(
-            `told the manager that showed card ${note.card} of ${note.outcome} ${note.kind === "settings" ? note.proposal : `${note.run} ${note.node}`} (${told})`,
+            `told the manager that showed card ${note.card} of ${note.outcome} ${cardNoteSubject(note)} (${told})`,
             project.id,
           );
         }
@@ -5338,6 +5339,35 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  /** The note to the manager whose card a proposal of an automation was decided through: ids and field names only. */
+  const noteOfAutomation = (
+    via: string | undefined,
+    proposal: import("@kodel-ai/node-client").AutomationProposalDetail,
+  ): void => {
+    const card = cardOfVia(via);
+    if (card === undefined || proposal.decision === undefined) return;
+    const note = checkCardNote({
+      card,
+      kind: "automation",
+      outcome: proposal.state,
+      change: proposal.kind,
+      proposal: proposal.id,
+      automation: proposal.automation,
+      ...(proposal.decision.enabled === undefined ? {} : { enabled: proposal.decision.enabled }),
+      edited: proposal.decision.edited,
+      at: proposal.decision.at,
+    });
+    if (!note.ok) return;
+    void (async () => {
+      const told = await source.managers?.()?.note(note.value);
+      if (told === "told" || told === "kept") {
+        options.audit(
+          `told the manager that showed card ${card} of ${proposal.state} ${proposal.id} (${told})`,
+        );
+      }
+    })().catch(() => undefined);
+  };
+
   const settingsRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -5990,6 +6020,7 @@ export function createHandler(options: HandlerOptions): Handler {
           body: (schema) => parseStrict(schema, request.body),
           why: (schema) => schemaWords(schema, request.body),
           audit: (line) => options.audit(line),
+          note: noteOfAutomation,
           json,
           fail,
         });

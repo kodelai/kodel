@@ -379,6 +379,9 @@ export const SCOPE = [
   { method: "POST", path: "/v1/automations/{automation}/starts/{start}/stop", auth: "device" },
   { method: "POST", path: "/v1/automations/{automation}/starts/{start}/seen", auth: "device" },
   { method: "GET", path: `${A}/starts/{start}/artifacts/{artifact}/content`, auth: "device" },
+  { method: "GET", path: "/v1/automation-proposals/{proposal}", auth: "device" },
+  { method: "POST", path: "/v1/automation-proposals/{proposal}/accept", auth: "device" },
+  { method: "POST", path: "/v1/automation-proposals/{proposal}/discard", auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
   // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
   { method: "GET", path: "/v1/skills/proposals", auth: "device" },
@@ -605,7 +608,8 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 ]);
 
 /** The routes of the automations: answered by `web/automations.ts`. */
-export const isAutomationRoute = (key: RouteKey): boolean => key.includes(" /v1/automations");
+export const isAutomationRoute = (key: RouteKey): boolean =>
+  key.includes(" /v1/automations") || key.includes(" /v1/automation-proposals");
 
 /** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
 export const SETTINGS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

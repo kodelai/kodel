@@ -289,6 +289,8 @@ export interface PluginSkills {
 }
 
 export interface LocalSkillsOptions {
+  /** Opened for the session of an automation (`LiveCatalog.automation`). */
+  automation?: true;
   /** The project's root; without it only the node's and kodel's skills are listed. */
   root?: string;
   env?: Record<string, string | undefined>;
@@ -636,6 +638,7 @@ export class LocalSkills {
       skills: given,
       ...(this.options.root === undefined ? {} : { root: this.options.root }),
       ...(engine === undefined ? {} : { engine }),
+      ...(this.options.automation === undefined ? {} : { automation: true as const }),
     };
     // No record kept, none given: an adapter with no record reads the folder once, as kodel wrote it now.
     const kept = await writeLiveCatalog(this.base, record).then(
@@ -765,6 +768,8 @@ export interface LiveCatalog {
   /** The project, for a worker's catalog. */
   root?: string;
   engine?: string;
+  /** The session of an automation: some of kodel's own skills are not for it. */
+  automation?: true;
 }
 
 const liveDir = (base: string) => join(base, "skills", "live");
@@ -807,6 +812,7 @@ function liveCatalogOf(raw: unknown): LiveCatalog | undefined {
     ...(skills === undefined ? {} : { skills }),
     ...(root === undefined ? {} : { root }),
     ...(engine === undefined ? {} : { engine }),
+    ...(r.automation === true ? { automation: true as const } : {}),
   };
 }
 

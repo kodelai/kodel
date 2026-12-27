@@ -73,6 +73,16 @@ export const CARD_TOOL_SPECS: readonly CardToolSpec[] = [
     title: "Show the person a skill you proposed",
     description: `Use it when the person asks again about a skill you proposed (skill_propose_change shows it already). Shows the proposal as a card; the person opens it to read the text and its difference from the skill as it is, and accepts or discards it there. Refused when they already decided. ${AFTER}`,
   },
+  {
+    name: "show_automation_proposal",
+    title: "Show the person a proposal of an automation",
+    description: `Use it when the person asks again about an automation you proposed (automation_propose_change shows it already). Shows the proposal as a card; the person opens it in a form to correct any field, and accepts or discards it. ${AFTER}`,
+  },
+  {
+    name: "show_automation",
+    title: "Show the person an automation they can start now",
+    description: `Use it when the person wants an automation to run now: you never start one. Shows what it does and its budget as a card with Run now, which the person presses; one that is off can be run so too. ${AFTER}`,
+  },
 ];
 
 /** One project as a card reads it: the manager's reads and, when its tasks are on, its task service. */
@@ -93,6 +103,10 @@ export interface CardReads {
   settingsProposal?(id: string): Promise<CardSnapshot<"show_settings_proposal"> | undefined>;
   /** A skill's proposal as its card shows it, or nothing when it is gone (accepted or discarded). */
   skillProposal?(id: string): Promise<CardSnapshot<"show_skill_proposal"> | undefined>;
+  /** A proposal of an automation as its card shows it, or nothing when it no longer waits. */
+  automationProposal?(id: string): Promise<CardSnapshot<"show_automation_proposal"> | undefined>;
+  /** An automation of the node as its card shows it. */
+  automation?(id: string): Promise<CardSnapshot<"show_automation"> | undefined>;
   signal?: AbortSignal;
 }
 
@@ -100,7 +114,7 @@ export interface CardReads {
 export interface CardResolved {
   show: Omit<CardShow, "at">;
   text: string;
-  structured: Record<string, number>;
+  structured: Record<string, number | string>;
 }
 
 type Obj = Record<string, unknown>;
@@ -833,6 +847,38 @@ async function skillCard(args: CardArgs<"show_skill_proposal">, reads: CardReads
  * One call of a card's tool, resolved: the arguments checked strictly, the things they name found, the snapshot
  * taken. Never throws for a bad call; a `KodelError` of the reads (an unknown project) is the caller's to shape.
  */
+/** A card of one thing the node keeps by id: read, checked, handed over as it is. */
+async function keptCard<T extends "show_automation_proposal" | "show_automation">(
+  tool: T,
+  args: CardArgs<T>,
+  read: (() => Promise<CardSnapshot<T> | undefined>) | undefined,
+  words: { none: string; shown(snapshot: CardSnapshot<T>): string },
+): Promise<Answer> {
+  const refused = (code: "HISTORY_UNAVAILABLE" | "INVALID_ARGUMENTS", why: string): Answer => ({
+    ok: false,
+    failure: failure(code, why),
+  });
+  if (read === undefined) return refused("HISTORY_UNAVAILABLE", "this node has no automations");
+  const found = await read();
+  if (found === undefined) return refused("INVALID_ARGUMENTS", words.none);
+  const snapshot = checkCardSnapshot(tool, found);
+  if (!snapshot.ok) return refused("INVALID_ARGUMENTS", snapshot.message);
+  return {
+    ok: true,
+    resolved: {
+      show: {
+        tool,
+        uri: CARD_URIS[tool],
+        args: args as Record<string, unknown>,
+        snapshot: snapshot.value as Record<string, unknown>,
+      },
+      text: words.shown(snapshot.value),
+      // Some engines give their model only this part of an answer.
+      structured: { ...args, note: words.shown(snapshot.value) },
+    },
+  };
+}
+
 export async function resolveCard(
   tool: CardTool,
   raw: unknown,
@@ -866,6 +912,26 @@ export async function resolveCard(
     case "show_skill_proposal":
       answer = await skillCard(checked.value as CardArgs<"show_skill_proposal">, reads);
       break;
+    case "show_automation_proposal": {
+      const args = checked.value as CardArgs<"show_automation_proposal">;
+      const find = reads.automationProposal;
+      answer = await keptCard(tool, args, find && (() => find(args.proposal)), {
+        none: `there is no proposal ${args.proposal} that waits: it was decided, replaced or is outdated`,
+        shown: () =>
+          `Shown to the person: the proposal ${args.proposal}. They correct, accept or discard it; nothing changes until they accept.`,
+      });
+      break;
+    }
+    case "show_automation": {
+      const args = checked.value as CardArgs<"show_automation">;
+      const find = reads.automation;
+      answer = await keptCard(tool, args, find && (() => find(args.automation)), {
+        none: `there is no automation ${args.automation}: automation_list names them`,
+        shown: () =>
+          `Shown to the person: the automation ${args.automation}. It starts only when they press Run now; do not say it runs.`,
+      });
+      break;
+    }
   }
   return answer.ok ? answer : answer.failure;
 }
