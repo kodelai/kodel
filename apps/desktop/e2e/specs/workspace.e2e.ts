@@ -3,6 +3,7 @@
 // task opens as a window on the right beside the place.
 import { $, $$, browser, expect } from "@wdio/globals";
 import { fakeSessions, setFakeNode } from "../../test/fake-node.ts";
+import { closeRunWindow } from "../page.ts";
 
 const socket = () => process.env.KODEL_DESKTOP_NODE_SOCKET ?? "";
 
@@ -37,8 +38,7 @@ describe("the workspace", () => {
     await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-feed");
     await expect($('#ws-sessions a[data-run="r-feed"]')).toHaveAttribute("aria-current", "true");
     // The task screen opens its run's window beside it where there is room, and the window stays: close it.
-    const run = $('[data-window="run:r-feed"]');
-    if (await run.isExisting()) await run.$(".ws-wx").click();
+    await closeRunWindow("r-feed");
     await go("#/");
   });
 
@@ -47,8 +47,7 @@ describe("the workspace", () => {
     await go("#/run/r-work");
     await expect(workspace()).toHaveAttribute("data-route", "work");
     await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-work");
-    const run = $('[data-window="run:r-work"]');
-    if (await run.isExisting()) await run.$(".ws-wx").click();
+    await closeRunWindow("r-work");
     await go("#/");
   });
 

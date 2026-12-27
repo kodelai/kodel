@@ -39,7 +39,8 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-const NOW = 1_800_000_000_000;
+// Its own time: a refusal is told once in a process, by the sign-in's time, and other test files refuse one too.
+const NOW = 1_800_000_026_000;
 
 function github(answer: () => unknown) {
   let calls = 0;

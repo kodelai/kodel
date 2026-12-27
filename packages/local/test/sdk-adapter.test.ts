@@ -432,7 +432,8 @@ setTimeout(() => { console.log(JSON.stringify({ run: "${RUN}", outcome: "gave_up
         { wake: { argv: [process.execPath, script], env: { PATH: process.env.PATH ?? "" } } },
       ),
     );
-    await eventually(() => existsSync(pidFile));
+    // written, not only there: a file is empty for a moment first
+    await eventually(() => existsSync(pidFile) && readFileSync(pidFile, "utf8") !== "");
     const watcher = Number(readFileSync(pidFile, "utf8"));
     const status = readStatus(sessionDirOf(adapter.place, started.id));
     if (typeof status === "string" || !status.holder) throw new Error("status");

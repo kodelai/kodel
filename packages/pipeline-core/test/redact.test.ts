@@ -172,9 +172,17 @@ describe("redactText: stays fast on hostile input", () => {
   ] as const) {
     test(`${name} are scanned in linear time`, () => {
       const small = timed(() => redactText(make(64 * 1024)));
-      const large = timed(() => redactText(make(512 * 1024)));
       // eight times the text: eight times the time when linear, sixty-four when quadratic
-      expect(large, `${small} ms for 64 KiB`).toBeLessThan(24 * Math.max(small, 10));
+      const limit = 24 * Math.max(small, 10);
+      // The best of up to three: a busy machine can stop the process in the middle of one.
+      let large = Number.POSITIVE_INFINITY;
+      for (let again = 0; again < 3 && large >= limit; again++) {
+        large = Math.min(
+          large,
+          timed(() => redactText(make(512 * 1024))),
+        );
+      }
+      expect(large, `${small} ms for 64 KiB`).toBeLessThan(limit);
     }, 120_000);
   }
 

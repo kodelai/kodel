@@ -2,6 +2,7 @@
 // `etude` in their columns, a task card opens its window, and the input of a new session makes a task for a worker
 // and opens a session on it.
 import { $, $$, browser, expect } from "@wdio/globals";
+import { closeRunWindow } from "../page.ts";
 
 const column = (id: string) => $(`[data-column="${id}"]`);
 const cards = (id: string) => $$(`[data-column="${id}"] [data-card]`);
@@ -68,8 +69,7 @@ describe("the home", () => {
     // One screen for a run (TASK-PSJR): its feed in the centre; the window of the run it opens beside is closed.
     await expect($(".ws")).toHaveAttribute("data-route", "work");
     await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-work");
-    const run = $('[data-window="run:r-work"]');
-    if (await run.isExisting()) await run.$(".ws-wx").click();
+    await closeRunWindow("r-work");
     await browser.execute(() => {
       location.hash = "#/";
     });
