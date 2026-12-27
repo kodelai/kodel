@@ -938,6 +938,7 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
 
     // the holder told to end (a signal): the engine's group is ended, and the record names the signal
     rmSync(dir, { recursive: true, force: true });
+    rmSync(pidFile);
     mkdirSync(dir, { mode: 0o700 });
     const second = start(
       { turns: [{ steps: [{ kind: "hang" }] }] },
@@ -945,9 +946,10 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
         input: { argv: ["sh", "-c", `sleep 600 & echo $! > ${pidFile}; wait`] },
       },
     );
-    await eventually(() => second.lines.includes("ready") && existsSync(pidFile));
-    await eventually(() => readFileSync(pidFile, "utf8").trim() !== String(grandchild));
-    const other = Number(readFileSync(pidFile, "utf8").trim());
+    // the shell empties the file before it writes the pid, and an empty one reads as 0, which always lives
+    const written = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : 0);
+    await eventually(() => second.lines.includes("ready") && written() > 0);
+    const other = written();
     const engine = enginePid();
     second.signal();
     expect(await second.done).toBe(0);
