@@ -184,7 +184,27 @@ export const removeDir = (path: string): void => rmSync(path, { recursive: true,
  */
 export type OrphanCheck = (child: NonNullable<StatusRecord["child"]>, since: number) => boolean;
 
-export const snapshotOf = (dir: string, orphans?: OrphanCheck): SessionSnapshot => {
+/**
+ * The records are read before the holder is looked at, and a holder writes its last record just before it goes: one
+ * that is gone may have ended well since the read. Nobody writes for it any more, so the second reading is the last.
+ */
+export const snapshotOf = (
+  dir: string,
+  orphans?: OrphanCheck,
+  alive: typeof sameProcess = sameProcess,
+): SessionSnapshot => {
+  const first = readSnapshot(dir, undefined, alive);
+  const open =
+    typeof first.status !== "string" &&
+    (first.status.state === "running" || first.status.state === "starting");
+  return open && !first.holderAlive ? readSnapshot(dir, orphans, alive) : first;
+};
+
+const readSnapshot = (
+  dir: string,
+  orphans: OrphanCheck | undefined,
+  alive: typeof sameProcess,
+): SessionSnapshot => {
   if (!existsSync(dir)) {
     return {
       exists: false,
@@ -211,9 +231,8 @@ export const snapshotOf = (dir: string, orphans?: OrphanCheck): SessionSnapshot 
     stop === "newer" ||
     agent === "newer" ||
     worker === "newer";
-  const holderAlive =
-    live?.holder !== undefined && sameProcess(live.holder.pid, live.holder.identity);
-  let childAlive = live?.child !== undefined && sameProcess(live.child.pid, live.child.identity);
+  const holderAlive = live?.holder !== undefined && alive(live.holder.pid, live.holder.identity);
+  let childAlive = live?.child !== undefined && alive(live.child.pid, live.child.identity);
   // A holder that recorded the end (an exit, a stop, its own timeout) answers for its child: what it left behind
   // (a `kodel wait`, say) is not looked at. Only a holder that went away without a word may have left the agent
   // behind a wrapper that died.
