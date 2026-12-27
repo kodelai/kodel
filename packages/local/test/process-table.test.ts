@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { descendantsOf, liveProcess, processIdentity, sameIdentity } from "../src/process-table";
+import {
+  descendantsOf,
+  liveProcess,
+  looksAlive,
+  processIdentity,
+  sameIdentity,
+} from "../src/process-table";
 
 // A sandbox may forbid `ps`; then these tests are skipped, visibly, unless the job requires the table.
 const tableAvailable = processIdentity(process.pid) !== undefined;
@@ -48,6 +54,25 @@ describe("process table", () => {
     expect(liveProcess(0)).toBe(false);
     expect(liveProcess(-5)).toBe(false);
     expect(liveProcess(2 ** 22 + 12345)).toBe(false);
+  });
+
+  test("tA_a_process_that_goes_while_it_is_looked_at_is_not_alive", () => {
+    // a zombie takes the signal, is reaped, and its entry can no longer be read
+    const answers = [true, false];
+    expect(looksAlive(42, { signal: () => answers.shift() ?? false, state: () => undefined })).toBe(
+      false,
+    );
+    // still there, and its entry cannot be read: it cannot be told, so it is taken for alive
+    expect(looksAlive(42, { signal: () => true, state: () => undefined })).toBe(true);
+    for (const [state, alive] of [
+      ["S", true],
+      ["R+", true],
+      ["Z", false],
+      ["Z+", false],
+      ["X", false],
+    ] as const) {
+      expect(looksAlive(42, { signal: () => true, state: () => state }), state).toBe(alive);
+    }
   });
 
   tableTest("tA_descendants_find_a_grandchild_in_another_group", async () => {
