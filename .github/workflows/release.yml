@@ -392,11 +392,11 @@ jobs:
       - name: Publish the release
         working-directory: ${{ runner.temp }}/release
         run: |
-          pre=()
-          if [ "$CHANNEL" != stable ]; then pre=(--prerelease); fi
+          latest=$(gh release list --limit 1000 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          flag=$(bun "$GITHUB_WORKSPACE/apps/desktop/scripts/release.ts" github-flag --channel "$CHANNEL" --latest "$latest")
           files=()
           for f in *; do [ "$f" = notes.md ] || files+=("$f"); done
-          gh release create "v$VERSION" "${pre[@]}" --target "$GITHUB_SHA" --title "Kodel $VERSION" \
+          gh release create "v$VERSION" ${flag:+"$flag"} --target "$GITHUB_SHA" --title "Kodel $VERSION" \
             --notes-file notes.md "${files[@]}"
       # The address the app asks (https://releases.kodel.ai/desktop/<channel>/latest.json) leads to the latest.json of
       # the release `updates-<channel>`, which each release replaces.

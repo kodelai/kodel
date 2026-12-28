@@ -752,7 +752,7 @@ is built on a push: GitHub's macOS runners kept builds waiting.
 | channel | version | made | npm dist-tag | GitHub release |
 |---|---|---|---|---|
 | `alpha` | `<package.json's x.y.z>-alpha.<n>`, `0.1.0-alpha.212`: one past every alpha of that x.y.z already tagged or on npm | by hand, from `alpha` | `alpha` | a prerelease |
-| `beta` | a prerelease, `0.1.0-beta.2` | by hand, from `main` | `beta` | a prerelease |
+| `beta` | a prerelease, `0.1.0-beta.2` | by hand, from `main` | `beta` | the latest one until a stable version is out, then a prerelease |
 | `stable` | a stable one, `0.1.0` | by hand, from `main` | `latest` | a release |
 
 The way through them: a task's branch lands in `main-scenario`, where the agents' work comes together and nothing is
@@ -781,7 +781,7 @@ on arm64 come later.
 
 `bun scripts/release.ts` (in `apps/desktop`) holds what the workflow decides: `check`, `config` (the Tauri
 configuration a release build adds: the dmg, and the updater with its key), `manifest` (`latest.json`), `channels`,
-`npm-tag`, `alpha-version` and `alpha-next` (the next free alpha, past the tags and npm versions given on stdin).
+`npm-tag`, `github-flag` (how GitHub marks the release), `alpha-version` and `alpha-next` (the next free alpha, past the tags and npm versions given on stdin).
 
 ### Running alpha without a release
 
