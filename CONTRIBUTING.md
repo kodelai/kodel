@@ -26,7 +26,9 @@ These are the commands CI runs on Linux (and on macOS, on a push to `alpha`). On
 same as `bun test` in several processes at once (`KODEL_TEST_JOBS` sets how many) and is much faster; it
 looks only at `packages/` and `tests/`, so copies of the repository in other folders are not run again.
 
-- Work on a branch and open a pull request. Nobody pushes to `main`.
+- Work on a branch and open a pull request into `alpha`. Nobody pushes to `main`.
+- `main` takes only a commit that was the head of `alpha`: CI does not run again for it, and the checks it requires
+  (the macOS tests too) come from the push to `alpha`. An urgent fix goes through `alpha` as well.
 - Sign off every commit with `git commit -s`. The project uses the
   [Developer Certificate of Origin](https://developercertificate.org); the sign-off says you have the
   right to submit the change under the Apache-2.0 license.
