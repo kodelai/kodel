@@ -426,6 +426,49 @@ describe("pipes adapter, real processes", () => {
     expect(await adapter.status(id)).toMatchObject({ state: "lost" });
   });
 
+  test("tA_a_holder_that_records_its_end_while_it_is_looked_at_is_not_lost", () => {
+    const id = "a_000000000_0004";
+    const dir = join(adapter.place.dir, id);
+    const holder = { pid: 4_000_000 };
+    const since = Date.now();
+    ensurePrivateDir(adapter.place.runDir);
+    ensurePrivateDir(adapter.place.dir);
+    publishSession(dir, {
+      v: 2,
+      id,
+      mode: "pipes",
+      spec: { cwd: root, envNames: [] },
+      started: since,
+      root,
+      epoch: 1,
+    });
+    const record = (end: object) =>
+      replaceRecord(
+        join(dir, "status.json"),
+        encodeRecord("status", { v: 2, state: "running", by: "holder", holder, since, ...end }),
+      );
+    record({});
+    // The holder writes its last record and goes between the read of the record and the look at its process.
+    const snapshot = snapshotOf(dir, undefined, () => {
+      record({ state: "exited", exitCode: 3 });
+      return false;
+    });
+    expect(deriveStatus(snapshot, since)).toMatchObject({
+      ok: true,
+      status: { state: "exited", exitCode: 3 },
+    });
+    // One that went without a word is still lost.
+    record({});
+    expect(
+      deriveStatus(
+        snapshotOf(dir, undefined, () => false),
+        since,
+      ),
+    ).toMatchObject({
+      status: { state: "lost", reason: "holder_gone" },
+    });
+  });
+
   test("tA_boot_bound_never_leaves_a_command_running_without_its_session", async () => {
     for (let i = 0; i < 4; i++) {
       const ran = join(root, `ran-${i}`);

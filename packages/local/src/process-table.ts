@@ -65,15 +65,31 @@ const signalZero = (pid: number): boolean => {
   }
 };
 
-/** Alive and not a zombie: a zombie holder that nothing reaps counts as gone. */
-export const liveProcess = (pid: number): boolean => {
-  if (!Number.isInteger(pid) || pid <= 0 || !signalZero(pid)) return false;
-  const fields = procStat(pid);
-  if (fields !== undefined) return fields[0] !== "Z";
-  const state = ps(["-o", "stat=", "-p", String(pid)]);
-  if (state === undefined) return true; // cannot tell: the signal said it exists
-  return !state.trim().startsWith("Z");
+/** How a process is looked at: whether a signal would reach its pid, and the state letters of its entry. */
+interface ProcessLook {
+  signal: (pid: number) => boolean;
+  /** `undefined` when the entry cannot be read. */
+  state: (pid: number) => string | undefined;
+}
+
+const systemLook: ProcessLook = {
+  signal: signalZero,
+  state: (pid) => procStat(pid)?.[0] ?? ps(["-o", "stat=", "-p", String(pid)])?.trim(),
 };
+
+/** `liveProcess` with the look given (tests replace it). */
+export const looksAlive = (pid: number, look: ProcessLook): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0 || !look.signal(pid)) return false;
+  const state = look.state(pid);
+  // Its entry could not be read: it went away after the signal (a zombie takes one until it is reaped), or it cannot
+  // be told. The signal is asked again, or a process that has just gone would be called alive.
+  if (state === undefined) return look.signal(pid);
+  // `X` is what Linux shows of a zombie while it is reaped.
+  return !/^[ZXx]/.test(state);
+};
+
+/** Alive and not a zombie: a zombie holder that nothing reaps counts as gone. */
+export const liveProcess = (pid: number): boolean => looksAlive(pid, systemLook);
 
 export const processIdentity = (pid: number): ProcessIdentity | undefined => {
   const fields = procStat(pid);
@@ -170,7 +186,8 @@ export const sameProcess = (pid: number, identity: ProcessIdentity | undefined):
   if (!liveProcess(pid)) return false;
   if (!identity) return true;
   const now = processIdentity(pid);
-  if (!now) return true;
+  // It went away since, or its identity cannot be read: only the second is still alive.
+  if (!now) return liveProcess(pid);
   return sameIdentity(identity, now) !== false;
 };
 

@@ -885,7 +885,10 @@ describe("t40 snapshots under the lock", () => {
     expect(Date.now() - begun).toBeLessThan(2_000);
     expect(Math.max(...spy.held)).toBeLessThan(1_000);
     // The tree a check runs on is taken outside the lock, with a limit of its own (TASK-S8RK): not this question.
-    const underLock = snapshotter.asked.filter((t) => t !== WORK_SNAPSHOT_DEADLINE_MS);
+    // It is asked with what is left of that limit, so a little less than the whole of it.
+    const underLock = snapshotter.asked.filter(
+      (t) => t === undefined || t < WORK_SNAPSHOT_DEADLINE_MS - 5_000,
+    );
     expect(underLock.length).toBeGreaterThan(0);
     for (const timeout of underLock) expect(timeout).toBeLessThanOrEqual(250);
     expect((await run.state()).active.map((v) => v.node)).toEqual(["b", "a-gate"]);
