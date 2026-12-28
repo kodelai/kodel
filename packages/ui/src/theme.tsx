@@ -123,6 +123,7 @@ export function ThemeButton() {
       type="button"
       id="ws-theme"
       class="ws-theme"
+      data-track="theme_switch"
       data-theme-pick={theme}
       title={`Theme: ${themeLabel(theme)}. Click for ${themeLabel(next)}`}
       onClick={() => setTheme(next)}

@@ -26,4 +26,6 @@ export {
   ThemeButton,
   useTheme,
 } from "./theme";
+export { type UsageHost, usage, useDialog, useUsage } from "./usage";
+export { UsageFirstRun } from "./usage-ui";
 export type { MicHelp } from "./voice-model";

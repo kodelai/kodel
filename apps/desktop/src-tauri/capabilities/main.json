@@ -25,6 +25,7 @@
     "allow-forward-tunnel",
     "allow-pick-folder",
     "allow-save-file",
+    "allow-telemetry-relay",
     "allow-ssh-hosts",
     "allow-ssh-probe",
     "allow-ssh-trust-host",

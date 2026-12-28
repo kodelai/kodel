@@ -858,6 +858,7 @@ function ProviderCard(props: {
       </div>
       {removing && provider ? (
         <Modal
+          usage="voice_provider_remove"
           title={`Remove ${entry.title}?`}
           onClose={() => setRemoving(false)}
           actions={

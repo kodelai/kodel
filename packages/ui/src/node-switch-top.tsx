@@ -138,6 +138,7 @@ export function NodeSwitchTop(props: { menu: NodeMenu }) {
         type="button"
         id="ws-node-switch"
         class="ws-nswbtn"
+        data-track="node_switch"
         aria-haspopup="true"
         aria-expanded={open}
         title={waiting > 0 ? `${waiting} waiting on your nodes` : undefined}

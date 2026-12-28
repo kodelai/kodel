@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "consent": "on",
+  "consent_v": 1,
+  "decided": { "at": 1798286400000, "by": "Chrome on macOS" },
+  "since": 1798286400000,
+  "install_id": "5b0c1d9e-7a44-4c1b-9d3e-0a6f2b8c4d10",
+  "deletes": [],
+  "summary_day": "2026-12-27",
+  "first_run": "done",
+  "last": {
+    "at": 1798459200000,
+    "event": { "name": "daily_summary", "props": { "day": "2026-12-27" } }
+  }
+}

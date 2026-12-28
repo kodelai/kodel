@@ -38,6 +38,8 @@ import { readDeviceSetting, writeDeviceSetting } from "./device-settings";
 import type { NodeData } from "./node-data";
 import { choiceCaveat, SettingControl, settingValueText } from "./setting-control";
 import { InfoTip } from "./settings-frame";
+import { usage } from "./usage";
+import { UsageProposalNote } from "./usage-ui";
 import { nodeSettingsHash, settingsHash } from "./workspace-model";
 
 const EFFECT: Record<ProposalRowView["effect"], string> = {
@@ -51,6 +53,19 @@ const SCOPE: Record<ProposalView["scope"], string> = {
   project: "Project",
   app: "This app",
 };
+
+/** A proposal about usage data is the person's consent: the card says what they agree to. */
+const isUsageProposal = (view: ProposalView): boolean =>
+  view.groups.some((g) =>
+    g.rows.some((r) => r.setting === "node.telemetry.runs" || r.setting === USAGE_APP),
+  );
+const USAGE_APP = "app.telemetry.activity";
+
+/** The desktop app has one answer with its own node, so of the two lines the node's is the one shown and applied. */
+const isDouble = (view: ProposalView, setting: string): boolean =>
+  setting === USAGE_APP &&
+  usage.view?.single === true &&
+  view.groups.some((g) => g.rows.some((r) => r.setting === "node.telemetry.runs"));
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -90,7 +105,9 @@ export function SettingsProposalBody(props: {
     ...v,
     groups: v.groups.map((g) => ({
       ...g,
-      rows: g.rows.map((r) => (r.device ? { ...r, was: readDeviceSetting(r.setting) } : r)),
+      rows: g.rows
+        .filter((r) => !isDouble(v, r.setting))
+        .map((r) => (r.device ? { ...r, was: readDeviceSetting(r.setting) } : r)),
     })),
   });
   // A decision made here since a read began makes that read stale: its answer may be from before the decision.
@@ -127,6 +144,7 @@ export function SettingsProposalBody(props: {
     try {
       const answer = await api.acceptSettingsProposal(view.id, acceptBody(view, draft, props.via));
       for (const d of deviceChanges(view, draft)) writeDeviceSetting(d.setting, d.value);
+      if (isUsageProposal(view)) void usage.refresh();
       if (answer.proposal !== undefined) setView(withDevice(answer.proposal));
       setDraft(EMPTY_DRAFT);
       props.onDecided?.();
@@ -227,6 +245,7 @@ export function SettingsProposalBody(props: {
             );
           })}
         </div>
+        {waits && isUsageProposal(view) ? <UsageProposalNote /> : null}
         {waits ? (
           <div class="uc-acts">
             <button type="button" class="ws-btn" disabled={busy} onClick={() => void discard()}>

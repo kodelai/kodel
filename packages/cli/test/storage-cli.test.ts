@@ -593,6 +593,9 @@ describe("the place is never built by hand", () => {
       { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/proposals/" },
       { file: "packages/node-client/src/client.ts", contains: "/v1/node/plugins/proposals/" },
       { file: "packages/node-client/src/contract-check.ts", contains: "${project}/runs" },
+      // The names of the actions of usage data, by the routes of the API.
+      { file: "packages/node-client/src/telemetry/actions.ts", contains: "${P}/runs/" },
+      { file: "packages/node-client/src/telemetry/actions.ts", contains: "${P}/proposals/" },
       // The node's own folder of proposed plugins (TASK-YX58), not a project's `.kodel/proposals`.
       {
         file: "packages/local/src/plugins/proposals.ts",

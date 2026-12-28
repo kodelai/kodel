@@ -22,6 +22,8 @@ export type WsRoute =
   | { kind: "node-add" }
   | { kind: "task-new"; project?: string }
   | { kind: "onboarding" }
+  /** What usage data is (`usage-ui.tsx`), opened from the question. */
+  | { kind: "usage" }
   /** The pipelines of the projects the filter shows; one pipeline; a new one; an agent's proposal. */
   | { kind: "pipelines" }
   | { kind: "pipeline"; project: string; name: string }
@@ -208,6 +210,7 @@ export function targetOf(hash: string): WsTarget {
     const project = newTask[1] === undefined ? undefined : decode(newTask[1]);
     return { route: project === undefined ? { kind: "task-new" } : { kind: "task-new", project } };
   }
+  if (hash === "#/usage") return { route: { kind: "usage" } };
   if (hash === "#/onboarding") return { route: { kind: "onboarding" } };
   return { route: { kind: "home" } };
 }
@@ -243,6 +246,8 @@ export function hashOf(route: WsRoute): string {
         : `#/task-new/${encodeURIComponent(route.project)}`;
     case "onboarding":
       return "#/onboarding";
+    case "usage":
+      return "#/usage";
     case "pipelines":
       return "#/pipelines";
     case "pipeline":

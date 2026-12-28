@@ -4,10 +4,11 @@
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { useClient } from "./context";
+import { useClient, useClientMaybe, usePlatform } from "./context";
 import { type NodeData, useNodeData } from "./node-data";
 import { pairCodeOf } from "./pair-link";
 import { PLAIN_TEXT } from "./prompt";
+import { usage } from "./usage";
 import { VoiceTalkProvider } from "./voice";
 import { useWide } from "./wide";
 import { Workspace } from "./workspace";
@@ -159,6 +160,14 @@ function AppOfNode(props: AppProps) {
   if (fresh?.me) shown.current = { node: props.node, data: fresh };
   const last = shown.current;
   const kept = last !== undefined && last.node === props.node ? last.data : undefined;
+  const client = useClientMaybe();
+  const { remoteNode } = usePlatform();
+  const known = fresh !== undefined && (fresh.me != null || fresh.noProject);
+  const noProject = fresh?.noProject === true;
+  useEffect(() => {
+    if (known && client !== undefined)
+      usage.open({ client, local: remoteNode === undefined, first: noProject });
+  }, [known, client, noProject]);
   const settled = fresh !== undefined && (fresh.me !== undefined || fresh.noProject);
   const keep = kept !== undefined && !settled;
   return (
@@ -196,7 +205,8 @@ function Screens(props: {
     return <>{notice ?? LOADING}</>;
   }
   const { me, unreachable, noProject, whoami } = data;
-  if (pairCode !== undefined && !me) {
+  // A node with no project says nothing of the device (`me`), but its answer is for a paired one alone.
+  if (pairCode !== undefined && !me && !noProject) {
     return <PairScreen key={pairCode} code={pairCode} onPaired={whoami} />;
   }
   // A phone gets the workspace too, folded to one column (docs/ui.md, "Phone").

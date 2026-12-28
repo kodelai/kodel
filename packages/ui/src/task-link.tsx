@@ -103,6 +103,7 @@ export function TaskLinkDialog(props: {
 
   return (
     <Modal
+      usage="task_link"
       title={mode === "link" ? "Link to a task" : "Create a task from this"}
       onClose={props.onClose}
       actions={

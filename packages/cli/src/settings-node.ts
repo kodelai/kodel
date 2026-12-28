@@ -29,6 +29,8 @@ import {
   type VoiceSettings,
 } from "@kodel-ai/pipeline-core";
 import { sandboxOf } from "@kodel-ai/pipeline-core/node";
+import type { TelemetryService } from "./telemetry/service";
+import { readTelemetryState } from "./telemetry/state-file";
 import type { NodeVoice } from "./voice/node-voice";
 import { VOICE_PROVIDERS, voiceKeyName } from "./voice/providers";
 import { McpSwitch } from "./web/mcp-access";
@@ -39,6 +41,8 @@ export interface NodeSettingsOptions {
   voice?: NodeVoice;
   /** The `--mcp` flag the node was started with: MCP access when the person never switched it. */
   mcpFlag?: boolean;
+  /** The usage data of the node; absent in a process that only reads and proposes. */
+  telemetry?: Pick<TelemetryService, "status" | "decide">;
   /** After a credential changed: the node's redaction takes the new value. */
   secretsChanged?: () => Promise<void>;
   /** Whether Docker answers (a test gives its own). */
@@ -190,6 +194,32 @@ function mcpStore(options: NodeSettingsOptions): ValueStore {
   };
 }
 
+/** The person's answer about usage data (`docs/telemetry.md`); nothing is kept before they gave one. */
+function telemetryStore(options: NodeSettingsOptions): ValueStore {
+  const read = async (): Promise<boolean | undefined> => {
+    const { consent } =
+      (await options.telemetry?.status()) ?? (await readTelemetryState(options.base));
+    return consent === "on" ? true : consent === "off" ? false : undefined;
+  };
+  return {
+    async read(_ctx, paths) {
+      const now = await read();
+      return paths.map(() => now);
+    },
+    async write(ctx, changes) {
+      const { telemetry } = options;
+      if (telemetry === undefined)
+        throw new KodelError("SETTINGS_INVALID", "only the node writes this setting");
+      const now = await read();
+      const changed = changes
+        .filter((c) => !sameSettingValue(c.from, now))
+        .map((c) => ({ setting: c.setting, from: c.from, now }));
+      if (changed.length > 0) throw settingsChanged(changed);
+      await telemetry.decide(changes.at(-1)?.to === true, ctx.by ?? "settings");
+    },
+  };
+}
+
 const dockerAnswers = () =>
   new Promise<boolean>((resolve) => {
     execFile("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 3_000 }, (error) =>
@@ -215,7 +245,11 @@ export function nodeSettingsService(options: NodeSettingsOptions): SettingsServi
       const folder = nodeProjectFolder(base, id);
       return { id, home: { root: entry.path, folder, file: join(folder, "settings.yaml") } };
     },
-    values: { voice: voiceStore(options), "mcp-access": mcpStore(options) },
+    values: {
+      voice: voiceStore(options),
+      "mcp-access": mcpStore(options),
+      telemetry: telemetryStore(options),
+    },
     credentials: { "voice-keys": voiceKeys(options) },
     async params(param, ctx) {
       if (param === "provider") {

@@ -132,6 +132,10 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/mcp-tokens"),
     json("POST", "/v1/node/mcp-tokens/{token}"),
     json("DELETE", "/v1/node/mcp-tokens/{token}"),
+    // Usage data: the state, a window's events on their way to kodel's receiver, a deletion.
+    json("GET", "/v1/telemetry"),
+    json("POST", "/v1/telemetry/events"),
+    json("POST", "/v1/telemetry/delete"),
     json("GET", "/v1/settings"),
     json("POST", "/v1/settings"),
     json("GET", "/v1/settings/proposals"),

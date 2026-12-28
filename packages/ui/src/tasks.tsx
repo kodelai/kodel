@@ -74,6 +74,7 @@ function NewTaskSheet(props: {
   };
   return (
     <Modal
+      usage="task_new"
       title="New task"
       onClose={props.onClose}
       actions={
@@ -318,6 +319,7 @@ export function StartSheet(props: {
   };
   return (
     <Modal
+      usage="task_start"
       title={`Start ${props.taskKey}?`}
       onClose={props.onClose}
       actions={

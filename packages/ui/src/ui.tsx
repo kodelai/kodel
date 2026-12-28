@@ -5,13 +5,18 @@ import type { Session } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PLAIN_TEXT } from "./prompt";
+import { useDialog } from "./usage";
+import type { Dialog } from "./usage-model";
 
 export function Modal(props: {
   title: string;
   onClose: () => void;
   children: ComponentChildren;
   actions: ComponentChildren;
+  /** What it is counted as in usage data; `undefined` for one that only shows what was done. */
+  usage: Dialog | undefined;
 }) {
+  useDialog(props.usage);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") props.onClose();

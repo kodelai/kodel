@@ -329,7 +329,7 @@ bun install --frozen-lockfile
 cd apps/desktop
 rustup toolchain install
 rm -rf src-tauri/target/release/bundle
-APPIMAGE_EXTRACT_AND_RUN=1 bun run build -- --config /work/.release/tauri.json
+KODEL_RELEASE=1 APPIMAGE_EXTRACT_AND_RUN=1 bun run build -- --config /work/.release/tauri.json
 APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a bun run smoke
 b=src-tauri/target/release/bundle
 cp "$b/deb/Kodel_${version}_amd64.deb" "$b/appimage/Kodel_${version}_amd64.AppImage" /out/
@@ -400,6 +400,7 @@ function buildMac(
   if (!native) run("rustup", ["target", "add", target.triple], { cwd: app });
   const env = {
     ...sign.env,
+    KODEL_RELEASE: "1",
     CARGO_TARGET_DIR: cargoTarget,
     KODEL_DESKTOP_DOWNLOADS: join(home, "downloads"),
   };
@@ -612,7 +613,7 @@ async function main(): Promise<void> {
     }
 
     step("npm");
-    run("bun", ["run", "build"], { cwd: src });
+    run("bun", ["run", "build"], { cwd: src, env: { KODEL_RELEASE: "1" } });
     run("node", ["scripts/check-artifact.mjs"], { cwd: src });
     for (const file of ["LICENSE", "README.md"])
       copyFileSync(join(src, file), join(src, "packages", "cli", file));

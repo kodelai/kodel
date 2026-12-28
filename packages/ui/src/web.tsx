@@ -6,10 +6,17 @@ import { App } from "./app";
 import { ClientContext, PlatformContext } from "./context";
 import { WEB_PLATFORM } from "./platform";
 import { initTheme } from "./theme";
+import { usage } from "./usage";
 
 initTheme();
 
-const client = createNodeClient({ baseUrl: location.origin, auth: { kind: "cookie" } });
+usage.init();
+
+const client = createNodeClient({
+  baseUrl: location.origin,
+  auth: { kind: "cookie" },
+  observe: usage.observer,
+});
 const root = document.getElementById("app");
 if (root) {
   render(
