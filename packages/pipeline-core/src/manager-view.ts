@@ -617,7 +617,14 @@ export function sessionEventLine(event: SessionEvent): { kind: string; text: str
     case "message.kodel":
       return { kind: "kodel", text: event.text };
     case "message.completed":
-      return { kind: "agent", text: event.text };
+      return { kind: event.parent === undefined ? "agent" : "subagent", text: event.text };
+    case "subagent.started":
+      return { kind: "subagent", text: `started: ${event.title}` };
+    case "subagent.completed":
+      return {
+        kind: "subagent",
+        text: `${event.status}${event.result === undefined ? "" : `: ${event.result}`}`,
+      };
     case "tool.started":
       return {
         kind: "tool",

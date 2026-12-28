@@ -275,6 +275,7 @@ export function McpAccessSection() {
 
       {made !== undefined ? (
         <Modal
+          usage={undefined}
           title={`“${made.name}” is ready`}
           onClose={() => setMade(undefined)}
           actions={
@@ -296,6 +297,7 @@ export function McpAccessSection() {
 
       {revoking !== undefined ? (
         <Modal
+          usage="mcp_token_revoke"
           title={`Revoke “${revoking.name}”?`}
           onClose={() => setRevoking(undefined)}
           actions={
@@ -364,6 +366,7 @@ function TokenDialog(props: {
   );
   return (
     <Modal
+      usage="mcp_token_edit"
       title={props.token === undefined ? "New token" : `Edit “${props.token.name}”`}
       onClose={props.onClose}
       actions={

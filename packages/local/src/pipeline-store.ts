@@ -14,6 +14,7 @@ import { copyFile, lstat, mkdir, open, readdir, readFile, rename, rm } from "nod
 import { join } from "node:path";
 import { proposalNameProblem } from "@kodel-ai/pipeline-core";
 import type { PipelineStore } from "@kodel-ai/pipeline-core/node";
+import { parse as parseYaml } from "yaml";
 import { z } from "zod/v3";
 import { withDirLock } from "./dir-lock";
 import { nodeProjectOfFolder } from "./node-roots";
@@ -290,4 +291,19 @@ export async function recordPipelineVersion(
 export async function writePipelineFile(dir: string, file: string, text: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   await writeAtomic(join(dir, file), text, 0o644);
+}
+
+/** The kind of each step of a pipeline's text, by its slug: for counting, so nothing is checked and nothing thrown. */
+export function stepKindsOf(text: string): Map<string, string> {
+  const kinds = new Map<string, string>();
+  try {
+    const raw = parseYaml(text) as { nodes?: unknown } | null;
+    for (const node of Array.isArray(raw?.nodes) ? raw.nodes : []) {
+      const { slug, kind } = (node ?? {}) as { slug?: unknown; kind?: unknown };
+      if (typeof slug === "string" && typeof kind === "string") kinds.set(slug, kind);
+    }
+  } catch {
+    // A text that is no YAML has no steps to name.
+  }
+  return kinds;
 }

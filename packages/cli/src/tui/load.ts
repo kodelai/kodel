@@ -359,6 +359,8 @@ async function buildSession(
     dead === undefined &&
     "node" in next &&
     !state.active.some((v) => v.intervention !== undefined) &&
+    // A change of the pipeline that waits for the person holds the step: the agent waits for that decision.
+    (next.node.pipeline_change === undefined || next.node.pipeline_change.refused !== undefined) &&
     worker !== undefined &&
     worker.state === "running" &&
     idle !== undefined

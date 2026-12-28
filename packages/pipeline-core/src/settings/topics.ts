@@ -15,6 +15,7 @@ import rights from "../../agent-docs/settings/rights.md" with { type: "text" };
 import sandbox from "../../agent-docs/settings/sandbox.md" with { type: "text" };
 import secrets from "../../agent-docs/settings/secrets.md" with { type: "text" };
 import tasks from "../../agent-docs/settings/tasks.md" with { type: "text" };
+import usageData from "../../agent-docs/settings/usage-data.md" with { type: "text" };
 import voice from "../../agent-docs/settings/voice.md" with { type: "text" };
 import { type SettingDef, settingsOf } from "./catalog";
 
@@ -35,6 +36,7 @@ const PROSE: Readonly<Record<string, string>> = {
   voice,
   "mcp-access": mcpAccess,
   ports,
+  "usage-data": usageData,
 };
 
 export const SETTINGS_TOPICS: readonly string[] = Object.keys(PROSE);

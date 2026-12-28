@@ -342,6 +342,7 @@ export function LocalDictationCard(props: {
       </div>
       {removing ? (
         <Modal
+          usage="dictation_remove"
           title={`Remove ${title}?`}
           onClose={() => setRemoving(false)}
           actions={

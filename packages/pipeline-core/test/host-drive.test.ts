@@ -77,6 +77,34 @@ describe("planHostTurn", () => {
     });
   });
 
+  test("psjr_no_turn_while_a_change_of_the_pipeline_waits_and_one_after_the_decision", () => {
+    const change = {
+      changes: [],
+      redo: [],
+      standing: "",
+      apply: "kodel pipeline changes apply r_1",
+      hash: "h",
+    };
+    const held = planHostTurn({
+      runId: "r_1",
+      step: node("impl", 1, { pipeline_change: change }),
+      agent: live,
+      given: () => 1,
+    });
+    expect(held).toEqual({ kind: "none", why: "changing" });
+    // A change the engine refused holds nothing: the step is given as always.
+    const refused = planHostTurn({
+      runId: "r_1",
+      step: node("impl", 1, { pipeline_change: { ...change, refused: "it breaks a gate" } }),
+      agent: live,
+      given: () => 1,
+    });
+    expect(refused).toMatchObject({ kind: "turn" });
+    // Decided: the first turn was the only one spent, so the agent is told the step is still open.
+    const after = planHostTurn({ runId: "r_1", step: node("impl"), agent: live, given: () => 1 });
+    expect(after).toMatchObject({ kind: "turn", text: expect.stringContaining("still open") });
+  });
+
   test("v13_the_host_lets_the_agent_of_a_run_that_is_over_go", () => {
     const done = { done: true, run_status: "completed" } as NextStep;
     expect(planHostTurn({ runId: "r", step: done, agent: live, given: () => 0 })).toEqual({

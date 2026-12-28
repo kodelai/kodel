@@ -47,6 +47,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod/v3";
 import { createAgentDecider } from "./agent-decisions";
+import {
+  type AutomationServer,
+  automationInstructions,
+  recordCreated,
+  registerAutomationTools,
+} from "./automation-tools";
 import type { CancelInput, CancelResult } from "./cancel-run";
 import {
   connectorInstructions,
@@ -216,6 +222,8 @@ export interface ServerOptions {
   sessionTask?: SessionTaskHint;
   /** The connectors' tools this server serves, and the gateway each call goes through (TASK-YX58). */
   connectors?: ServedConnectors;
+  /** The start of an automation the session works: its tools, its rules, and the record of what it creates. */
+  automation?: AutomationServer;
 }
 
 /**
@@ -311,9 +319,17 @@ export function createServer(
   const driven =
     options.hostDrives === true ? `${withTasks}\n\n${HOST_DRIVES_INSTRUCTION}` : withTasks;
   const connectorTools = options.connectors?.tools ?? [];
-  const instructions =
-    connectorTools.length === 0 ? driven : `${driven}\n\n${connectorInstructions(connectorTools)}`;
+  const automation = options.automation;
+  const instructions = [
+    ...(automation === undefined ? [] : [automationInstructions(automation.paths)]),
+    driven,
+    ...(connectorTools.length === 0 ? [] : [connectorInstructions(connectorTools)]),
+  ].join("\n\n");
   const server = new McpServer({ name: "kodel", version }, { instructions });
+  if (automation !== undefined) {
+    recordCreated(server, automation);
+    registerAutomationTools(server, automation);
+  }
   const service = new PipelineService(host, {
     engineVersion: version,
     // Asked at each call: the client's name comes with the handshake, after the server is built.

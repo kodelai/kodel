@@ -17,6 +17,9 @@ export function useClient(): NodeClient {
   return client;
 }
 
+/** The client, where a screen may stand before there is one. */
+export const useClientMaybe = (): NodeClient | undefined => useContext(ClientContext);
+
 export function usePlatform(): Platform {
   return useContext(PlatformContext);
 }

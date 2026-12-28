@@ -1,5 +1,7 @@
 // The one place the frontend names the commands of the Rust shell (src-tauri/src/commands). Every command
 // gets a typed wrapper here; the UI imports these, never `invoke` itself.
+import type { AppAction } from "@kodel-ai/node-client/telemetry";
+import { usage } from "@kodel-ai/ui";
 import { type Channel, invoke } from "@tauri-apps/api/core";
 
 /** What every command rejects with, as `src-tauri/src/error.rs` serializes it. */
@@ -23,7 +25,28 @@ function asCommandError(value: unknown): CommandError {
   return { code: "BRIDGE_ERROR", message: String(value) };
 }
 
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+/** The commands a person acts by, under their names in usage data; the rest only read or carry a node's call. */
+const COUNTED: Readonly<Record<string, AppAction>> = {
+  node_start: "app_node_start",
+  node_select: "app_node_select",
+  node_setup: "app_node_setup",
+  node_pair: "app_node_pair",
+  node_forget: "app_node_forget",
+  install_cli_command: "app_cli_install",
+  pick_folder: "app_folder_pick",
+  window_open: "app_window_open",
+  update_install: "app_update_install",
+  node_install: "app_node_install_ssh",
+};
+
+function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const action = COUNTED[command];
+  return action === undefined
+    ? invoked<T>(command, args)
+    : usage.app(action, () => invoked<T>(command, args));
+}
+
+async function invoked<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(command, args);
   } catch (e) {
@@ -496,4 +519,12 @@ export function nodeInstall(
 /** Stops this window's installation; what was done on the server stays. */
 export function nodeInstallCancel(): Promise<void> {
   return call<void>("node_install_cancel", {});
+}
+
+/**
+ * One request to the usage data of this computer (`src-tauri/src/commands/telemetry_relay.rs`): the bundled `kodel`
+ * keeps the answer and sends the events, with or without a node.
+ */
+export function telemetryRelay<T>(request: Record<string, unknown>): Promise<T> {
+  return call<T>("telemetry_relay", { request });
 }

@@ -7,6 +7,7 @@
  * of the host; records of version 1 are not read. No record may carry a credential (`secret-fields.ts`).
  */
 import { z } from "zod/v3";
+import { automationRefSchema } from "../automations/ids";
 import { FIRST_EPOCH, UUID_PATTERN } from "../project";
 import { assertNoSecrets } from "../secret-fields";
 import {
@@ -140,6 +141,8 @@ export const agentRecordSchema = z
     driver: z.literal("host").optional(),
     /** How hard the agent reasons, as it was started: later sessions of its run take it (PSCR-C1). */
     effort: effortSchema.optional(),
+    /** The start of an automation it works; every continuation keeps it. */
+    automation: automationRefSchema.optional(),
   })
   .strict();
 

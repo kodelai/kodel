@@ -12,6 +12,7 @@ import { createContext } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ClientContext, useClient, usePlatform } from "./context";
 import type { VoiceSocket } from "./platform";
+import { usage } from "./usage";
 import {
   addLine,
   askedQuestions,
@@ -429,7 +430,15 @@ export function VoiceTalkProvider(props: { children: ComponentChildren }) {
           }
         };
         let opened = false;
-        socket.onclose = (e) =>
+        const asked = Date.now();
+        const told = (ok: boolean) =>
+          usage.tracker.action("voice_talk", {
+            ok,
+            ms: Date.now() - asked,
+            ...(ok ? {} : { code: "other" }),
+          });
+        socket.onclose = (e) => {
+          if (!opened && !stopped) told(false);
           stop(
             e.code === 1000 || e.code === 1001
               ? undefined
@@ -441,8 +450,10 @@ export function VoiceTalkProvider(props: { children: ComponentChildren }) {
                     fix: "settings",
                   },
           );
+        };
         socket.onopen = () => {
           opened = true;
+          told(true);
           const input = ctx.createMediaStreamSource(stream);
           // A ScriptProcessor needs no module file: the page's policy allows no worklet from a blob.
           const tap = ctx.createScriptProcessor(2048, 1, 1);

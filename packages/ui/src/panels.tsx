@@ -151,6 +151,7 @@ export function Panels(props: {
           <button
             type="button"
             class="ws-pback"
+            data-track="panel_back"
             title={`Back to ${props.words(before).tip}`}
             onClick={() => set(back(layout, p.id))}
           >
@@ -193,6 +194,7 @@ export function Panels(props: {
                     type="button"
                     role="tab"
                     class="ws-ptab-t"
+                    data-track="tab_switch"
                     aria-selected={i === p.on}
                     onClick={() => set(selectTab(layout, p.id, i))}
                   >
@@ -215,6 +217,7 @@ export function Panels(props: {
           <button
             type="button"
             class="ws-wx"
+            data-track="panel_close"
             aria-label="Close"
             title="Close the panel"
             onClick={() => set(closePanel(layout, p.id))}

@@ -15,6 +15,8 @@
  *   `auto` allows everything that is not denied; the deny list is written for both spellings of a path. Whatever
  *   opencode still asks is refused at once.
  * - A subagent works in a child session; its kodel calls are calls of the session, and its end is not the turn's.
+ *   Its words and calls carry the child session's id as `parent`, and `subagent.started`/`subagent.completed` (by the
+ *   same id) say when it began and ended (TASK-PSJR).
  * - A message sent during a turn enters it at the next step (`steer`); the native TUI joins live beside the holder.
  * - TASK-3BXC: the agent can read the password of its server (`ps -E` of its parent), and with it lift its rules, add
  *   an MCP server without the session's mark, run commands outside the rules and read every provider's credential.
@@ -629,6 +631,8 @@ export class OpencodeStreamReader {
   /** The session kodel drives; the sessions below it are its subagents'. */
   session: string | undefined;
   private readonly tree = new Set<string>();
+  /** The child sessions (subagents) that have not ended, with their last words (TASK-PSJR). */
+  private readonly children = new Map<string, { said?: string }>();
   /** A turn of the session runs (between `execution.started` and its end). */
   running = false;
   private interruptAsked = false;
@@ -678,15 +682,31 @@ export class OpencodeStreamReader {
     const type = parsed.type;
     const data = isObject(parsed.data) ? parsed.data : {};
     const sid = text(data.sessionID);
+    let child: { parent: string; title?: string } | undefined;
     if (type === "session.created" && sid !== undefined) {
       const info = isObject(data.info) ? data.info : data;
       const parent = text(data.parentID) ?? text(info.parentID);
-      if (parent !== undefined && this.tree.has(parent)) this.tree.add(sid);
+      if (parent !== undefined && this.tree.has(parent) && !this.tree.has(sid)) {
+        this.tree.add(sid);
+        const title = text(info.title);
+        child = { parent, ...(title === undefined ? {} : { title }) };
+      }
     }
     // The server is the session's own; still, only this session and its subagents are read.
     if (sid !== undefined && !this.tree.has(sid)) return;
     sink.native(parsed);
     const main = sid === undefined || sid === this.session;
+    // A subagent's words and calls carry the id of its child session (TASK-PSJR).
+    const sub = main || sid === undefined ? {} : { parent: sid };
+    if (child !== undefined && sid !== undefined) {
+      this.children.set(sid, {});
+      sink.event({
+        type: "subagent.started",
+        subagent: sid,
+        title: child.title ?? "subagent",
+        ...(child.parent === this.session ? {} : { parent: child.parent }),
+      });
+    }
     switch (type) {
       case "session.execution.started":
         if (!main) return;
@@ -696,14 +716,18 @@ export class OpencodeStreamReader {
         return;
       case "session.text.delta": {
         const piece = text(data.delta) ?? text(data.text);
-        if (main && piece !== undefined && piece !== "") {
-          sink.event({ type: "message.delta", text: piece });
+        if (piece !== undefined && piece !== "") {
+          sink.event({ type: "message.delta", text: piece, ...sub });
         }
         return;
       }
       case "session.text.ended": {
         const said = text(data.text) ?? "";
-        if (main && said.trim() !== "") sink.event({ type: "message.completed", text: said });
+        if (said.trim() !== "") {
+          sink.event({ type: "message.completed", text: said, ...sub });
+          const known = sid === undefined ? undefined : this.children.get(sid);
+          if (!main && known !== undefined) known.said = said;
+        }
         return;
       }
       case "session.tool.input.started": {
@@ -715,7 +739,7 @@ export class OpencodeStreamReader {
       case "session.tool.called": {
         const id = text(data.id) ?? text(data.callID);
         if (id === undefined) return;
-        this.start(id, text(data.name) ?? text(data.tool), data.input, main);
+        this.start(id, text(data.name) ?? text(data.tool), data.input, main, sub.parent);
         return;
       }
       case "session.tool.progress":
@@ -731,7 +755,7 @@ export class OpencodeStreamReader {
       case "session.tool.failed": {
         const id = text(data.id) ?? text(data.callID);
         if (id === undefined) return;
-        this.start(id, text(data.name), undefined, main);
+        this.start(id, text(data.name), undefined, main, sub.parent);
         const ok = type === "session.tool.success";
         const error = isObject(data.error) ? data.error : undefined;
         const message = error === undefined ? undefined : text(error.message);
@@ -740,7 +764,8 @@ export class OpencodeStreamReader {
           type: "tool.completed",
           tool: id,
           ok,
-          ...(output === undefined || output === "" ? {} : { summary: cut(output) }),
+          ...(output === undefined || output === "" ? {} : { summary: cut(output), output }),
+          ...sub,
         });
         // A rule of the session refused it: the engine's refusal. One kodel refused itself is the holder's.
         if (
@@ -807,7 +832,10 @@ export class OpencodeStreamReader {
       }
       case "session.error":
       case "session.execution.failed": {
-        if (!main) return;
+        if (!main) {
+          if (type === "session.execution.failed") this.childEnded(sid, "failed");
+          return;
+        }
         const error = isObject(data.error) ? data.error : undefined;
         const message =
           (error === undefined ? undefined : (text(error.message) ?? text(error.type))) ??
@@ -821,9 +849,11 @@ export class OpencodeStreamReader {
       }
       case "session.execution.succeeded":
         if (main) this.end(this.interruptAsked ? "interrupted" : "ok");
+        else this.childEnded(sid, "completed");
         return;
       case "session.execution.interrupted":
         if (main) this.end("interrupted");
+        else this.childEnded(sid, "stopped");
         return;
       case "session.permissions": {
         if (this.rules === undefined) return;
@@ -857,7 +887,13 @@ export class OpencodeStreamReader {
     this.sink.fail(opencodeTampered(what));
   }
 
-  private start(id: string, given: string | undefined, input: unknown, main: boolean): void {
+  private start(
+    id: string,
+    given: string | undefined,
+    input: unknown,
+    main: boolean,
+    parent: string | undefined,
+  ): void {
     if (this.started.has(id)) return;
     this.started.add(id);
     const name = given ?? this.names.get(id) ?? "tool";
@@ -869,10 +905,33 @@ export class OpencodeStreamReader {
       tool: id,
       name,
       ...(summary === undefined ? {} : { summary }),
+      ...(parent === undefined ? {} : { parent }),
+      ...(input === undefined || input === null ? {} : { input }),
+    });
+  }
+
+  /** A child session's work ended: its subagent's end, with its last words. */
+  private childEnded(sid: string | undefined, status: "completed" | "failed" | "stopped"): void {
+    if (sid === undefined) return;
+    const known = this.children.get(sid);
+    if (known === undefined) return;
+    this.children.delete(sid);
+    this.sink.event({
+      type: "subagent.completed",
+      subagent: sid,
+      status,
+      ...(known.said === undefined ? {} : { result: known.said }),
     });
   }
 
   private end(status: "ok" | "error" | "interrupted"): void {
+    // A subagent cannot outlive the turn that started it: one whose end was not seen ends with it.
+    for (const sid of [...this.children.keys()]) {
+      this.childEnded(
+        sid,
+        status === "ok" ? "completed" : status === "error" ? "failed" : "stopped",
+      );
+    }
     if (!this.running) return;
     const used = this.usage;
     this.running = false;

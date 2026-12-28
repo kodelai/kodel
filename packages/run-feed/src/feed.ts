@@ -194,6 +194,8 @@ export interface FeedView {
   stepLogs: Record<string, FeedEntry[][]>;
   /** The message id of a step's turn to where its live text goes (`stepLogs[key][idx]`). */
   stepByMessage: Record<string, { key: string; idx: number }>;
+  /** The attempt of each list of `stepLogs`, where the source said it: a list is matched to its attempt by it. */
+  stepAttempts: Record<string, Array<number | undefined>>;
   /**
    * Entries of the first turn of a step's attempt. With a delegate that is the delegate's work, and later turns
    * with the same message are the orchestrator's check: a step's panel tells the two logs apart by this.
@@ -219,6 +221,12 @@ export interface SubagentView {
   /** Its log; empty for older events with no `parent_id`. */
   log: FeedEntry[];
   bodies: Record<string, FeedEntryBody>;
+  /** What it was asked to do (the prompt of its start), when the source keeps it. */
+  prompt?: string;
+  /** A worker of a fork: it took a step of its own (`node`), and the step's card is its card. */
+  worker?: boolean;
+  /** Its own subagents, by entry id of its log. */
+  subagents?: Record<string, SubagentView>;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -264,6 +272,9 @@ function permissionOf(
  * The host's message that a step closed (`Step "X" closed: …`). Older runs also carry the result of a check in the
  * same form (`Check "X" passed|failed. …`).
  */
+/** The node's turn for a step its agent left open (`stepTurnText` of `serve/drive.ts`, `again`). */
+const STILL_OPEN_RE = /^Kodel run \S+: step ".*" \(attempt \d+\) is still open\./;
+
 const STEP_CLOSED_RE =
   /^(?:Step ".*" (?:closed: |could not be closed: )|Check ".*" (?:passed|failed)\. |Check ".*" could not be closed: )/;
 
@@ -299,6 +310,8 @@ export function buildFeedView(
   const offers: Record<string, Offer> = {};
   const bodies: Record<string, FeedEntryBody> = {};
   const toolEntry = new Map<string, FeedEntry>();
+  // Calls that a subagent's card stands for: their results are not lines either.
+  const hiddenCalls = new Set<string>();
   // The input of edits by call id: a request for approval has only a summary, the diff comes with the `tool.call`
   // (before it). Taken before the subagent filter, so a subagent's approvals show the edit too.
   const fileInputs = new Map<string, { input: string; truncated: boolean }>();
@@ -317,6 +330,7 @@ export function buildFeedView(
   const turnInChunk = new Map<string, number>();
   const stepLeadEntries: FeedView["stepLeadEntries"] = {};
   const stepByMessage: FeedView["stepByMessage"] = {};
+  const stepAttempts: FeedView["stepAttempts"] = {};
   let currentPrompt = "";
   let tokens = 0;
   let context: FeedView["context"] = null as FeedView["context"];
@@ -336,7 +350,7 @@ export function buildFeedView(
       groupSteps && e.run_id && e.node_slug && e.type !== "pipeline.step"
         ? `${e.run_id}:${e.node_slug}`
         : null;
-    const before = entries.length;
+    let before = entries.length;
     if (e.type === "tool.call" && (p.tool === "edit" || p.tool === "write")) {
       fileInputs.set(str(p.call_id), { input: str(p.input), truncated: p.truncated === true });
     }
@@ -369,8 +383,12 @@ export function buildFeedView(
         const sameAttempt =
           stepKey !== null && attempt !== undefined && attemptOf.get(stepKey) === attempt;
         if (stepKey && attempt !== undefined) attemptOf.set(stepKey, attempt);
-        if (stepKey && !repeat && !sameAttempt)
-          chunkOf.set(stepKey, (chunkOf.get(stepKey) ?? -1) + 1);
+        if (stepKey && !repeat && !sameAttempt) {
+          const idx = (chunkOf.get(stepKey) ?? -1) + 1;
+          chunkOf.set(stepKey, idx);
+          stepAttempts[stepKey] ??= [];
+          (stepAttempts[stepKey] as Array<number | undefined>)[idx] = attempt;
+        }
         const again = repeat || sameAttempt;
         if (stepKey) turnInChunk.set(stepKey, again ? (turnInChunk.get(stepKey) ?? 0) + 1 : 0);
         if (stepKey) {
@@ -380,9 +398,23 @@ export function buildFeedView(
         current = { msg, end: -1, tools: [], approvals: [] };
         openTurns.push(current);
         currentPrompt = promptById.get(msg) ?? "";
-        // A step's instruction is not a person's message (the node's author and the platform wrote it): it goes
-        // to `stepPrompts`, and the step's panel shows it.
-        if (e.run_id && e.node_slug && !again) {
+        // A person's message is theirs wherever it was said: in a step it is a line of the step, where it was said
+        // and before the answer to it (TASK-PSJR), never the step's instruction.
+        if (p.origin === "person") {
+          if (currentPrompt) {
+            entries.push({
+              ...baseEntry(id, "prompt", e.ts),
+              text: currentPrompt,
+              ...(repeat ? { repeat: true } : {}),
+            });
+          }
+          // The node woke the agent again on a step it left open: a mark in the step's log, so the person sees why it
+          // went on.
+        } else if (e.run_id && e.node_slug && STILL_OPEN_RE.test(currentPrompt)) {
+          entries.push({ ...baseEntry(id, "note", e.ts), decision: "step_reminded" });
+          // A step's instruction is not a person's message (the node's author and the platform wrote it): it goes
+          // to `stepPrompts`, and the step's panel shows it.
+        } else if (e.run_id && e.node_slug && !again) {
           const key = `${e.run_id}:${e.node_slug}`;
           stepPrompts[key] ??= [];
           stepPrompts[key].push(currentPrompt);
@@ -418,6 +450,23 @@ export function buildFeedView(
         entries.push({ ...baseEntry(id, "response", e.ts), text });
         break;
       }
+      case "person.message": {
+        // A person's message taken into a turn that runs (`steer`): a line where it was said.
+        const files = Array.isArray(p.files) ? (p.files as FeedEntry["files"]) : undefined;
+        entries.push({
+          ...baseEntry(id, "prompt", e.ts),
+          text: str(p.text),
+          ...(files && files.length > 0 ? { files } : {}),
+        });
+        break;
+      }
+      case "note": {
+        const entry = baseEntry(id, "note", e.ts);
+        entry.decision = str(p.note);
+        entry.text = str(p.text);
+        entries.push(entry);
+        break;
+      }
       case "reasoning": {
         const entry = baseEntry(id, "reasoning", e.ts);
         entry.duration_ms = num(p.duration_ms);
@@ -439,13 +488,19 @@ export function buildFeedView(
         entry.has_body = true;
         // No result yet: the action may wait for approval, so "done" would be untrue.
         entry.pending = true;
-        bodies[id] = { title: tool, input: str(p.input), output: "" };
+        bodies[id] = {
+          title: tool,
+          input: str(p.input),
+          output: "",
+          ...(str(p.body) ? { ref: str(p.body) } : {}),
+        };
         toolEntry.set(str(p.call_id), entry);
         current?.tools.push(entry);
         entries.push(entry);
         break;
       }
       case "tool.result": {
+        if (hiddenCalls.has(str(p.call_id))) break;
         const entry = toolEntry.get(str(p.call_id));
         if (!entry) break;
         delete entry.pending;
@@ -459,7 +514,11 @@ export function buildFeedView(
         }
         entry.duration_ms = num(p.duration_ms);
         const body = bodies[entry.id] ?? { title: entry.tool_name, input: "", output: "" };
-        bodies[entry.id] = { ...body, output: str(p.output) };
+        bodies[entry.id] = {
+          ...body,
+          output: str(p.output),
+          ...(str(p.body) ? { ref: str(p.body) } : {}),
+        };
         break;
       }
       case "file.change": {
@@ -535,6 +594,18 @@ export function buildFeedView(
         entries.push(baseEntry(id, "task_offer", e.ts));
         break;
       case "subagent.start": {
+        // The call that started the subagent (claude's Task: its id is the subagent's) is the subagent's card now.
+        const starter = toolEntry.get(str(p.subagent_id));
+        if (starter) {
+          const at = entries.indexOf(starter);
+          if (at >= 0) {
+            entries.splice(at, 1);
+            // The lines of this event are tagged from `before` on: one fewer line stands before them now.
+            if (at < before) before -= 1;
+          }
+          toolEntry.delete(str(p.subagent_id));
+          hiddenCalls.add(str(p.subagent_id));
+        }
         const entry = baseEntry(id, "subagent", e.ts);
         const description = str(p.description);
         entry.title = description;
@@ -695,6 +766,7 @@ export function buildFeedView(
     stepPrompts,
     stepLogs,
     stepByMessage,
+    stepAttempts,
     stepLeadEntries,
     subagents,
   };
@@ -709,6 +781,22 @@ function pushChunk(
   const chunks = logs[tag.key] as FeedEntry[][];
   chunks[tag.idx] ??= [];
   (chunks[tag.idx] as FeedEntry[]).push(entry);
+}
+
+/** Kodel's calls that name the step a worker takes: `pipeline_take_step`, `pipeline_complete_step`, `pipeline_ask`. */
+const STEP_CALL = /(?:^|__|[._])pipeline_(?:take_step|complete_step|ask)$/;
+
+/** The step a subagent took, by its own calls of kodel: the `node_slug` it named. */
+function workerStep(children: readonly FeedEvent[]): string | undefined {
+  for (const c of children) {
+    if (c.type !== "tool.call" || !STEP_CALL.test(str(c.payload.tool))) continue;
+    const said = `${str(c.payload.input)} ${str(c.payload.object)}`;
+    const slug =
+      /"node_slug"\s*:\s*"([a-z0-9-]+)"/.exec(said)?.[1] ??
+      /\bstep ([a-z0-9-]+)\b/.exec(str(c.payload.object))?.[1];
+    if (slug) return slug;
+  }
+  return undefined;
 }
 
 /** A subagent's panel: its log is its own events built by the same builder, its numbers from its `usage`. */
@@ -742,7 +830,17 @@ function subagentView(
     log: inner?.entries ?? [],
     bodies: inner?.bodies ?? {},
   };
-  if (origin === "step") {
+  if (str(sp.prompt)) view.prompt = str(sp.prompt);
+  // A worker of a fork: its own call of kodel took or handed in a step. Read from its events as they come, so a
+  // live feed and a later read say the same.
+  const took = workerStep(children);
+  if (took !== undefined) {
+    view.worker = true;
+    view.runId = start.run_id;
+    view.node = took;
+  }
+  if (inner && Object.keys(inner.subagents).length > 0) view.subagents = inner.subagents;
+  if (origin === "step" && !view.worker) {
     view.runId = start.run_id;
     view.node = start.node_slug;
   }

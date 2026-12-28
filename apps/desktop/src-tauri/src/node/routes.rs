@@ -132,6 +132,10 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/mcp-tokens"),
     json("POST", "/v1/node/mcp-tokens/{token}"),
     json("DELETE", "/v1/node/mcp-tokens/{token}"),
+    // Usage data: the state, a window's events on their way to kodel's receiver, a deletion.
+    json("GET", "/v1/telemetry"),
+    json("POST", "/v1/telemetry/events"),
+    json("POST", "/v1/telemetry/delete"),
     json("GET", "/v1/settings"),
     json("POST", "/v1/settings"),
     json("GET", "/v1/settings/proposals"),
@@ -244,6 +248,7 @@ pub const ROUTES: &[Route] = &[
     // stream.
     json("GET", "/v1/projects/{id}/runs/{run}/feed"),
     stream("/v1/projects/{id}/runs/{run}/feed/events"),
+    json("GET", "/v1/projects/{id}/runs/{run}/calls/{body}"),
     json(
         "GET",
         "/v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output",
@@ -343,6 +348,20 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/skills/accept"),
     json("GET", "/v1/projects/{id}/skills/edit"),
     json("POST", "/v1/projects/{id}/skills/save"),
+    json("GET", "/v1/automations"),
+    json("POST", "/v1/automations"),
+    json("GET", "/v1/automations/{automation}"),
+    json("POST", "/v1/automations/{automation}"),
+    json("DELETE", "/v1/automations/{automation}"),
+    json("POST", "/v1/automations/{automation}/enabled"),
+    json("POST", "/v1/automations/{automation}/run"),
+    json("GET", "/v1/automations/{automation}/starts/{start}"),
+    json("POST", "/v1/automations/{automation}/starts/{start}/stop"),
+    json("POST", "/v1/automations/{automation}/starts/{start}/seen"),
+    json(
+        "GET",
+        "/v1/automations/{automation}/starts/{start}/artifacts/{artifact}/content",
+    ),
     json("GET", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis/stop"),
@@ -658,10 +677,12 @@ mod tests {
         let p = constant("P");
         let r = constant("R").replace("${P}", &p);
         let w = constant("W").replace("${P}", &p);
+        let a = constant("A");
         let expand = |s: &str| {
             s.trim_matches(|c| c == '"' || c == '`')
                 .replace("${R}", &r)
                 .replace("${W}", &w)
+                .replace("${A}", &a)
                 .replace("${P}", &p)
         };
         let field = |line: &str, name: &str| -> Option<String> {

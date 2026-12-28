@@ -3,6 +3,7 @@
  * engine is listed only when its profile says `managerReady` (a manager closure and a recorded real run exist for
  * it, `docs/engines.md`), its program is on the PATH of the node, and its sign-in is not known to be missing.
  */
+
 import { join } from "node:path";
 import {
   ChatFileStore,
@@ -15,12 +16,15 @@ import {
   sweepCopies,
 } from "@kodel-ai/local";
 import {
+  AUTOMATION_MANAGER_TOOLS,
+  AUTOMATION_TOOLS,
   ENGINE_EFFORTS,
   type ModelChoice,
   redactText,
   servedToolName,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
 import type { ManagerConfig, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { AgentProfile } from "./agent-profiles";
 import { agentProfile } from "./agent-profiles";
@@ -166,6 +170,22 @@ async function engineFacts(
 }
 
 /**
+ * The tools the engine lets a manager call: every tool of the node's server and the connectors granted to it (TASK-YX58),
+ * or the fixed ones of a session an automation started.
+ */
+async function managerServed(
+  deps: NodeManagersDeps,
+  automation: AutomationRef | undefined,
+): Promise<string[]> {
+  if (automation !== undefined) return [...AUTOMATION_MANAGER_TOOLS, ...AUTOMATION_TOOLS];
+  return [
+    ...MANAGER_NODE_TOOL_NAMES,
+    ...(await managerConnectorTools(deps.base, deps.environment)),
+    ...(managerTestSleepFrom(deps.environment) === undefined ? [] : [DEBUG_SLEEP_TOOL]),
+  ];
+}
+
+/**
  * The engine definition of codex: its own tools switched off (`manager-codex.ts`), every turn read-only, the node's
  * manager server its only MCP server. codex names the conversation (a thread) itself.
  */
@@ -202,6 +222,7 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
         exec: deps.self.exec,
         args: deps.self.args,
         env: passedEnv(deps.environment, deps.base),
+        ...(input.automation === undefined ? {} : { automation: input.automation }),
       });
       const argv = codexManagerArgv({ mcpConfig });
       const problem = codexManagerArgvProblem(argv);
@@ -222,7 +243,7 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
           ...(await managerSkills(deps)),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
-          ...(settings?.wake === false
+          ...(settings?.wake === false || input.automation !== undefined
             ? {}
             : {
                 wake: {
@@ -280,12 +301,9 @@ export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef 
         exec: deps.self.exec,
         args: deps.self.args,
         env: passedEnv(deps.environment, deps.base),
+        ...(input.automation === undefined ? {} : { automation: input.automation }),
       });
-      const served = [
-        ...MANAGER_NODE_TOOL_NAMES,
-        ...(await managerConnectorTools(deps.base, deps.environment)),
-        ...(managerTestSleepFrom(deps.environment) === undefined ? [] : [DEBUG_SLEEP_TOOL]),
-      ];
+      const served = await managerServed(deps, input.automation);
       const argv = opencodeManagerArgv({ mcpConfig, served });
       const problem = opencodeManagerArgvProblem(argv, served);
       if (problem !== undefined)
@@ -305,7 +323,7 @@ export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef 
           ...(await managerSkills(deps)),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
-          ...(settings?.wake === false
+          ...(settings?.wake === false || input.automation !== undefined
             ? {}
             : {
                 wake: {
@@ -369,13 +387,9 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
         exec: deps.self.exec,
         args: deps.self.args,
         env: passedEnv(deps.environment, deps.base),
+        ...(input.automation === undefined ? {} : { automation: input.automation }),
       });
-      // The connectors granted to the manager (TASK-YX58): its server serves them, so its allow list names them.
-      const served = [
-        ...MANAGER_NODE_TOOL_NAMES,
-        ...(await managerConnectorTools(deps.base, deps.environment)),
-        ...(managerTestSleepFrom(deps.environment) === undefined ? [] : [DEBUG_SLEEP_TOOL]),
-      ];
+      const served = await managerServed(deps, input.automation);
       const argv = claudeManagerArgv({
         mcpConfig,
         served,
@@ -409,7 +423,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4),
           // unless the person turned the wake-up off
-          ...(settings?.wake === false
+          ...(settings?.wake === false || input.automation !== undefined
             ? {}
             : {
                 wake: {

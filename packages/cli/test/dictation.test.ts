@@ -511,7 +511,7 @@ describe("from the recording to the field", () => {
     expect(w.control.level.current).toBe(0);
     w.at(HOLD_MS + 100);
     w.control.up();
-    await w.settle();
+    await w.until(() => w.draft() !== "fix the" && !w.control.state().working);
     expect(w.control.state()).toEqual({ recording: false, working: false, problem: undefined });
     expect(w.draft()).toBe("fix the said");
     // The only thing the dictation did to the field is put the text in; the controller has no way to send.
@@ -532,7 +532,7 @@ describe("from the recording to the field", () => {
     w.speak(1, 0.2);
     w.at(3000);
     w.control.down();
-    await w.settle();
+    await w.until(() => w.draft() !== "" && !w.control.state().working);
     expect(w.control.state().recording).toBe(false);
     expect(w.draft()).toBe("said");
   });
@@ -547,7 +547,7 @@ describe("from the recording to the field", () => {
     // The key let go after 50 ms: unlike a click on the button, this is not a toggle.
     w.at(50);
     w.control.up({ key: true });
-    await w.settle();
+    await w.until(() => w.draft() !== "" && !w.control.state().working);
     expect(w.control.state().recording).toBe(false);
     expect(w.draft()).toBe("said");
     expect(pressUp({ mode: "pending", downAt: 0 }, 50, true).effect).toBe("stop");

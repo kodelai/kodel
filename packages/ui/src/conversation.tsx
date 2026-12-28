@@ -116,6 +116,8 @@ export function Conversation<V extends ConversationView>(props: {
   /** The models of its engine as the node lists them, where the session's own feed names none (codex, opencode). */
   models?: readonly ModelChoice[];
   data: NodeData;
+  /** What it is called, whatever its first words are. */
+  title?: string | undefined;
   /** The title before the node has said one. */
   fallback: string;
   /** What the input says to whom: "the manager", "the agent". */
@@ -299,7 +301,7 @@ export function Conversation<V extends ConversationView>(props: {
           role="img"
           aria-label={state}
         />
-        <h1>{titleOf(current, chat, props.fallback, props.seed)}</h1>
+        <h1>{props.title ?? titleOf(current, chat, props.fallback, props.seed)}</h1>
         {props.extra?.(current)}
         <span class="ws-sp" />
         {controls?.interrupt && chat.working ? (

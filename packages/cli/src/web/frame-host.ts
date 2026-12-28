@@ -10,6 +10,9 @@
  * - the session's cookie is `SameSite=Strict`: what the frame would load by address goes without it, so a page
  *   reaches no data but what the window gives it through the bridge.
  *
+ * The host also shows a document an agent wrote (`{ t: "document" }`, an HTML file of an automation's start). That one
+ * runs no script at all: it goes into a frame inside the host with an empty `sandbox`, with no kit and no bridge.
+ *
  * The page is one self-contained HTML file; the window checks every message of the bridge (the frame it came from, its
  * shape, its pace).
  */
@@ -96,6 +99,9 @@ const BRIDGE = `(() => {
   new ResizeObserver(() => send({ t: "size", h: document.documentElement.scrollHeight })).observe(document.documentElement);
 })();`;
 
+/** What stands before a document: its own `<!doctype>` comes too late to count, so this one does. */
+const DOCUMENT_HEAD = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:">`;
+
 /**
  * The host: asks the window for the page (again every 200 ms for 10 s, until it comes), takes it once, and writes it
  * with the kit and the bridge in its head. What
@@ -105,9 +111,28 @@ export const FRAME_HOST_JS = `(() => {
   let done = false;
   addEventListener("message", (e) => {
     if (done || e.source !== window.parent || typeof e.data !== "object" || e.data === null) return;
-    if (e.data.t !== "page" || typeof e.data.html !== "string") return;
+    if ((e.data.t !== "page" && e.data.t !== "document") || typeof e.data.html !== "string") return;
     done = true;
     clearInterval(ask);
+    if (e.data.t === "document") {
+      const inner = document.createElement("iframe");
+      inner.setAttribute("sandbox", "");
+      inner.referrerPolicy = "no-referrer";
+      inner.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0;background:#fff;color-scheme:light";
+      // The sandbox alone stops scripts; the policy says it a second time, before anything of the document.
+      // A link away would leave an error in place of the document; as a new window the sandbox refuses it quietly.
+      // The parser runs nothing.
+      const doc = new DOMParser().parseFromString(e.data.html, "text/html");
+      for (const a of doc.querySelectorAll("a[href], area[href]")) {
+        const to = a.getAttribute("href");
+        // A place in the document itself: by its full address, as "#x" alone is read against the host's.
+        if (to.startsWith("#")) { a.setAttribute("href", "about:srcdoc" + to); a.removeAttribute("target"); }
+        else a.setAttribute("target", "_blank");
+      }
+      inner.srcdoc = ${JSON.stringify(DOCUMENT_HEAD)} + doc.documentElement.outerHTML;
+      document.body.append(inner);
+      return;
+    }
     const head = "<style>" + ${JSON.stringify(KIT_CSS)} + "</style><script>" + ${JSON.stringify(BRIDGE)} + "<\\/script>";
     const html = e.data.html;
     const m = /<head[^>]*>/i.exec(html);

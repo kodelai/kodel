@@ -50,6 +50,7 @@ export const SETTING_STORES = [
   "registry",
   "voice",
   "mcp-access",
+  "telemetry",
   "voice-keys",
   "project-secrets",
   "node-secrets",
@@ -1133,6 +1134,40 @@ const access: SettingDef[] = [
   },
 ];
 
+const USAGE_HELP =
+  "Anonymous: counts, outcomes, error codes and the features in use, under a random ID. Never code, prompts, project names or paths. Off deletes what was sent.";
+
+const telemetry: SettingDef[] = [
+  {
+    id: "node.telemetry.runs",
+    scope: "node",
+    section: "usage",
+    store: "telemetry",
+    path: ["runs"],
+    schema: z.boolean(),
+    label: "Share run totals",
+    help: `Once a day this node sends the totals of its runs to Kodel. ${USAGE_HELP}`,
+    effect: "now",
+    kind: "value",
+    control: on,
+    topics: ["usage-data"],
+  },
+  {
+    id: "app.telemetry.activity",
+    scope: "app",
+    section: "usage",
+    store: "device",
+    path: ["kodel.usage", "consent"],
+    schema: z.boolean(),
+    label: "Share app activity",
+    help: `On this device only: the screens opened, the actions done and the errors shown. ${USAGE_HELP}`,
+    effect: "now",
+    kind: "value",
+    control: on,
+    topics: ["usage-data"],
+  },
+];
+
 const device: SettingDef[] = [
   {
     id: "app.voice.button",
@@ -1158,6 +1193,7 @@ export const SETTINGS: readonly SettingDef[] = [
   ...nodeSecrets,
   ...voice,
   ...access,
+  ...telemetry,
   ...device,
 ];
 
@@ -1246,6 +1282,7 @@ export const SECTION_LABELS: Readonly<Record<string, string>> = {
   sources: "Task sources",
   connectors: "Connectors",
   github: "GitHub",
+  usage: "Usage data",
 };
 
 /** Whether `value` of a setting widens what an agent may do: one of its `widensWith`, or any value where it has none. */

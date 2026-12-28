@@ -15,6 +15,9 @@
  *   values, never the partial `stream_event`s).
  * - A call of a kodel tool is a `tool_use` named `mcp__kodel__*`, a subagent's too (it carries `parent_tool_use_id`
  *   and is reported the same way, so the watcher's `lastCall` sees it).
+ * - A subagent (TASK-PSJR) is a `Task`/`Agent` call: `subagent.started` names it by the call's id, its words and calls
+ *   carry that id as `parent`, and `subagent.completed` says its end (its call's result, or, when it ran in the
+ *   background, the end of its task with the report claude gives).
  */
 import type { ChildProcess } from "node:child_process";
 import {
@@ -81,6 +84,14 @@ export const CLAUDE_DENY_MESSAGE =
   "kodel refuses every permission request of a background agent: nobody is there to answer it";
 
 const SUMMARY_CHARS = 300;
+
+/** The tools of claude that start a subagent (`Task` before claude 2.1, `Agent` since). */
+export const CLAUDE_SUBAGENT_TOOLS: ReadonlySet<string> = new Set(["Task", "Agent"]);
+/** The subagents the reader follows at once; past it the oldest is forgotten (its end is then not said). */
+const OPEN_SUBAGENTS = 256;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The few words of a tool's input a person reads beside its name: a command or a path, else the input, cut. */
 export function claudeToolSummary(name: string, input: unknown): string | undefined {
@@ -248,9 +259,51 @@ export class ClaudeStreamReader {
     this.spent = options.resumed === true ? undefined : 0;
   }
 
+  /**
+   * The subagents claude started, by the id of their call, until they end: one the turn waits for ends with its call's
+   * result, one in the background (a task names its call) with the task's end.
+   */
+  private readonly subagents = new Map<string, { background: boolean }>();
+
   /** kodel asked claude to end the turn: the result that ends it is `interrupted`. */
   interrupting(): void {
     this.interruptAsked = true;
+  }
+
+  private subagentStarted(
+    block: { id: string; name: string; input: unknown },
+    parent: string | undefined,
+  ): void {
+    if (this.subagents.size >= OPEN_SUBAGENTS) {
+      const oldest = this.subagents.keys().next().value;
+      if (oldest !== undefined) this.subagents.delete(oldest);
+    }
+    const input = isRecord(block.input) ? block.input : {};
+    const title =
+      (typeof input.description === "string" && input.description.trim() !== ""
+        ? input.description
+        : undefined) ??
+      (typeof input.subagent_type === "string" ? input.subagent_type : block.name);
+    this.subagents.set(block.id, { background: input.run_in_background === true });
+    this.sink.event({
+      type: "subagent.started",
+      subagent: block.id,
+      title,
+      ...(typeof input.prompt === "string" && input.prompt !== "" ? { prompt: input.prompt } : {}),
+      ...(parent === undefined ? {} : { parent }),
+    });
+  }
+
+  private subagentReturned(id: string, isError: boolean, text: string): void {
+    const subagent = this.subagents.get(id);
+    if (subagent === undefined || subagent.background) return;
+    this.subagents.delete(id);
+    this.sink.event({
+      type: "subagent.completed",
+      subagent: id,
+      status: isError ? "failed" : "completed",
+      ...(text === "" ? {} : { result: text }),
+    });
   }
 
   line(text: string): void {
@@ -264,16 +317,13 @@ export class ClaudeStreamReader {
   private item(item: ClaudeItem): void {
     const { sink } = this;
     switch (item.kind) {
-      case "message":
+      case "message": {
+        const parent = item.parent === undefined ? {} : { parent: item.parent };
         for (const block of item.blocks) {
           if (block.type === "text") {
-            // A subagent's words are its own; the session shows what it did (its tools), and its report.
-            if (
-              item.parent === undefined &&
-              item.role === "assistant" &&
-              block.text.trim() !== ""
-            ) {
-              sink.event({ type: "message.completed", text: block.text });
+            // A subagent's words are its own: they carry the id of the call that started it.
+            if (item.role === "assistant" && block.text.trim() !== "") {
+              sink.event({ type: "message.completed", text: block.text, ...parent });
             }
           } else if (block.type === "tool_use") {
             if (item.parent !== undefined && isClaudeKodelCall(block.name)) {
@@ -285,20 +335,31 @@ export class ClaudeStreamReader {
               tool: block.id,
               name: block.name,
               ...(summary === undefined ? {} : { summary }),
+              ...parent,
+              ...(block.input === undefined ? {} : { input: block.input }),
             });
+            if (CLAUDE_SUBAGENT_TOOLS.has(block.name) && block.id !== "")
+              this.subagentStarted(block, item.parent);
           } else {
             sink.event({
               type: "tool.completed",
               tool: block.id,
               ok: !block.isError,
-              ...(block.text === "" ? {} : { summary: block.text }),
+              ...(block.text === "" ? {} : { summary: block.text, output: block.text }),
+              ...parent,
             });
+            this.subagentReturned(block.id, block.isError, block.text);
           }
         }
         return;
+      }
       case "partial":
-        if (item.parent === undefined && item.text !== "") {
-          sink.event({ type: "message.delta", text: item.text });
+        if (item.text !== "") {
+          sink.event({
+            type: "message.delta",
+            text: item.text,
+            ...(item.parent === undefined ? {} : { parent: item.parent }),
+          });
         }
         return;
       case "result": {
@@ -369,7 +430,11 @@ export class ClaudeStreamReader {
         // Every turn of claude begins with it; one that begins while kodel gave it nothing is claude's own.
         sink.event({ type: "turn.begun" });
         return;
-      case "task":
+      case "task": {
+        // A subagent that runs in the background: its call returns at once, its end is this task's.
+        const subagent =
+          item.toolUseId === undefined ? undefined : this.subagents.get(item.toolUseId);
+        if (subagent !== undefined) subagent.background = true;
         sink.event({
           type: "task.started",
           task: item.task,
@@ -377,8 +442,18 @@ export class ClaudeStreamReader {
           ...(item.description === undefined ? {} : { description: item.description }),
         });
         return;
+      }
       case "task_end":
         sink.event({ type: "task.completed", task: item.task, status: item.status });
+        if (item.toolUseId !== undefined && this.subagents.get(item.toolUseId)?.background) {
+          this.subagents.delete(item.toolUseId);
+          sink.event({
+            type: "subagent.completed",
+            subagent: item.toolUseId,
+            status: item.status,
+            ...(item.summary === undefined || item.summary === "" ? {} : { result: item.summary }),
+          });
+        }
         return;
       case "quiet":
         return;

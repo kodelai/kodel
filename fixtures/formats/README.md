@@ -332,3 +332,10 @@ state base, `migrations` and `review`; the pipeline `demo` gives `project.*` and
 step. `run_started` names both pinned versions; the step's `step_served` line and its served record name both, the
 invoked one marked, without their text; the agent read `project.review` with `pipeline_skill_read` and completed the
 step, and the run finished.
+
+## `automations-v1/`
+
+The files of an automation on the node (`docs/automations.md`), format 1, written by hand from the schemas in
+`packages/pipeline-core/src/automations/`: its definition, one start of it, the end a session's server writes, the
+cursor of its triggers and one line of what the session created. `packages/pipeline-core/test/automations.test.ts`
+reads each and writes it back byte for byte.

@@ -415,3 +415,19 @@ async function placeRoutes(api: WebApi) {
   };
   return { call: ask(true), anonymous: ask(false), dir };
 }
+
+test("auto1_the_host_puts_an_agents_document_in_a_frame_that_runs_nothing", () => {
+  // An empty sandbox: no script, no form, no window, an opaque origin. Never a token added to it.
+  expect(FRAME_HOST_JS).toContain('inner.setAttribute("sandbox", "")');
+  expect(FRAME_HOST_JS.match(/"sandbox"/g)).toHaveLength(1);
+  const head = /inner\.srcdoc = ("(?:[^"\\]|\\.)*") \+ doc\.documentElement/.exec(
+    FRAME_HOST_JS,
+  )?.[1];
+  const said = JSON.parse(head ?? '""') as string;
+  expect(said).toContain("default-src 'none'; script-src 'none'");
+  expect(said).not.toContain("http:");
+  // The document gets neither the kit nor the bridge: it returns before the page of a plugin is made.
+  expect(FRAME_HOST_JS.indexOf("inner.srcdoc")).toBeLessThan(
+    FRAME_HOST_JS.indexOf("document.write"),
+  );
+});

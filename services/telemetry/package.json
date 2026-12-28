@@ -1,0 +1,14 @@
+{
+  "name": "@kodel-ai/telemetry",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The receiver of kodel's usage data: a Cloudflare Worker over D1 (docs/telemetry.md)",
+  "license": "Apache-2.0",
+  "scripts": {
+    "local": "bun scripts/local.ts"
+  },
+  "dependencies": {
+    "@kodel-ai/node-client": "workspace:*"
+  }
+}

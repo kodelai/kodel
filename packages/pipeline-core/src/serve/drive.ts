@@ -55,6 +55,8 @@ export type DriveIdle =
   | "running"
   | "stopped"
   | "taken"
+  /** A change of the pipeline waits for the person: the step's hand-in is held until they decide. */
+  | "changing"
   | "given"
   /** A person intervenes in the step and the agent was given that turn: the step waits for the person to end it. */
   | "intervening"
@@ -110,6 +112,11 @@ export function planHostTurn(input: DriveInput): DriveAction {
   const { slug, attempt, taken_by, answered_question, intervention, interventions } = step.node;
   // A step a worker of a fork holds is that worker's: the host gives it to nobody.
   if (taken_by !== undefined) return { kind: "none", why: "taken" };
+  // A change of the pipeline waits for the person: the engine holds the hand-in until they decide, so a turn now would
+  // only have the agent do the step again. The turn comes after the decision, from the attempt's own budget.
+  const change = step.node.pipeline_change;
+  if (change !== undefined && change.refused === undefined)
+    return { kind: "none", why: "changing" };
   // A step handed back after the person answered its question is a new turn of the same attempt (TASK-F8Y4).
   // An intervention (TASK-S8RK) is a turn of its own, given once; after its end the step is a new turn again.
   const base = turnKey(runId, slug, attempt, answered_question);

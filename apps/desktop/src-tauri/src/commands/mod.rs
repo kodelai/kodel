@@ -19,6 +19,7 @@ pub mod open_external;
 pub mod pick_folder;
 pub mod save_file;
 pub mod ssh;
+pub mod telemetry_relay;
 pub mod update;
 pub mod voice;
 pub mod window_open;
@@ -55,6 +56,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         ssh::ssh_open_terminal,
         ssh::node_install,
         ssh::node_install_cancel,
+        telemetry_relay::telemetry_relay,
         update::update_check,
         update::update_install,
         voice::voice_open,

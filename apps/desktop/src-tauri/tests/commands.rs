@@ -517,3 +517,47 @@ fn tasknshz_a_server_nobody_knows_is_said_so() {
             .contains("'nosuchhost.invalid'")
     );
 }
+
+#[test]
+fn telemetry_relay_hands_the_request_to_kodel_on_its_input() {
+    let app = app(kodel("kodel-relay"));
+    // Larger than a pipe holds, so the input and the output have to move together.
+    let events = vec![json!({ "name": "clicked" }); 6000];
+    let request = json!({ "do": "send", "batch_id": "b", "events": events });
+    let answer = invoke_with(
+        &app,
+        "main",
+        "telemetry_relay",
+        json!({ "request": request }),
+    );
+    assert_eq!(
+        answer,
+        Ok(json!({ "args": "telemetry relay", "input": request }))
+    );
+}
+
+#[test]
+fn telemetry_relay_refuses_what_is_no_request() {
+    let app = app(kodel("kodel-relay"));
+    for request in [json!("status"), json!({ "events": "x".repeat(300_000) })] {
+        let answer = invoke_with(
+            &app,
+            "main",
+            "telemetry_relay",
+            json!({ "request": request }),
+        );
+        assert_eq!(code(answer), "TELEMETRY_REQUEST_INVALID");
+    }
+}
+
+#[test]
+fn telemetry_relay_refuses_an_answer_that_is_no_json() {
+    let app = app(kodel("kodel-garbage"));
+    let answer = invoke_with(
+        &app,
+        "main",
+        "telemetry_relay",
+        json!({ "request": { "do": "status" } }),
+    );
+    assert_eq!(code(answer), "KODEL_BAD_OUTPUT");
+}

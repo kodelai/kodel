@@ -9,6 +9,13 @@ declare const __KODEL_COMMIT__: string | undefined;
 
 export const BUILD_COMMIT: string = typeof __KODEL_COMMIT__ === "string" ? __KODEL_COMMIT__ : "dev";
 
+/** Set by the release builds alone (`KODEL_RELEASE=1`); a build on someone's machine is no release. */
+declare const __KODEL_RELEASE__: boolean | undefined;
+
+/** Whether this is a published release: only one sends usage data (`docs/telemetry.md`). */
+export const IS_RELEASE: boolean =
+  typeof __KODEL_RELEASE__ === "boolean" ? __KODEL_RELEASE__ : false;
+
 /** The program that serves the runs: what `run_started.engine` records. */
 export const BUILD: BuildInfo = { version: pkg.version, commit: BUILD_COMMIT };
 

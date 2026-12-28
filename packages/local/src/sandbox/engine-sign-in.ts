@@ -99,7 +99,7 @@ export function deviceLogin(
 }
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the escape sequences of a terminal are what is taken out
-const ANSI = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007]*\u0007/g;
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007\u001b]*\u0007/g;
 
 /** The link and the one-time code a device sign-in printed, once both are there. */
 export function deviceCodeOf(output: string): { url: string; code: string } | undefined {

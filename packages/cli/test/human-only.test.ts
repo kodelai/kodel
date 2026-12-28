@@ -23,6 +23,7 @@ import { DICTATION_HUMAN_COMMANDS } from "../src/dictation-command";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
 import { QUEUE_HUMAN_COMMANDS } from "../src/queue-command";
+import { TELEMETRY_HUMAN_COMMANDS } from "../src/telemetry/command";
 
 const RUN = "r_0mw53d7fj_none";
 const SESSION = "a_000000001_0000";
@@ -114,6 +115,8 @@ const ARGS: Record<string, string[]> = {
   "agent login": ["agent", "login", "no-such-engine"],
   "dictation command set": ["dictation", "command", "set", "whisper-cli"],
   "dictation command clear": ["dictation", "command", "clear"],
+  "telemetry on": ["telemetry", "on"],
+  "telemetry off": ["telemetry", "off"],
 };
 
 let dir: string;
@@ -185,7 +188,8 @@ describe("t47 a person's commands inside an agent session", () => {
         PLUGIN_HUMAN_COMMANDS.length -
         CONNECTOR_HUMAN_COMMANDS.length -
         QUEUE_HUMAN_COMMANDS.length -
-        DICTATION_HUMAN_COMMANDS.length +
+        DICTATION_HUMAN_COMMANDS.length -
+        TELEMETRY_HUMAN_COMMANDS.length +
         1,
     );
     // One call per command of `kodel queue` that changes it (TASK-NBWQ); `kodel queue` alone only reads.
@@ -200,6 +204,9 @@ describe("t47 a person's commands inside an agent session", () => {
       (source(file).match(/ctx\.requireHuman\(\);|await human\((?:true)?\);/g)?.length ?? 0) - 1;
     expect(guards("plugin-commands.ts")).toBe(PLUGIN_HUMAN_COMMANDS.length + 1);
     expect(guards("connector-commands.ts")).toBe(CONNECTOR_HUMAN_COMMANDS.length);
+    expect(source("telemetry/command.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      TELEMETRY_HUMAN_COMMANDS.length,
+    );
     expect(source("dictation-command.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
       DICTATION_HUMAN_COMMANDS.length,
     );

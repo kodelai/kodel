@@ -40,6 +40,7 @@ import type {
   StopVia,
 } from "@kodel-ai/pipeline-core";
 import {
+  AUTOMATION_TOOLS,
   agentProblem,
   BUILD_TEXT_PATTERN,
   effortProblem,
@@ -49,6 +50,7 @@ import {
   SessionError,
   stoppedByPerson,
 } from "@kodel-ai/pipeline-core";
+import type { AutomationRef } from "@kodel-ai/pipeline-core/automations";
 import { agentToolName } from "@kodel-ai/pipeline-core/plugins";
 import { ENDED_BY_SIGNAL, HOST_DRIVES_NOTE } from "@kodel-ai/pipeline-core/serve";
 import { stateLabel } from "./agent-commands";
@@ -72,6 +74,7 @@ import { projectSkills } from "./skills";
 import {
   type AskInput,
   type ContinueSessionInput,
+  type PreflightCode,
   type PreflightInput,
   type PreflightResult,
   type RestartInput,
@@ -240,6 +243,7 @@ function parseAgent(raw: unknown): SessionListEntry["agent"] {
     ...(typeof agent.resumes === "string" ? { resumes: agent.resumes } : {}),
     ...(agent.driver === "host" ? { driver: "host" as const } : {}),
     ...(typeof agent.effort === "string" ? { effort: agent.effort as Effort } : {}),
+    ...(agent.automation === undefined ? {} : { automation: agent.automation as AutomationRef }),
   };
 }
 
@@ -688,15 +692,16 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     driver?: "host";
     /** How hard it reasons: given in every mechanism and kept in its record (PSCR-C1). */
     effort?: Effort;
+    /** The start of an automation it works: in its server's command and in its record. */
+    automation?: AutomationRef;
   }) => {
     const { profile: p, mechanism, settings, conversation, effort } = input;
     // The connectors' tools the project's server may serve (TASK-YX58): the server lists only those of the run's
     // steps and checks every call; an engine with an allow list must still name them.
     const connectorNames = (await deps.connectorTools?.().catch(() => [])) ?? [];
+    const more = [...connectorNames, ...(input.automation === undefined ? [] : AUTOMATION_TOOLS)];
     const allowed =
-      connectorNames.length === 0
-        ? input.allowed
-        : [...new Set([...input.allowed, ...p.allowlist(connectorNames)])];
+      more.length === 0 ? input.allowed : [...new Set([...input.allowed, ...p.allowlist(more)])];
     const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
     const effortRefused = startEffortProblem(p, mechanism, settings, effort);
@@ -723,7 +728,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       : manual !== undefined
         ? {
             ...partsOf(p, mechanism),
-            mcpConfig: p.mcpConfig({ ...server, manual, ...(sdk ? { decideInWindow: true } : {}) }),
+            mcpConfig: p.mcpConfig({
+              ...server,
+              manual,
+              ...(sdk ? { decideInWindow: true } : {}),
+              ...(input.automation === undefined ? {} : { automation: input.automation }),
+            }),
           }
         : partsOf(p, mechanism, runServer);
     const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
@@ -863,6 +873,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
           ...(hostDrives ? { driver: "host" as const } : {}),
           ...(effort === undefined ? {} : { effort }),
+          ...(input.automation === undefined ? {} : { automation: input.automation }),
         },
       },
       input.takeName === undefined ? undefined : { takeName: input.takeName },
@@ -1092,7 +1103,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       prompt: input.text,
       ...(input.files === undefined ? {} : { files: input.files }),
       mechanism,
-      settings: input.settings,
+      settings:
+        input.model === undefined ? input.settings : { ...input.settings, model: input.model },
       allowed,
       conversation:
         p.namesConversation === true
@@ -1102,7 +1114,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       personFirst: true,
       worker: input.worker,
-      ...effortFrom(undefined, input.settings),
+      ...effortFrom(input.effort, input.settings),
+      ...(input.automation === undefined ? {} : { automation: input.automation }),
     });
   };
 
@@ -1147,11 +1160,17 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       worker: input.worker,
       takeName: input.previous.id,
       ...effortFrom(input.effort, found.settings),
+      ...(input.automation === undefined ? {} : { automation: input.automation }),
     });
   };
 
   const preflight = async (input: PreflightInput): Promise<PreflightResult> => {
-    const refuse = (reason: string): PreflightResult => ({ ok: false, reason });
+    const refuse = (reason: string, code?: PreflightCode, engine?: string): PreflightResult => ({
+      ok: false,
+      reason,
+      ...(code === undefined ? {} : { code }),
+      ...(engine === undefined ? {} : { engine }),
+    });
     if (deps.platform === "win32") return refuse("agents are not supported on Windows yet");
     // First of the project's own conditions: a worker whose server would not start has no kodel tool.
     try {
@@ -1191,7 +1210,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     const program = workerProgramOf(profile, found.settings, mechanism);
     // A program given by its path is the person's committed choice; a bare name is looked up.
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
-      return refuse(`${program} was not found on PATH`);
+      return refuse(`${program} was not found on PATH`, "engine_not_found", profile.name);
     }
     // Nobody waits on an unattended start's answer to a probe made a moment ago (the node's readiness has just
     // asked the same): it is taken as it was. A start a person watches asks again.
@@ -1200,10 +1219,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       sdkVersionProblem(profile, mechanism, program, probeWith),
       profile.authProbe(probeWith, deps.clock, deps.probeTimeoutMs),
     ]);
-    if (tooOld !== undefined) return refuse(tooOld);
+    if (tooOld !== undefined) return refuse(tooOld, "engine_too_old", profile.name);
     if (auth.known && !auth.loggedIn) {
       return refuse(
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
+        "engine_not_signed_in",
+        profile.name,
       );
     }
     // An agent in the sandbox signs in with what the person gave it there (`kodel agent login`): without it the start
@@ -1223,6 +1244,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         // The command goes as a field of its own: the window copies that, never a piece of the sentence.
         return {
           ok: false,
+          code: "sandbox_not_signed_in",
+          engine: profile.name,
           reason: `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
           ...(/^[a-z0-9-]+$/.test(profile.name)
             ? { command: `kodel agent login ${profile.name}` }
@@ -1241,6 +1264,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         input.pipelineProblem === undefined
           ? "no pipeline loads"
           : `no pipeline loads: ${input.pipelineProblem}`,
+        "no_pipeline",
       );
     }
     const notes = found.note === undefined ? [] : [found.note];
@@ -1257,6 +1281,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         if (input.unattended === true) {
           return refuse(
             `${ask}, and nobody is there to answer: start ${profile.program} in the project root once and accept, or start the task yourself`,
+            "folder_not_trusted",
           );
         }
         notes.push(`${ask}: open the agent and answer it`);

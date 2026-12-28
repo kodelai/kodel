@@ -3,6 +3,7 @@
  * Adding a node: pairing one that runs (`PairScreen`), or installing one on a server over SSH (`SshWizard`). The same
  * screen in the workspace ("Add a node…" of the node switch), on the first run and in a window that shows no node.
  */
+import { useDialog } from "@kodel-ai/ui";
 import { useState } from "preact/hooks";
 import type { NodesAnswer } from "../bridge.ts";
 import { PairScreen } from "./picker.tsx";
@@ -21,6 +22,7 @@ export function AddNode(props: {
   start?: "pair" | "install";
 }) {
   const [way, setWay] = useState<"pair" | "install">(props.start ?? "pair");
+  useDialog(way === "pair" ? "node_pair" : "node_ssh");
   const switcher = (
     <div class="add-node-ways" role="tablist">
       <button

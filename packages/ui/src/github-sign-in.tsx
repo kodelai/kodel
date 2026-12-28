@@ -78,6 +78,7 @@ export function CopyIconButton(props: { text: string; label: string; id?: string
     <button
       type="button"
       class="ws-mcp-copy"
+      data-track="copy"
       id={props.id}
       title={done ? "Copied" : props.label}
       aria-label={props.label}

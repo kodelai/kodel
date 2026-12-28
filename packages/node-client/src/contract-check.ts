@@ -10,6 +10,7 @@
  * of `contract.ts` it stands for at compile time (`fits` below), so the two cannot drift apart without the typecheck
  * saying so. A subpath of its own (`@kodel-ai/node-client/contract-check`): the page's bundle does not carry zod.
  */
+
 import type { CheckItem, RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod/v3";
 import { NODE_API_HEADER, NODE_API_VERSION } from "./api-version";
@@ -38,6 +39,7 @@ import type {
   TasksLoad,
   WorkerView,
 } from "./contract";
+import { withoutTrailing } from "./trailing";
 
 /** Compiles only when every value of type `T` passes for what schema `S` reads: the schema asks nothing `T` lacks. */
 type Fits<T, S extends z.ZodTypeAny> = T extends z.input<S> ? true : false;
@@ -1003,7 +1005,7 @@ function mcpMessageOf(type: string, text: string | undefined): unknown {
  * it closes at once.
  */
 export async function checkContract(target: ContractTarget): Promise<ContractProblem[]> {
-  const base = target.baseUrl.replace(/\/+$/, "");
+  const base = withoutTrailing(target.baseUrl, "/");
   const doFetch: Fetch = target.fetch ?? ((input, init) => fetch(input, init));
   const timeoutMs = target.timeoutMs ?? 10_000;
   const headers: Record<string, string> =

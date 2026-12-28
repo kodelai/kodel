@@ -27,6 +27,7 @@ import {
   sendDrafted,
   wholeGateComment,
 } from "./review-model";
+import { useDialog } from "./usage";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -296,6 +297,7 @@ export function GateConfirm(props: {
   const { flow } = props;
   const { confirm, opening, outdated } = flow;
   const id = gateIds(props.idSuffix);
+  useDialog((opening ?? confirm ?? outdated) ? "gate_decide" : undefined);
   if (outdated && !confirm) {
     return (
       <OutdatedConfirm

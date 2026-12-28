@@ -11,8 +11,8 @@
  *
  * A file a person attaches to a chat goes as a `Blob` body: its bytes cross the IPC in base64, and the call is
  * numbered so that an abort cancels it in Rust (the node keeps nothing of an upload it did not finish); an answer
- * that came before the cancel is given all the same, so the screen can take back what the node kept. A picture comes
- * back the same way, as bytes.
+ * that came before the cancel is given all the same, so the screen can take back what the node kept. A picture, a
+ * video or any body that is not whole UTF-8 comes back the same way, as bytes.
  */
 import { type Fetch, WAIT_HEADER } from "@kodel-ai/node-client";
 import { Channel } from "@tauri-apps/api/core";

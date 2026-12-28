@@ -70,7 +70,11 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
       readdirSync(sdkDir)
         .filter((f) => f.includes("-sdk"))
         .sort(),
-    ).toEqual(["events-sdk.jsonl", ...sdkRecords.map(([file]) => file).sort()]);
+    ).toEqual([
+      "events-calls-sdk.jsonl",
+      "events-sdk.jsonl",
+      ...sdkRecords.map(([file]) => file).sort(),
+    ]);
     // the agent record an engine that names its conversation leaves: replaced once by the holder
     const observed = JSON.parse(readFileSync(join(v1, "agent-observed.json"), "utf8"));
     expect(observed).toMatchObject({ source: "observed" });
@@ -105,8 +109,17 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     if (!read.ok) return;
     expect(read.events.map(eventLine).join("")).toBe(text);
     for (const event of read.events) expect(isFeedEvent(event)).toBe(true);
-    // every type the feed holds is in the golden
-    expect(new Set(read.events.map((e) => e.type))).toEqual(
+    // the calls of an agent and its subagents (TASK-PSJR) are a golden of their own
+    const callsText = readFileSync(join(sdkDir, "events-calls-sdk.jsonl"), "utf8").replace(
+      /\r\n/g,
+      "\n",
+    );
+    const calls = decodeEvents(callsText);
+    expect(calls).toMatchObject({ ok: true, skipped: 0, torn: false });
+    if (!calls.ok) return;
+    expect(calls.events.map(eventLine).join("")).toBe(callsText);
+    // every type the feed holds is in the goldens
+    expect(new Set([...read.events, ...calls.events].map((e) => e.type))).toEqual(
       new Set([...FEED_EVENT_TYPES].filter((t) => t !== "log.truncated")),
     );
     // a newer line stops the reading, with what came before it
@@ -248,7 +261,8 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     let seq = 0;
     // the lines are ASCII: their length is their size in bytes
     while (text.length <= EVENTS_LOG_LIMIT) text += line(++seq);
-    expect(EVENTS_LOG_LIMIT).toBe(4 * 1024 * 1024);
+    // psjr: 16 MiB since a call carries its input and the tail of its output
+    expect(EVENTS_LOG_LIMIT).toBe(16 * 1024 * 1024);
     // under the limit nothing is cut
     expect(
       capEventsLog(line(1), { id: "00000000-0000-7000-8000-000000000000", seq: 2, ts: 5 }),

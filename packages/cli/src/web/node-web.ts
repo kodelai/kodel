@@ -206,6 +206,8 @@ export interface NodeWebOptions {
   talks?: import("../voice/talks").VoiceTalks;
   /** The settings of the node and its projects (TASK-9W9E). Absent for `--demo`: those routes are then not found. */
   settings?: import("@kodel-ai/local").SettingsService;
+  /** The usage data of the node (`docs/telemetry.md`). Absent for `--demo`: those routes are then not found. */
+  telemetry?: import("../telemetry/service").TelemetryService;
   /** The skills agents proposed (`docs/skills.md`). Absent for `--demo`: those routes are then not found. */
   skillProposals?: HandlerOptions["skillProposals"];
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
@@ -216,6 +218,8 @@ export interface NodeWebOptions {
   selfUpdate?: HandlerOptions["selfUpdate"];
   /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
   analysis?: HandlerOptions["analysis"];
+  /** The automations of the node; without it their routes answer 404. */
+  automations?: HandlerOptions["automations"];
   queue?: HandlerOptions["queue"];
 }
 
@@ -465,12 +469,14 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.voice === undefined ? {} : { voice: options.voice }),
     ...(options.dictation === undefined ? {} : { dictation: options.dictation }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
+    ...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
     ...(options.skillProposals === undefined ? {} : { skillProposals: options.skillProposals }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
     ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
+    ...(options.automations === undefined ? {} : { automations: options.automations }),
     ...(options.queue === undefined ? {} : { queue: options.queue }),
     ...(options.managerMcp === undefined
       ? {}
@@ -512,6 +518,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
                 .map((p) => p.id),
           },
         }),
+    ...(options.automations === undefined ? {} : { automations: options.automations }),
     forwards: forwardProxy,
     forwardPaths: {
       open: openForwardFor,

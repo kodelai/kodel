@@ -250,14 +250,14 @@ describe("agent stopped: the run's feed", () => {
     ],
     edges: [],
   };
-  const feed = (now: number, events: SessionEvent[]) =>
+  const feed = (now: number, events: SessionEvent[], node: Record<string, unknown> = {}) =>
     buildRunFeed({
       runId: RUN,
       project: "p",
       state,
       journal: [...journal, record("step_served", 3, ENTERED + 500, { node: "plan", attempt: 2 })],
       spec: spec as never,
-      next: { node: {} } as unknown as NextStep,
+      next: { node } as unknown as NextStep,
       records: [
         {
           record: { id: "a_000000001_fake", name: `kw-${RUN}`, started: NOW - 120_000, live: true },
@@ -281,6 +281,18 @@ describe("agent stopped: the run's feed", () => {
     );
     // Within the grace the step still runs.
     expect(idleAgentStep(feed(NOW - 20_000, events))).toBeNull();
+  });
+
+  test("psjr_no_stop_is_marked_while_a_change_of_the_pipeline_waits", () => {
+    const events = [
+      turn("turn.started", 1, ENTERED + 1_000),
+      turn("turn.completed", 1, NOW - 30_000),
+    ];
+    const change = { changes: [], redo: [], standing: "", apply: "kodel pipeline changes apply" };
+    expect(idleAgentStep(feed(NOW, events, { pipeline_change: change }))).toBeNull();
+    // A refused change holds nothing: the agent did stop.
+    const refused = feed(NOW, events, { pipeline_change: { ...change, refused: "no" } });
+    expect(idleAgentStep(refused)?.slug).toBe("plan");
   });
 });
 

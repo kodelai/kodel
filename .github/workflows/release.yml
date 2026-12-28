@@ -120,9 +120,17 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
       - run: bun run typecheck
       - run: bun run lint
-      # The whole suite gates a release; an alpha build has had the CI of its pull request.
+      # The whole suite gates a release, run as ci.yml runs it (built once before, each test file in a process of its
+      # own); an alpha build has had the CI of its pull request.
       - if: needs.plan.outputs.channel != 'alpha'
-        run: bun test
+        run: bun run build
+      - if: needs.plan.outputs.channel != 'alpha'
+        run: bun test --parallel --timeout 20000
+        env:
+          KODEL_TEST_ARTIFACT_BUILT: "1"
+          KODEL_REQUIRE_PROCTABLE: "1"
+          KODEL_REQUIRE_SOCKET: "1"
+          KODEL_REQUIRE_NODE: "1"
 
   desktop:
     needs: [plan, check]
@@ -228,6 +236,7 @@ jobs:
           fi
       - name: Build
         env:
+          KODEL_RELEASE: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bun run build -- --config "$RUNNER_TEMP/release.json"
@@ -352,6 +361,8 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
       - run: bun run build
+        env:
+          KODEL_RELEASE: "1"
       - run: node scripts/check-artifact.mjs
       - name: Add LICENSE and README to the package
         run: cp LICENSE README.md packages/cli/

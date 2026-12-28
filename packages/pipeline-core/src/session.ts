@@ -6,11 +6,13 @@
  * Session errors have their own code set, outside the MCP `ERROR_CODES` (which stay pinned).
  */
 
+import { type AutomationRef, automationRefSchema } from "./automations/ids";
 import { isStarted, type Started } from "./origin";
 import { ENGINE_PROFILE_NAME } from "./registry";
 import type { SandboxSettings } from "./sandbox";
 import type { AttachStream, ByeMessage, SdkWelcome, SessionAttachment } from "./session-frames";
 import { isTerminalSize, parseAttachments } from "./session-frames";
+import type { CallBody } from "./sessions/bodies";
 import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
 export const SESSION_FORMAT_VERSION = 2;
@@ -85,6 +87,11 @@ export interface SessionAgent {
    * session of the run (a resume, a question at a gate, a restart) takes it from here, not from the config.
    */
   effort?: Effort;
+  /**
+   * The start of an automation the session works (`docs/automations.md`): its server serves the tools of that start and
+   * no other, and every session that continues the conversation keeps it.
+   */
+  automation?: AutomationRef;
 }
 
 /** An engine's profile name, as the `engines` block spells it. */
@@ -97,7 +104,10 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (typeof agent !== "object" || agent === null || Array.isArray(agent)) {
     return "agent is not an object";
   }
-  const { engine, session, resumes, driver, effort, ...rest } = agent as Record<string, unknown>;
+  const { engine, session, resumes, driver, effort, automation, ...rest } = agent as Record<
+    string,
+    unknown
+  >;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `agent.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -115,6 +125,9 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (driver !== undefined && driver !== "host") return "agent.driver is not host";
   if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
     return "agent.effort is not valid";
+  }
+  if (automation !== undefined && !automationRefSchema.safeParse(automation).success) {
+    return "agent.automation is not valid";
   }
   return undefined;
 };
@@ -876,6 +889,11 @@ export interface SessionAdapter {
   subscribe?(id: string, opts?: { from?: number; native?: boolean }): Promise<SdkSubscription>;
   /** Only with `capabilities().sdk`, for an sdk session: the events its feed kept after `from` (what a reader gets after the session ended). */
   feed?(id: string, from?: number): Promise<SessionEvent[]>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session: the whole body of one call its feed names (`tool.completed.body`,
+   * `sessions/bodies.ts`); `undefined` when it keeps none by that id. A body of a newer kodel is `NEWER_FORMAT`.
+   */
+  callBody?(id: string, body: string): Promise<CallBody | undefined>;
   /**
    * Only with `capabilities().sdk`, for an sdk session of an engine whose `nativeAttach` is live: how a person's own
    * program of the engine joins it beside the holder (`NativeLaunch`); `NOT_ATTACHABLE` when the holder refuses.

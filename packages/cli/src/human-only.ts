@@ -10,6 +10,7 @@ import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
 import { DICTATION_HUMAN_COMMANDS } from "./dictation-command";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 import { QUEUE_HUMAN_COMMANDS } from "./queue-command";
+import { TELEMETRY_HUMAN_COMMANDS } from "./telemetry/command";
 
 export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "gate",
@@ -56,6 +57,7 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   ...CONNECTOR_HUMAN_COMMANDS,
   ...AGENT_HUMAN_COMMANDS,
   ...DICTATION_HUMAN_COMMANDS,
+  ...TELEMETRY_HUMAN_COMMANDS,
 ];
 
 /** What a person's command says when it is run inside an agent's session. */

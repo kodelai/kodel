@@ -338,7 +338,7 @@ const GITHUB_HOSTS =
 export function patchPaths(patch: string): string[] {
   const out = new Set<string>();
   for (const line of patch.split("\n")) {
-    const m = /^(?:\+\+\+|---) (?:[ab]\/)?(.+?)\s*$/.exec(line);
+    const m = /^(?:\+\+\+|---) (?:[ab]\/)?(.+)$/.exec(line.trimEnd());
     if (m?.[1] && m[1] !== "/dev/null") out.add(m[1]);
   }
   return [...out];

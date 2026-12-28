@@ -290,11 +290,18 @@ describe("fhxb the recorded streams of codex", () => {
     expect(replay.events.filter((e) => e.type === "message.delta").length).toBeGreaterThan(10);
     expect(sequence(replay.events)).toEqual([
       "message.completed",
+      // psjr: the main thread says a sub-agent started (`subAgentActivity`); its words carry its thread as `parent`
+      "subagent.started",
+      "usage.limits",
+      "message.completed",
       "usage.limits",
       // The sub-agent's call of a kodel tool, on its own thread: a tool call like any other (the watcher's lastCall).
       "tool.started kodel.pipeline_attachment_list",
       "tool.completed ok",
       "usage.limits",
+      "message.completed",
+      "usage.limits",
+      "subagent.completed",
       "tool.started kodel.pipeline_next_step",
       "tool.completed ok",
       "usage.limits",

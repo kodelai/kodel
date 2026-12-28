@@ -92,6 +92,8 @@ export interface WebServerOptions {
    * reads them at each tick and says `event: settings` when they changed; the pages read their inbox and cards again.
    */
   settings?: { waiting(): Promise<readonly string[]> };
+  /** The automations of the node: read at each tick for `event: automations`. */
+  automations?: { service: { list(): Promise<unknown> } };
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
   /**
@@ -278,6 +280,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
   let lastSettings: string | undefined;
+  let lastAutomations: string | undefined;
   let lastManagers: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */
@@ -380,6 +383,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
       await pollSettings();
+      await pollAutomations();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
       for (const id of [...lastProposals.keys()]) if (!listed.has(id)) lastProposals.delete(id);
     } catch {
@@ -397,6 +401,18 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const first = lastSettings === undefined;
       lastSettings = text;
       if (!first) broadcast("settings", text);
+    } catch {
+      // tried again at the next tick
+    }
+  };
+  /** `event: automations` when anything a person sees of them changed: a start, its result, a change of one. */
+  const pollAutomations = async () => {
+    if (options.automations === undefined) return;
+    try {
+      const text = JSON.stringify(redactAll(await options.automations.service.list(), redactText));
+      if (text === lastAutomations) return;
+      lastAutomations = text;
+      broadcast("automations", text);
     } catch {
       // tried again at the next tick
     }
@@ -476,6 +492,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     send(res, "node", lastNode);
     for (const { text } of last.values()) send(res, "runs", text);
     if (lastManagers !== undefined) send(res, "managers", lastManagers);
+    if (lastAutomations !== undefined) send(res, "automations", lastAutomations);
     for (const { text } of lastWorkers.values()) send(res, "workers", text);
     for (const text of lastProposals.values()) send(res, "pipeline_proposals", text);
     if (source.projects().some((p) => !last.has(p.id)) || lastManagers === undefined) void poll();

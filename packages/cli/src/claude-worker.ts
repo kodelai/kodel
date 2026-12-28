@@ -8,6 +8,7 @@
  * `claudeProfile`, the `claude` entry of `agent-profiles.ts`; another agent is another entry there, and
  * `WorkerLauncher`, the TUI and `kodel mcp`'s flags do not know which agent runs.
  */
+
 import { sep } from "node:path";
 import {
   parseTerminalCommand,
@@ -24,6 +25,7 @@ import {
   redactText,
   validateSpec,
 } from "@kodel-ai/pipeline-core";
+import { type AutomationRef, automationRefText } from "@kodel-ai/pipeline-core/automations";
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import type { AgentProfile, ProfileSessionArgv, ProfileWorkerArgv } from "./agent-profiles";
 import { digest } from "./claude-stream";
@@ -32,6 +34,7 @@ import { DICTATION_HUMAN_COMMANDS } from "./dictation-command";
 import { plain } from "./plain";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 import { QUEUE_HUMAN_COMMANDS } from "./queue-command";
+import { TELEMETRY_HUMAN_COMMANDS } from "./telemetry/command";
 import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launcher";
 
 /** The tools the worker may use besides its kodel server. `Bash` whole: `dev.yaml` needs tests, git and gh. */
@@ -101,6 +104,9 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   ...CONNECTOR_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...DICTATION_HUMAN_COMMANDS.map((command) => `${command}*`),
+  ...TELEMETRY_HUMAN_COMMANDS.map((command) => `${command}*`),
+  // The desktop app's way to the same answer.
+  "telemetry relay*",
 ];
 
 /**
@@ -235,6 +241,8 @@ export interface McpConfigInput {
    * (`--session-task`): its agent is told the key, or offered once to create or link a task.
    */
   manual?: { task?: string };
+  /** The start of an automation the session works (`--automation`): its server serves the tools of that start. */
+  automation?: AutomationRef;
 }
 
 /**
@@ -267,6 +275,9 @@ export function workerMcpConfig(input: McpConfigInput): string {
                 "--manual-session",
                 ...(input.manual.task === undefined ? [] : ["--session-task", input.manual.task]),
               ]),
+          ...(input.automation === undefined
+            ? []
+            : ["--automation", automationRefText(input.automation)]),
         ],
         ...(input.stateDir === undefined && input.node === undefined
           ? {}

@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "consent": "off",
+  "consent_v": 1,
+  "decided": { "at": 1798286400000, "by": "terminal" },
+  "deletes": [{ "install_id": "5b0c1d9e-7a44-4c1b-9d3e-0a6f2b8c4d10", "asked_at": 1798286400000 }]
+}

@@ -169,7 +169,7 @@ export function spanOfNode(node: SpanNode | null): SourceSpan | undefined {
 const plain = (line: string): string =>
   line
     .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/, "")
-    .replace(/[*_`~]|\[|\]\([^)]*\)/g, "")
+    .replace(/[*_`~]|\[|\]\([^)\]]*\)/g, "")
     .replace(/\s+/g, " ")
     .trim();
 

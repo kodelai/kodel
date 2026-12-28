@@ -13,6 +13,7 @@ new kind of problem. The visual reference (which product's look we follow) is st
   screenshot, not only the commits.
 - Draw from the person's task, not from the API: start from what they want to get done on the screen, then see
   which calls it needs.
+- A new screen or control is in the list of usage data (`AGENTS.md`, "Usage data").
 
 ## Structure
 

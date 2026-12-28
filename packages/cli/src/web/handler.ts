@@ -27,6 +27,7 @@ import { createHash } from "node:crypto";
 import type { OverrideCheck, SettingsService, SkipCheck, SkipMarkCheck } from "@kodel-ai/local";
 import {
   type AnswerCheck,
+  type CallBodyView,
   type HandEditLook,
   NODE_API_HEADER,
   NODE_API_VERSION,
@@ -45,12 +46,14 @@ import {
   type SkillProposalView,
   type SkillSaveBody,
   type SkillsAnswer,
+  type TaskAutomation,
   type TaskDraftView,
   type WebDiff,
   type WebDiffRow,
 } from "@kodel-ai/node-client";
 import {
   CARD_VIA_PATTERN,
+  type CallBody,
   type CardNote,
   cardOfVia,
   checkCardNote,
@@ -60,6 +63,7 @@ import {
   FEEDBACK_MESSAGE_MAX,
   FEEDBACK_TYPES,
   type ForcedWarning,
+  isCallBodyId,
   isRightName,
   KodelError,
   LOG_PAGE,
@@ -99,12 +103,14 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import type { AutomationsService } from "../node/automations";
 import type { EngineSignIn } from "../node/engine-sign-in";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
 import type { OverrideAsk } from "../override-run";
 import { plain } from "../plain";
 import type { SkipAsk } from "../skip-run";
+import type { TelemetryService } from "../telemetry/service";
 import type { DecisionRequest } from "../tui/decide";
 import { highlight, languageOf, parseDiff, placeOf } from "../tui/diffview";
 import type {
@@ -134,6 +140,7 @@ import {
   REF_CODE_CHARS,
   REF_NOTE_CHARS,
 } from "./ask";
+import { automationRoute } from "./automations";
 import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import type { ForwardCaller, ForwardPlacer } from "./forward-exposure";
@@ -164,6 +171,7 @@ import {
   DICTATION_ROUTES,
   FEEDBACK_ROUTES,
   INSTALLED_ROUTES,
+  isAutomationRoute,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
   matchRoute,
@@ -176,6 +184,7 @@ import {
   SCOPE,
   SETTINGS_ROUTES,
   STREAM_ROUTES,
+  TELEMETRY_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
   UPLOAD_ROUTES,
@@ -468,6 +477,11 @@ export interface WebApi {
    */
   runFeed?(runId: string): Promise<RunFeedAnswer | undefined>;
   /**
+   * One call of an agent of the run, whole (`GET R/calls/{body}`, TASK-PSJR): the body a session of the run keeps by
+   * that id (`tool.completed.body`). Undefined when none of the run's sessions keeps it. Absent where no run is read.
+   */
+  callBody?(runId: string, body: string): Promise<CallBody | undefined>;
+  /**
    * All one check of a run printed (`GET R/checks/{node}/{attempt}/{index}/output`), as the node kept it: the card of
    * a check shows a tail and offers this. Undefined when that check kept nothing. Absent where no run is read.
    */
@@ -557,6 +571,8 @@ export interface HandlerOptions {
   dictation?: NodeDictation;
   /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
   settings?: SettingsService;
+  /** The usage data of the node (`docs/telemetry.md`); without it its routes answer 404. */
+  telemetry?: Pick<TelemetryService, "status" | "relay" | "forget">;
   /** The skills agents proposed (`docs/skills.md`); without it those routes answer 404. */
   skillProposals?: {
     list(): Promise<SkillProposalView[]>;
@@ -581,6 +597,8 @@ export interface HandlerOptions {
   };
   /** The node's update of its own kodel (`--self-update`); absent, the routes are not found. */
   selfUpdate?: SelfUpdate;
+  /** The automations of the node (`docs/automations.md`) and the state base their files are in; without them 404. */
+  automations?: { service: AutomationsService; base: string };
   /** The node's analyzer (TASK-JVAR); without it the routes of a project's analysis answer 404. */
   analysis?: AnalyzerService;
   /** The Queue of the node's projects (TASK-NBWQ); without it the routes of a project's Queue answer 404. */
@@ -1538,6 +1556,21 @@ function parseStrict<T>(schema: z.ZodType<T>, body: string | undefined): T | und
   return found === undefined || repeatsAKey(body ?? "") ? undefined : found;
 }
 
+/** Why a body is refused, as its schema says it: for a form whose fields a person fills. */
+function schemaWords(schema: z.ZodTypeAny, body: string | undefined): string {
+  let value: unknown;
+  try {
+    value = JSON.parse(body ?? "");
+  } catch {
+    return "The request is not JSON.";
+  }
+  const read = schema.safeParse(value);
+  const issue = read.success ? undefined : read.error.issues[0];
+  if (issue === undefined) return "The request repeats a key.";
+  const where = issue.path.filter((part) => part !== "spec").join(".");
+  return redactText(`${where === "" ? "" : `${where}: `}${issue.message}`);
+}
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -1702,6 +1735,8 @@ function projectRoutes(
   managers?: () => ManagerService | undefined,
   /** Where a forwarded port opens for the browser or client that asks (TASK-TH8Q). */
   placeFor?: (request: WebRequest, purpose: "link" | "share") => ForwardPlacer | undefined,
+  /** Which automation created a task (`docs/automations.md`). */
+  creatorOf?: (task: string) => TaskAutomation | undefined,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
@@ -2178,7 +2213,18 @@ function projectRoutes(
         if (!api.tasks || !api.task) return noTasks();
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
         if (key === "GET /v1/projects/{id}/tasks/{key}") {
-          return json(200, { ok: true, task: redactCard(await api.task(taskKey), redact) });
+          const made = creatorOf?.(taskKey);
+          const slot = redactCard(await api.task(taskKey), redact);
+          return json(200, {
+            ok: true,
+            task:
+              made === undefined || slot.status !== "ready"
+                ? slot
+                : {
+                    ...slot,
+                    card: { ...slot.card, automation: { ...made, name: redact(made.name) } },
+                  },
+          });
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/start") {
           return await startTask(request, device, taskKey);
@@ -2953,6 +2999,23 @@ function projectRoutes(
         return output
           ? json(200, { ok: true, output: { ...output, text: redact(output.text) } })
           : fail(404, "not_found", "This check kept no output.");
+      }
+      case "GET /v1/projects/{id}/runs/{run}/calls/{body}": {
+        const id = params.body ?? "";
+        if (!isCallBodyId(id)) return fail(400, "bad_request", "Which call?");
+        const found = api.callBody
+          ? await api.callBody(runId, id).catch(() => undefined)
+          : undefined;
+        if (!found) return fail(404, "not_found", "This call was not kept.");
+        // Stored redacted; redacted again by this node's rules, as every text it serves.
+        const view: CallBodyView = {
+          tool: redact(found.tool),
+          name: redact(found.name),
+          ...(found.input === undefined ? {} : { input: redact(found.input) }),
+          ...(found.output === undefined ? {} : { output: redact(found.output) }),
+          truncated: found.truncated === true,
+        };
+        return json(200, { ok: true, call: view });
       }
       case "GET /v1/projects/{id}/runs/{run}/feed": {
         const feed = api.runFeed ? await api.runFeed(runId) : undefined;
@@ -4014,6 +4077,7 @@ export function createHandler(options: HandlerOptions): Handler {
             : "browser";
         return options.forwardPlacer?.(caller, purpose);
       },
+      (task) => options.automations?.service.creatorOf(project.id, task),
     );
     routes.set(project.id, { api: project.api, run });
     return run;
@@ -5337,6 +5401,28 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  /** Usage data: no body is logged or kept, and the answer says only whether to go on, try later or stop. */
+  const telemetryRoute = async (key: RouteKey, request: WebRequest): Promise<WebResponse> => {
+    const { telemetry } = options;
+    if (!telemetry) return fail(404, "not_found", "This node collects no usage data.");
+    if (key === "GET /v1/telemetry") {
+      return json(200, { ok: true, usage: await telemetry.status() });
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(request.body ?? "");
+    } catch {
+      return fail(400, "bad_request", "The request is not JSON.");
+    }
+    if (key === "POST /v1/telemetry/events") {
+      return json(200, { ok: true, result: await telemetry.relay(body) });
+    }
+    const id = (body as { install_id?: unknown } | null)?.install_id;
+    return (await telemetry.forget(id))
+      ? json(200, { ok: true })
+      : fail(400, "bad_request", "Name the ID to delete as install_id.");
+  };
+
   const settingsRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -5968,6 +6054,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
       if (SANDBOX_ROUTES.has(key)) return await sandboxRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
+      if (TELEMETRY_ROUTES.has(key)) return await telemetryRoute(key, request);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
       if (key.startsWith("GET /v1/skills/") || key.startsWith("POST /v1/skills/")) {
         return await skillProposalRoute(key, request, device, params);
@@ -5976,6 +6063,24 @@ export function createHandler(options: HandlerOptions): Handler {
       if (FEEDBACK_ROUTES.has(key)) return await feedbackRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
+      if (isAutomationRoute(key)) {
+        const automations = options.automations;
+        if (automations === undefined) {
+          return fail(404, "not_found", "This node has no automations.");
+        }
+        return await automationRoute({
+          ...automations,
+          key,
+          params,
+          query: request.query,
+          who: callerOf(device, request),
+          body: (schema) => parseStrict(schema, request.body),
+          why: (schema) => schemaWords(schema, request.body),
+          audit: (line) => options.audit(line),
+          json,
+          fail,
+        });
+      }
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       if (ANALYSIS_ROUTES.has(key)) {

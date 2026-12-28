@@ -25,6 +25,7 @@ export interface ScopeRoute {
 const P = "/v1/projects/{id}";
 const R = `${P}/runs/{run}`;
 const W = `${P}/workers/{wid}`;
+const A = "/v1/automations/{automation}";
 
 export const SCOPE = [
   { method: "GET", path: "/", auth: "none" },
@@ -228,6 +229,8 @@ export const SCOPE = [
   // The run's feed (`@kodel-ai/run-feed`): its rail and every agent session of it, and its stream. Reading only.
   { method: "GET", path: `${R}/feed`, auth: "device" },
   { method: "GET", path: `${R}/feed/events`, auth: "device" },
+  // One call of an agent of the run, whole (`tool.completed.body`, TASK-PSJR). Reading only.
+  { method: "GET", path: `${R}/calls/{body}`, auth: "device" },
   // All one check of a step printed: the card of the check shows its tail. Reading only.
   { method: "GET", path: `${R}/checks/{node}/{attempt}/{index}/output`, auth: "device" },
   { method: "GET", path: `${R}/ask`, auth: "device" },
@@ -370,8 +373,25 @@ export const SCOPE = [
   { method: "DELETE", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
   // The settings of the node and its projects (TASK-9W9E, `docs/settings.md`): the person's, from the window; a
   // manager only proposes, through its own tools.
+  // Usage data (`docs/telemetry.md`): the person's answer is a setting; here a window reads the state, hands its events
+  // over for kodel's receiver and asks for a deletion under its own id.
+  { method: "GET", path: "/v1/telemetry", auth: "device" },
+  { method: "POST", path: "/v1/telemetry/events", auth: "device" },
+  { method: "POST", path: "/v1/telemetry/delete", auth: "device" },
   { method: "GET", path: "/v1/settings", auth: "device" },
   { method: "POST", path: "/v1/settings", auth: "device" },
+  // The automations of the node (`docs/automations.md`): what an agent nobody watches is told, so a person's only.
+  { method: "GET", path: "/v1/automations", auth: "device" },
+  { method: "POST", path: "/v1/automations", auth: "device" },
+  { method: "GET", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "DELETE", path: "/v1/automations/{automation}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/enabled", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/run", auth: "device" },
+  { method: "GET", path: "/v1/automations/{automation}/starts/{start}", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/starts/{start}/stop", auth: "device" },
+  { method: "POST", path: "/v1/automations/{automation}/starts/{start}/seen", auth: "device" },
+  { method: "GET", path: `${A}/starts/{start}/artifacts/{artifact}/content`, auth: "device" },
   { method: "GET", path: "/v1/settings/proposals", auth: "device" },
   // The skills agents proposed (`docs/skills.md`): a person accepts or drops each.
   { method: "GET", path: "/v1/skills/proposals", auth: "device" },
@@ -607,7 +627,16 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "DELETE /v1/node/mcp-tokens/{token}",
 ]);
 
+/** The routes of the automations: answered by `web/automations.ts`. */
+export const isAutomationRoute = (key: RouteKey): boolean => key.includes(" /v1/automations");
+
 /** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
+export const TELEMETRY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/telemetry",
+  "POST /v1/telemetry/events",
+  "POST /v1/telemetry/delete",
+]);
+
 export const SETTINGS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/settings",
   "POST /v1/settings",

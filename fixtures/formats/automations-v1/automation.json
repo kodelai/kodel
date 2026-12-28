@@ -1,0 +1,45 @@
+{
+  "name": "Weekly pipeline audit",
+  "on": [
+    {
+      "id": "t-ab12",
+      "trigger": "schedule",
+      "settings": {
+        "repeat": "weekly",
+        "days": [
+          "mon"
+        ],
+        "time": "09:00",
+        "time_zone": "Europe/Madrid"
+      }
+    }
+  ],
+  "run": {
+    "as": "manager",
+    "project": {
+      "id": "kodel",
+      "uuid": "0b0e7a52-6a4e-4d0c-9d27-2f6f6b0a7a11"
+    },
+    "skill": "kodel-analyze",
+    "arguments": "--since 7d",
+    "engine": "claude",
+    "model": "claude-opus-5-6",
+    "effort": "high"
+  },
+  "limits": {
+    "budget_start": 3,
+    "budget_day": 5,
+    "overlap": "wait",
+    "time_minutes": 60,
+    "missed": "start",
+    "pause_after": 3
+  },
+  "v": 1,
+  "id": "a-0k3x9f2q",
+  "rev": 2,
+  "enabled": true,
+  "enabled_at": 1798189200000,
+  "created_at": 1798185600000,
+  "changed_at": 1798189200000,
+  "changed_by": "laptop"
+}

@@ -313,6 +313,9 @@ compared. This is the one start that takes the block as it is in the working cop
 button of a task keep to the committed one. Only an engine whose `worker` is `sdk` in the working copy can be started this
 way.
 
+A session an automation starts is the same session, with the engine, the model and the effort the automation names
+(`docs/automations.md`, which also says what each engine reports of a turn's cost).
+
 ### The versions of an engine
 
 No version of an engine is required, refused or warned about (D-8): `kodel agent doctor` prints the version it

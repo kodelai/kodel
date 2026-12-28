@@ -9,6 +9,7 @@ import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { TaskAnalysis } from "./analyzer";
 import { ApproveButton } from "./approve";
+import { automationHash } from "./automations-model";
 import { useClient } from "./context";
 import { Markdown, TitleText } from "./md";
 import { PLAIN_TEXT } from "./prompt";
@@ -174,6 +175,17 @@ export function TaskPanel(props: {
             {card.movedTo}
           </a>
           : it goes on there.
+        </p>
+      ) : null}
+      {card.automation !== undefined ? (
+        <p class="ws-faint" id="ws-tp-automation">
+          Created by{" "}
+          <a
+            class="ws-link"
+            href={automationHash(card.automation.automation, card.automation.start)}
+          >
+            {card.automation.name}
+          </a>
         </p>
       ) : null}
       {latest !== undefined ? (

@@ -4,9 +4,7 @@ step work#1 running
   tool_call: ToolSearch
   tool_call: mcp__kodel__pipeline_next_step
   tool_call: Write
-  tool_call: Agent
-  tool_call: ToolSearch
-  tool_call: mcp__kodel__pipeline_attachment_list
+  subagent: List run attachments · 2
   tool_call: mcp__kodel__pipeline_complete_step
   response: The run is now at a gate and waiting for you. **What you're asked to de…
   tool_call: mcp__kodel__pipeline_next_step
@@ -40,11 +38,13 @@ limits: seven_day
   tool: Write: /work/project/greeting.txt
   tool_done: ok: File created successfully at: /work/project/greeting.txt (file stat…
   tool: Agent: {"description":"List run attachments","prompt":"Call the pipelin…
+  subagent: started: List run attachments
   tool: ToolSearch: {"query":"select:mcp__kodel__pipeline_attachment_list"}
   tool_done: ok
   tool: mcp__kodel__pipeline_attachment_list: {"run_id":"r_0000000000_0000"}
   tool_done: ok: { "ok": true, "attachments": [] }
   tool_done: ok: <tools-used-before-summary>mcp__kodel__pipeline_attachment_list</to…
+  subagent: completed: <tools-used-before-summary>mcp__kodel__pipeline_attachment_l…
   tool: mcp__kodel__pipeline_complete_step: {"run_id":"r_0000000000_0000","node…
   tool_done: ok: { "ok": true, "advanced": true, "outcome": "passed", "next": { "wai…
   agent: The run is now at a gate and waiting for you. **What you're asked to de…
@@ -55,4 +55,4 @@ limits: seven_day
   agent: Run r_0000000000_0000 is complete. You approved `greeting.txt` at the r…
   turn_end: turn 2 ok
 turn state: idle (turn 2)
-idle since: event 23
+idle since: event 25

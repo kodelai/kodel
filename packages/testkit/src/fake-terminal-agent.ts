@@ -121,6 +121,8 @@ const out = (text) => {
   }
 };
 
+// Before it says it started: a test may end its terminal as soon as it reads that.
+if (config.ignoreHangup) process.on("SIGHUP", () => log({ event: "hangup" }));
 log({
   event: "start",
   argv,
@@ -132,7 +134,6 @@ log({
   stateDir: process.env.KODEL_STATE_DIR ?? null,
   tty: process.stdin.isTTY === true,
 });
-if (config.ignoreHangup) process.on("SIGHUP", () => log({ event: "hangup" }));
 if (config.modes) out("\u001b[?1049h\u001b[?2004h");
 out("fake-agent ready " + (session ?? "-") + (resumed ? " (resumed)" : "") + "\r\n");
 if (prompt !== undefined) out("prompt: " + (prompt.trim().split("\n")[0] ?? "") + "\r\n");

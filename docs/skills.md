@@ -34,8 +34,9 @@ no path out of the folder. A text that redaction would change is refused rather 
 the words the person read, under the version they have. A folder that breaks a rule is left out and named
 (`kodel skill ls`, the Skills section of the project's settings).
 
-Kodel's own skills are `design` (design a pipeline and propose it), `run` (run a task through a pipeline) and `plugin`
-(develop a plugin of the node). They are `explicit`: a step of a run gets one only where its pipeline names it.
+Kodel's own skills are `design` (design a pipeline and propose it), `run` (run a task through a pipeline), `plugin`
+(develop a plugin of the node) and `analyze` (a manager audits the runs, reports and makes at most three proposals; made
+to be started by an automation, `docs/automations.md`). They are `explicit`: a step of a run gets one only where its pipeline names it.
 
 ### Which source wins a name
 
