@@ -3,6 +3,7 @@ import {
   alphaVersion,
   buildManifest,
   checkChannel,
+  githubFlag,
   MANIFEST_BASE,
   manifestChannels,
   nextAlpha,
@@ -32,6 +33,15 @@ test("a stable release also moves the beta channel on; the alpha channel takes a
   expect(npmTag("stable")).toBe("latest");
   expect(npmTag("beta")).toBe("beta");
   expect(npmTag("alpha")).toBe("alpha");
+});
+
+test("a beta is GitHub's latest release until a stable one is out; an alpha never is", () => {
+  expect(githubFlag("beta")).toBe("--latest");
+  expect(githubFlag("beta", "v0.1.0-beta.2")).toBe("--latest");
+  expect(githubFlag("beta", "v0.1.0")).toBe("--prerelease");
+  expect(githubFlag("alpha")).toBe("--prerelease");
+  expect(githubFlag("alpha", "v0.1.0-beta.2")).toBe("--prerelease");
+  expect(githubFlag("stable", "v0.1.0-beta.2")).toBeUndefined();
 });
 
 test("an alpha build is the branch's version with the build's number", () => {

@@ -42,6 +42,7 @@ import {
   buildManifest,
   type Channel,
   checkChannel,
+  githubFlag,
   isChannel,
   manifestChannels,
   nextAlpha,
@@ -625,11 +626,16 @@ async function main(): Promise<void> {
     const files = readdirSync(out)
       .filter((n) => n !== "notes.md")
       .map((n) => join(out, n));
+    const latest = read("gh", [
+      ...["release", "list", "--repo", repo, "--limit", "1000", "--json", "tagName,isLatest"],
+      ...["--jq", ".[] | select(.isLatest) | .tagName"],
+    ]).trim();
+    const flag = githubFlag(options.channel, latest);
     run("gh", [
       "release",
       "create",
       `v${version}`,
-      ...(options.channel === "stable" ? [] : ["--prerelease"]),
+      ...(flag === undefined ? [] : [flag]),
       "--repo",
       repo,
       "--target",

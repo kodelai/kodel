@@ -6,6 +6,8 @@
 //   bun scripts/release.ts check --version <v> --channel <c>     the version may go to that channel
 //   bun scripts/release.ts channels --channel <c>                 the channels whose manifest the release replaces
 //   bun scripts/release.ts npm-tag --channel <c>                  the npm dist-tag of the channel
+//   bun scripts/release.ts github-flag --channel <c> [--latest <tag>]
+//       how GitHub marks the release: --prerelease, --latest or nothing; <tag>: its latest release now, if any
 //   bun scripts/release.ts alpha-version --base <v> --run <n>     the version of an alpha build
 //   bun scripts/release.ts alpha-next --base <v> < taken           the next alpha build, past the versions and tags
 //       (one per line: `0.1.0-alpha.14`, `v0.1.0-alpha.14`, `refs/tags/v0.1.0-alpha.14`) already taken
@@ -68,6 +70,17 @@ export function manifestChannels(channel: Channel): Channel[] {
 /** npm's dist-tag of a channel: npm calls the stable one `latest`. */
 export function npmTag(channel: Channel): string {
   return channel === "stable" ? "latest" : channel;
+}
+
+/**
+ * How `gh release create` marks a release. GitHub's page shows only a release that is no prerelease, so a beta is the
+ * latest one until a stable version is out (`latest`: the tag of the latest release now); then a beta is a prerelease.
+ */
+export function githubFlag(channel: Channel, latest = ""): "--prerelease" | "--latest" | undefined {
+  if (channel === "stable") return undefined;
+  return channel === "beta" && (latest === "" || latest.includes("-"))
+    ? "--latest"
+    : "--prerelease";
 }
 
 /**
@@ -241,7 +254,12 @@ function main(argv: string[]): void {
     console.log(nextAlpha(required(args, "--base"), readFileSync(0, "utf8").split("\n")));
     return;
   }
-  if (command === "check" || command === "channels" || command === "npm-tag") {
+  if (
+    command === "check" ||
+    command === "channels" ||
+    command === "npm-tag" ||
+    command === "github-flag"
+  ) {
     const channel = required(args, "--channel");
     if (!isChannel(channel)) throw new Error(`no channel ${channel}: ${CHANNELS.join(" or ")}`);
     if (command === "channels") {
@@ -252,12 +270,16 @@ function main(argv: string[]): void {
       console.log(npmTag(channel));
       return;
     }
+    if (command === "github-flag") {
+      console.log(githubFlag(channel, option(args, "--latest")) ?? "");
+      return;
+    }
     const problem = checkChannel(required(args, "--version"), channel);
     if (problem) throw new Error(problem);
     return;
   }
   throw new Error(
-    "usage: release.ts config|manifest|check|channels|npm-tag|alpha-version|alpha-next ...",
+    "usage: release.ts config|manifest|check|channels|npm-tag|github-flag|alpha-version|alpha-next ...",
   );
 }
 
