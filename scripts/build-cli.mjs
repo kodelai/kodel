@@ -85,6 +85,18 @@ const web = (() => {
   }
 }
 
+// The host script carries its own copy of the plugin api's helpers (it imports only `node:` modules): never ship an old one.
+{
+  const checked = spawnSync(
+    process.execPath,
+    [join(cli, "..", "..", "scripts", "plugin-host-api.mjs")],
+    {
+      stdio: "inherit",
+    },
+  );
+  if (checked.status !== 0) process.exit(checked.status ?? 1);
+}
+
 for (const [entry, out, extra] of [
   ["src/hook-bin.ts", "dist/kodel-hook.js", []],
   // The process a plugin runs in: Node only, no Kodel code in it (TASK-PC62).
