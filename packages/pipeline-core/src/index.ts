@@ -22,6 +22,7 @@ export * from "./engine-efforts";
 export * from "./engine-launch";
 export * from "./errors";
 export * from "./executor";
+export * from "./feedback";
 export * from "./formats";
 export * from "./history-config";
 export * from "./history-view";

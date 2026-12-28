@@ -868,7 +868,7 @@ describe("the tool surface", () => {
     // event source (TASK-VAKC); from 9 for the manager's tools of the sessions started by hand (TASK-W6WY);
     // from 11 for the CI tools of a host that reaches a code host; from 13 for pipeline_propose_plugin (TASK-YX58);
     // from 17 for pipeline_ask and the rounds of pipeline_complete_step (TASK-F8Y4).
-    expect(CONTRACT_VERSION).toBe(18);
+    expect(CONTRACT_VERSION).toBe(19);
     expect(TOOLS.map((t) => t.name)).toEqual([
       "pipeline_list",
       "pipeline_docs",
@@ -883,6 +883,7 @@ describe("the tool surface", () => {
       "pipeline_feedback",
       "pipeline_propose_change",
       "pipeline_propose_plugin",
+      "feedback_propose",
     ]);
     // what a client may retry on its own: a take without a token is a new take, so it is not
     expect(Object.fromEntries(TOOLS.map((t) => [t.name, [t.readOnly, t.idempotent]]))).toEqual({
@@ -899,6 +900,7 @@ describe("the tool surface", () => {
       pipeline_feedback: [false, false],
       pipeline_propose_change: [false, true],
       pipeline_propose_plugin: [false, false],
+      feedback_propose: [false, false],
     });
   });
 
@@ -955,6 +957,7 @@ describe("the tool surface", () => {
       ],
       pipeline_propose_change: ["run_id", "pipeline", "summary", "name"],
       pipeline_propose_plugin: ["kind", "idea", "why", "run_id"],
+      feedback_propose: ["type", "message", "run_id"],
     });
   });
 

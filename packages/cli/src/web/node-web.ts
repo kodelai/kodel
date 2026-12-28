@@ -111,6 +111,8 @@ export interface NodeWebSource {
   talks?(): import("../voice/talks").VoiceTalks | undefined;
   /** The plugins developed on the node and their sessions (TASK-YX58); absent where the node has none. */
   pluginDev?(): import("./plugin-dev").NodePluginDev | undefined;
+  /** The feedback to the kodel developers; absent for `--demo` and a fixed source. */
+  feedback?(): import("./feedback").NodeFeedback | undefined;
   /** The node's copy of the plugin catalog (TASK-Y5R7); absent where the node keeps none (`--demo`, a fixed source). */
   catalog?(): import("./catalog").NodeCatalogApi | undefined;
   /**

@@ -184,6 +184,7 @@ const PANEL_OF: Record<WinRef["kind"], Screen> = {
   automation: "panel_automation",
   "automation-form": "panel_automation_form",
   "automation-start": "panel_automation_start",
+  feedback: "panel_feedback",
 };
 
 const sectionOf = (name: string): Section => SECTIONS.find((s) => s === name) ?? "other";

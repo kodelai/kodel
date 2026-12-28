@@ -172,7 +172,8 @@ runs under `~/.kodel/projects/<id>` (`storage: home` in the config; `kodel init 
 [Plugins](https://github.com/kodelai/kodel/blob/main/docs/plugins.md) ·
 [Connectors](https://github.com/kodelai/kodel/blob/main/docs/connectors.md) ·
 [Skills](https://github.com/kodelai/kodel/blob/main/docs/skills.md) ·
-[Voice](https://github.com/kodelai/kodel/blob/main/docs/voice.md)
+[Voice](https://github.com/kodelai/kodel/blob/main/docs/voice.md) ·
+[Feedback](https://github.com/kodelai/kodel/blob/main/docs/feedback.md)
 
 ## Something went wrong?
 
@@ -183,7 +184,9 @@ the terminal:
 kodel feedback "gate refuses to run in tmux" --type bug   # or: feature, feedback
 ```
 
-It sends only your text and a short description of your system, shows both, and asks before it sends.
+It sends only your text and a short description of your system, shows both, and asks before it sends. In the window,
+**Feedback** at the foot of the left column does the same, takes files, and shows the answers
+([Feedback](https://github.com/kodelai/kodel/blob/main/docs/feedback.md)).
 For a security problem, see [SECURITY.md](https://github.com/kodelai/kodel/blob/main/SECURITY.md) instead.
 
 ## Contributing

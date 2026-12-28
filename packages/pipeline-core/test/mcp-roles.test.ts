@@ -186,6 +186,7 @@ describe("5m9d the role tables", () => {
         "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
+        "feedback_propose",
         "pipeline_skill_read",
         "pipeline_attachment_write",
         "pipeline_attachment_read",
@@ -205,6 +206,7 @@ describe("5m9d the role tables", () => {
     );
     expect(sorted(ROLE_TOOLS.manager)).toEqual(
       sorted([
+        "feedback_propose",
         "history_runs",
         "history_run_details",
         "history_agent_log",
@@ -414,7 +416,9 @@ describe("5m9d the marks", () => {
         ]
           .map((t) => t.name)
           // The agent's tools of its workspace (TASK-WS) are work on the task, not the engine's own tools.
-          .filter((name) => !name.startsWith("workspace_")),
+          .filter((name) => !name.startsWith("workspace_"))
+          // Feedback about kodel is no pipeline tool; `isOwnTool` knows it by name.
+          .filter((name) => name !== "feedback_propose"),
       ),
     );
     for (const name of RUN_CORE) expect(ROLE_TOOLS.worker).toContain(name);
@@ -441,6 +445,7 @@ describe("5m9d the marks", () => {
         "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
+        "feedback_propose",
         "pipeline_decide_gate",
         "pipeline_accept_change",
         "pipeline_answer_question",
@@ -488,7 +493,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(18);
+    expect(CONTRACT_VERSION).toBe(19);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))

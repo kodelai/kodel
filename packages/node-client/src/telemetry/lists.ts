@@ -42,6 +42,7 @@ export const SCREENS = [
   "panel_skill",
   "panel_skill_proposal",
   "panel_pipeline_change",
+  "panel_feedback",
   "app_consent",
   "app_first_run",
   "app_choose_node",

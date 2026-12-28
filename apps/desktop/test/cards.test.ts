@@ -310,6 +310,7 @@ describe("what a card line draws", () => {
     expect(text()).toBe("A card this app cannot show: ui://kodel/run");
     // Every card of the catalogue has a component now; a URI outside it is the quiet line.
     expect(Object.keys(CARD_CATALOGUE).sort()).toEqual([
+      "ui://kodel/feedback-draft",
       "ui://kodel/gate",
       "ui://kodel/inbox",
       "ui://kodel/plugin-proposal",

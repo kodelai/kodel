@@ -16,6 +16,7 @@ import {
 import { docTopics } from "./docs";
 import { type ErrorCode, KodelError } from "./errors";
 import type { Caller } from "./executor";
+import { FEEDBACK_DRAFTED_NOTE, FEEDBACK_PROPOSE_TOOL, type FeedbackType } from "./feedback";
 import {
   type AgentLogInput,
   agentLogAnswer,
@@ -370,7 +371,7 @@ export interface HostCapabilities {
   workers?: boolean;
   /** Steps record results: findings, a person's comments (`pipeline_report_result`). */
   results?: boolean;
-  /** The agent proposes pipelines and plugins for a person to accept (`pipeline_propose_change`, `pipeline_propose_plugin`). */
+  /** The agent proposes pipelines and plugins for a person to accept (`pipeline_propose_change`, `pipeline_propose_plugin`), and drafts feedback for them to send. */
   proposals?: boolean;
   /** The plan of a pipeline is shown before a start (`pipeline_plan`). */
   plan?: boolean;
@@ -380,7 +381,7 @@ export interface HostCapabilities {
 export const CAPABILITY_TOOLS: Readonly<Record<keyof HostCapabilities, readonly string[]>> = {
   workers: ["pipeline_take_step"],
   results: ["pipeline_report_result"],
-  proposals: ["pipeline_propose_change", "pipeline_propose_plugin"],
+  proposals: ["pipeline_propose_change", "pipeline_propose_plugin", FEEDBACK_PROPOSE_TOOL],
   plan: ["pipeline_plan"],
 };
 
@@ -454,6 +455,19 @@ export interface PipelineHost extends HistoryHost {
    * proposal's id; throws `KodelError` for a refusal. A host whose node keeps no proposals leaves it out.
    */
   proposePlugin?(input: PluginProposalAsk): Promise<{ id: string }>;
+  /**
+   * The agent drafts feedback about kodel for the person to send (`docs/feedback.md`); nothing leaves the machine.
+   * Returns the draft's id; throws `KodelError` for a refusal. A host without a window to send it from leaves it out.
+   */
+  proposeFeedback?(input: FeedbackAsk): Promise<{ id: string }>;
+}
+
+/** Feedback an agent drafts (`feedback_propose`). */
+export interface FeedbackAsk {
+  type: FeedbackType;
+  message: string;
+  /** The run it happened in: shown to the person beside the draft, never sent. */
+  run_id?: string;
 }
 
 /** A plugin an agent proposes (`pipeline_propose_plugin`): its kind, what it would do, why it helps. */
@@ -899,6 +913,17 @@ export class PipelineService {
         proposal: kept.id,
         note: "The person sees it in the Plugins window of kodel, where they start developing it with an agent or dismiss it. Say in a sentence what you proposed and why, and go on with your step: nothing is built until they start it.",
       };
+    });
+  }
+
+  proposeFeedback(input: FeedbackAsk): Promise<ToolResult> {
+    return guarded(async () => {
+      if (!this.host.proposeFeedback) {
+        return failure("HISTORY_UNAVAILABLE", "this server keeps no drafts of feedback");
+      }
+      if (input.run_id !== undefined) await this.run(input.run_id);
+      const kept = await this.host.proposeFeedback(input);
+      return { ok: true, status: "drafted", draft: kept.id, note: FEEDBACK_DRAFTED_NOTE };
     });
   }
 

@@ -22,6 +22,7 @@ import { PluginProposalCard } from "./card-plugin";
 import { SettingsProposalCard } from "./card-settings";
 import { cannotShowText, checkCardLine } from "./cards-model";
 import type { CardLine } from "./chat-model";
+import { FeedbackDraftCard } from "./feedback";
 import type { NodeData } from "./node-data";
 import { SkillProposalCard } from "./skill-proposal";
 
@@ -81,6 +82,7 @@ export const CARD_CATALOGUE: Partial<Record<CardUri, ComponentType<CardProps>>> 
   "ui://kodel/plugin-proposal": PluginProposalCard,
   "ui://kodel/settings-proposal": SettingsProposalCard,
   "ui://kodel/skill-proposal": SkillProposalCard,
+  "ui://kodel/feedback-draft": FeedbackDraftCard,
 };
 
 /** A card line of a conversation: its card, or the quiet line when this window cannot draw it. */

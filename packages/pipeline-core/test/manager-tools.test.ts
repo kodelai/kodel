@@ -536,7 +536,7 @@ describe("w6wy the session tools of the manager", () => {
   });
 
   test("w6wy_session_tools_contract", async () => {
-    expect(CONTRACT_VERSION).toBe(18);
+    expect(CONTRACT_VERSION).toBe(19);
     const kinds = Object.fromEntries(
       MANAGER_TOOLS.filter((t) => t.name.startsWith("manager_session")).map((t) => [
         t.name,

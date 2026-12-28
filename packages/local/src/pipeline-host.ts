@@ -18,6 +18,7 @@ import {
   connectorsUnavailableError,
   diffNodes,
   evaluateToolAccess,
+  type FeedbackAsk,
   type HistoryAgentLogData,
   type HistoryConfig,
   type HistoryRunData,
@@ -107,6 +108,8 @@ import { readWorkspaceRecord } from "./workspace-records";
 export interface LocalPipelineHostOptions extends HostOptions {
   /** Keeps an agent's proposal of a plugin on the node (`pipeline_propose_plugin`); without it the tool refuses. */
   proposePlugin?: (input: PluginProposalAsk) => Promise<{ id: string }>;
+  /** Keeps an agent's draft of feedback on the node (`feedback_propose`); without it the tool refuses. */
+  proposeFeedback?: (input: FeedbackAsk) => Promise<{ id: string }>;
   /** Where the pipeline files are; found from the project's settings when absent (`pipeline-store.ts`). */
   pipelinesDir?: string;
   /** Instead of the `worktree` section of the project config; mostly for tests. */
@@ -314,9 +317,12 @@ export class LocalPipelineHost implements PipelineHost {
 
   /** Present only where the node keeps proposals of plugins: the service refuses the tool otherwise. */
   readonly proposePlugin?: (input: PluginProposalAsk) => Promise<{ id: string }>;
+  /** Present only where the node keeps drafts of feedback, in the same way. */
+  readonly proposeFeedback?: (input: FeedbackAsk) => Promise<{ id: string }>;
 
   constructor(private readonly options: LocalPipelineHostOptions) {
     if (options.proposePlugin !== undefined) this.proposePlugin = options.proposePlugin;
+    if (options.proposeFeedback !== undefined) this.proposeFeedback = options.proposeFeedback;
     this.storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
     this.registry =
       options.engine?.registry ??

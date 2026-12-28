@@ -489,6 +489,8 @@ export interface WinRef {
     | "skill"
     /** A skill an agent proposed (`docs/skills.md`, "Proposals"), by its id: the node's, no project. */
     | "skill-proposal"
+    /** The feedback to the kodel developers (`docs/feedback.md`): the node's, no project. */
+    | "feedback"
     /** The live screen of a plugin's sidecar (the browser beside an agent), by `screenWinId`. */
     | "screen"
     /** An automation; `new` or an automation's id for its form; a start, `<automation>/<start>`. */
