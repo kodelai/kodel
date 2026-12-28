@@ -1,0 +1,53 @@
+name: mac-tests
+
+# The whole test suite on macOS. It takes a quarter of an hour of a runner that is often hard to get, so it does not run
+# for every push to alpha (ci.yml, which keeps the macOS jobs of what differs there: terminals, the sandbox, the
+# desktop app). It runs each night on the head of alpha, and for a commit on its way to `main`, which requires
+# `test (macos-latest)`: push the commit to a branch `to-main/<name>` and open the pull request from it.
+on:
+  push:
+    branches: ["to-main/**"]
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A schedule runs on the default branch, and so would its check: this starts the tests on alpha itself.
+  nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run mac-tests.yml --repo "$GITHUB_REPOSITORY" --ref alpha
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  test:
+    if: github.event_name != 'schedule'
+    # The name of the check `main` requires.
+    name: test (macos-latest)
+    runs-on: macos-latest
+    # Twice what a slow macOS runner needs; one that hangs must not hold a runner for six hours.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      # The steps and the environment of the `test` job of ci.yml, without the checks of the source.
+      - run: bun run build
+      - run: bun scripts/test-ci.ts
+        env:
+          KODEL_TEST_ARTIFACT_BUILT: "1"
+          KODEL_REQUIRE_PROCTABLE: "1"
+          KODEL_REQUIRE_SOCKET: "1"
+          KODEL_REQUIRE_NODE: "1"
+      - run: node scripts/check-artifact.mjs
+        env:
+          KODEL_REQUIRE_SOCKET: "1"

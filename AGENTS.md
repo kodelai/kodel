@@ -439,7 +439,9 @@ steps, which only the `desktop` CI job runs (`docs/desktop.md`):
 (cd apps/desktop && bun run build -- --ci && bun run smoke)
 ```
 
-(The commands above the desktop block are the ones CI runs on Linux, and on macOS only on a push to `alpha`. A separate `pty` job, on the same systems, installs the
+(The commands above the desktop block are the ones CI runs on Linux. The whole suite runs on macOS at night on `alpha` and on a push to a
+branch `to-main/<name>` (`mac-tests.yml`). In CI a test file that failed runs once more, and one that passes then is named as unstable
+in the summary of the run (`scripts/test-ci.ts`): that is a test to repair, not a pass. A separate `pty` job, on Linux and, on a push to `alpha`, on macOS, installs the
 packed CLI and runs the terminal-session checks on a real PTY with `KODEL_REQUIRE_PTY=1`: `bun test` in a sandbox
 or under Bun alone skips them. The e2e test of the node (a real port and socket) runs with `KODEL_REQUIRE_NODE=1`, which makes its skip a failure.)
 
@@ -448,3 +450,4 @@ or under Bun alone skips them. The e2e test of the node (a real port and socket)
 - Sign off commits (`git commit -s`): the project uses the Developer Certificate of Origin.
 - Never push to `main` directly; use pull requests. A task's pull request goes into `alpha`; one into `main` has as its
   head a commit that was the head of `alpha`, since CI does not run again for `main` and its checks come from there.
+  Open it from a branch `to-main/<name>` at that commit: the push of it runs the macOS tests `main` requires.
