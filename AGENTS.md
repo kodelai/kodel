@@ -443,4 +443,5 @@ or under Bun alone skips them. The e2e test of the node (a real port and socket)
 ## Git
 
 - Sign off commits (`git commit -s`): the project uses the Developer Certificate of Origin.
-- Never push to `main` directly; use pull requests.
+- Never push to `main` directly; use pull requests. A task's pull request goes into `alpha`; one into `main` has as its
+  head a commit that was the head of `alpha`, since CI does not run again for `main` and its checks come from there.
