@@ -74,6 +74,26 @@ replaces (`before`). The versions are under the project's folder of the state ba
   of the project's, or empty; it is a draft until saved.
 - The header of a run's feed names its pipeline as a link to it.
 
+## Forks and subagents
+
+Several edges with the same `from` and `when` start branches that run at once and meet at a `join: all` step
+(`examples/pipelines/fork.yaml`; the rules are in `pipeline_docs`, pipeline-spec, "Forks"). How the agent works the
+steps that are open at the same time is set per project:
+
+| Setting | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `agents.subagents` | the project config | `auto` | `yes`: one subagent (worker) per open step; `no`: one step after another; `auto`: in parallel only when the agent says it can start subagents |
+| `agents.claim_ttl_s` | the project config | 900 | how long, in seconds, a worker's hold on its step lasts unless it renews it (1-86400) |
+| `agents.max_parallel` | the project's settings at the host (`docs/serve.md`) | 8 | how many steps may be worked at once (1-64); the others wait their turn |
+
+The engine still checks every step itself; a worker's hold only keeps two workers off one step.
+
+With `auto`, until the agent has said what it can do, the answer that hands out the open steps one by one tells it how:
+if it can start subagents, it calls `pipeline_next_step` again with `subagents: {can: true}` and the steps are handed out
+to workers; if it cannot, it carries on one step at a time. With `no` it is not asked. The running server keeps what the
+agent said, the run's files do not: after the server restarts, the steps are handed out one by one until the agent says
+it again.
+
 ## Stages and owners
 
 A team splits a pipeline between roles (F2): the plan belongs to analysts, the development to developers, QA to
