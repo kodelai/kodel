@@ -29,6 +29,9 @@ async function until(what: string, ok: () => boolean, ms = 3_000) {
 afterAll(() => {
   render(null, root);
   usage.tracker.stop();
+  // `usage` is one object for every file of this process: with its host left in place, the next file that opens a node
+  // would send `telemetry_relay` into the calls another test counts.
+  Object.assign(usage, { state: undefined, host: undefined, client: undefined, first: undefined });
   clearMocks();
 });
 

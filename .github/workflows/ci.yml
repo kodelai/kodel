@@ -1,14 +1,16 @@
 name: ci
 on:
   push:
-    branches: [main, alpha]
+    branches: [alpha]
   pull_request:
+    branches-ignore: [main]
 
 permissions:
   contents: read
 
-# The jobs with an `os` matrix run on macOS only on a push to alpha, not for every pull request. `main` requires
-# `test (macos-latest)`, and a pull request from alpha gets it from that push (same commit).
+# The jobs with an `os` matrix run on macOS only on a push to alpha, not for every pull request. Nothing here runs
+# again for `main`: it requires these checks, and a pull request into it gets them from the push to alpha, so its
+# head must be a commit that was the head of alpha. A release runs the tests once more (release.yml).
 jobs:
   licenses:
     runs-on: ubuntu-latest
