@@ -22,13 +22,14 @@ bun test
 bun run build && node scripts/check-artifact.mjs
 ```
 
-These are the commands CI runs on Linux (and on macOS, on a push to `alpha`). On your own machine `bun run test` does the
+These are the commands CI runs on Linux (and on macOS each night and before a commit goes to `main`). On your own machine `bun run test` does the
 same as `bun test` in several processes at once (`KODEL_TEST_JOBS` sets how many) and is much faster; it
 looks only at `packages/` and `tests/`, so copies of the repository in other folders are not run again.
 
 - Work on a branch and open a pull request into `alpha`. Nobody pushes to `main`.
 - `main` takes only a commit that was the head of `alpha`: CI does not run again for it, and the checks it requires
-  (the macOS tests too) come from the push to `alpha`. An urgent fix goes through `alpha` as well.
+  come from the push to `alpha`. Open the pull request from a branch `to-main/<name>` at that commit: its push runs
+  the macOS tests, which `main` requires as well. An urgent fix goes through `alpha` too.
 - Sign off every commit with `git commit -s`. The project uses the
   [Developer Certificate of Origin](https://developercertificate.org); the sign-off says you have the
   right to submit the change under the Apache-2.0 license.

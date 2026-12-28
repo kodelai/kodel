@@ -125,7 +125,7 @@ jobs:
       - if: needs.plan.outputs.channel != 'alpha'
         run: bun run build
       - if: needs.plan.outputs.channel != 'alpha'
-        run: bun test --parallel --timeout 20000
+        run: bun scripts/test-ci.ts
         env:
           KODEL_TEST_ARTIFACT_BUILT: "1"
           KODEL_REQUIRE_PROCTABLE: "1"

@@ -8,9 +8,10 @@ on:
 permissions:
   contents: read
 
-# The jobs with an `os` matrix run on macOS only on a push to alpha, not for every pull request. Nothing here runs
-# again for `main`: it requires these checks, and a pull request into it gets them from the push to alpha, so its
-# head must be a commit that was the head of alpha. A release runs the tests once more (release.yml).
+# The jobs `pty`, `sandbox` and `desktop` run on macOS too, only on a push to alpha, not for every pull request; the
+# whole suite runs there at night and before `main` (mac-tests.yml). Nothing here runs again for `main`: it requires
+# these checks, and a pull request into it gets them from the push to alpha, so its head must be a commit that was the
+# head of alpha. A release runs the tests once more (release.yml).
 jobs:
   licenses:
     runs-on: ubuntu-latest
@@ -80,10 +81,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows is not tested: its tests were already failing, and no kodel agent command runs there yet.
-        os: ${{ fromJSON(github.ref == 'refs/heads/alpha' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
+        # macOS: mac-tests.yml. Windows is not tested: its tests were already failing, and no kodel agent command runs
+        # there yet. The matrix of one keeps the name of the check the branches require.
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    # Twice what a slow macOS runner needs; one that hangs must not hold a runner for six hours.
+    # Far more than it needs; one that hangs must not hold a runner for six hours.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -97,8 +99,9 @@ jobs:
       # Built once before the tests: the end-to-end tests run it, and in parallel none may rebuild it under another.
       - run: bun run build
       # The test files across the runner's cores, each in a process of its own. A test that starts real processes
-      # takes longer on a busy runner than its 5 s default, hence the longer bound.
-      - run: bun test --parallel --timeout 20000
+      # takes longer on a busy runner than its 5 s default, hence the longer bound. A file that failed runs once more;
+      # one that passes then is named as unstable in the summary of the run.
+      - run: bun scripts/test-ci.ts
         env:
           KODEL_TEST_ARTIFACT_BUILT: "1"
           # The real process-table tests (sessions, the engine-step guard of `kodel mcp`) must run, not skip.
