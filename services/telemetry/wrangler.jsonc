@@ -9,7 +9,7 @@
     {
       "binding": "DB",
       "database_name": "kodel-telemetry-eu",
-      "database_id": "FILL_IN",
+      "database_id": "082095a9-8104-4b16-afb3-149abe0e2c5c",
       "migrations_dir": "migrations"
     }
   ],
