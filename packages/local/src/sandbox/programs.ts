@@ -11,11 +11,12 @@ import {
   existsSync,
   lstatSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   statSync,
 } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
-import { isSameOrInside, LINUX_SYSTEM_READ_PATHS } from "./policy";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { assertSafePath, isSameOrInside, LINUX_SYSTEM_READ_PATHS } from "./policy";
 
 /** A folder the sandbox would not show without opening it. */
 const hiddenOn = (platform: "darwin" | "linux", home: string, dir: string): boolean =>
@@ -82,6 +83,88 @@ export function programFolders(input: {
   }
   // Never the home folder itself or a folder holding it.
   return [...out].filter((dir) => !isSameOrInside(dir, home));
+}
+
+/** A name a profile cannot hold is left out: one odd file beside the programs must not refuse every start. */
+const isSafePath = (path: string): boolean => {
+  try {
+    assertSafePath(path, "program link");
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The most links followed on the way to one path, as the system's own limit. */
+const MAX_LINKS = 32;
+
+/** Every link on the way to `path`, each named by its real folder, as the system meets them when it resolves it. */
+function linksOnTheWay(path: string): string[] {
+  const out: string[] = [];
+  let at: string = sep;
+  let rest = path.split(sep).filter((part) => part !== "");
+  while (rest.length > 0) {
+    const [part, ...after] = rest as [string, ...string[]];
+    const next = join(at, part);
+    let target: string;
+    try {
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = next;
+        rest = after;
+        continue;
+      }
+      target = readlinkSync(next);
+    } catch {
+      return out;
+    }
+    out.push(next);
+    if (out.length >= MAX_LINKS) return out;
+    rest = [
+      ...resolve(at, target)
+        .split(sep)
+        .filter((p) => p !== ""),
+      ...after,
+    ];
+    at = sep;
+  }
+  return out;
+}
+
+/**
+ * The hidden links on the way to the folders of `PATH` and to the programs in them (`~/.sdkman/candidates/java/current`
+ * in `…/current/bin`). Seatbelt refuses to pass a closed link with EPERM, and Node's search for a program stops at the
+ * first folder that answers so: `npm test` then never finds `sh` in `/bin` (G-02). Only the link itself is opened, to be
+ * passed; where it leads stays as closed as it was.
+ */
+export function programLinks(input: { pathEnv: string | undefined; home: string }): string[] {
+  const home = realOrUndefined(input.home) ?? input.home;
+  const out = new Set<string>();
+  const add = (path: string) => {
+    for (const link of linksOnTheWay(path)) {
+      if (isSameOrInside(home, link) && isSafePath(link)) out.add(link);
+    }
+  };
+  for (const dir of (input.pathEnv ?? "").split(delimiter)) {
+    if (dir === "" || !isAbsolute(dir)) continue;
+    add(dir);
+    const real = realOrUndefined(dir);
+    if (real === undefined || !isSameOrInside(home, real)) continue;
+    let names: string[] = [];
+    try {
+      names = readdirSync(real);
+    } catch {
+      continue;
+    }
+    for (const name of names.slice(0, 2_000)) {
+      const entry = join(real, name);
+      try {
+        if (lstatSync(entry).isSymbolicLink()) add(entry);
+      } catch {
+        // gone meanwhile
+      }
+    }
+  }
+  return [...out];
 }
 
 /**

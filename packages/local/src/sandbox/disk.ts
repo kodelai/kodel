@@ -43,7 +43,7 @@ import {
   sandboxEnvOverrides,
   validatePersonPaths,
 } from "./policy";
-import { configuredProgramPaths, programFolders } from "./programs";
+import { configuredProgramPaths, programFolders, programLinks } from "./programs";
 import { buildSeatbeltProfile } from "./seatbelt";
 
 export interface DiskSandboxOptions {
@@ -115,6 +115,7 @@ export class DiskSandbox implements ProcessSandbox {
   private readonly stateBase: string;
   private readonly homeDir: string;
   private readonly programs: string[];
+  private readonly links: string[];
   private readonly areas = new Map<string, AreaEntry>();
 
   /** Counts of work, for the tests of scale: one policy and one home per area, however many starts. */
@@ -136,6 +137,11 @@ export class DiskSandbox implements ProcessSandbox {
         }),
       ]),
     ];
+    // Linux mounts the folders, and a link that is not there is a missing folder: the search for a program goes on.
+    this.links =
+      opts.backend.platform === "darwin"
+        ? programLinks({ pathEnv: opts.pathEnv ?? process.env.PATH, home: this.homeDir })
+        : [];
     // The person's folders are checked at the start of the node, not at the first agent.
     validatePersonPaths(
       { readPaths: opts.readPaths ?? [], writePaths: opts.writePaths ?? [] },
@@ -163,6 +169,7 @@ export class DiskSandbox implements ProcessSandbox {
       readPaths: this.opts.readPaths ?? [],
       writePaths: this.opts.writePaths ?? [],
       programPaths: [...new Set([...this.programs, ...programs])],
+      programLinks: this.links,
       installPaths: installs,
       readOnly: [...mainCheckoutReadOnly(area, git), ...grant.readOnly],
       engine: engineAccessFor(engine, { stateBase: this.stateBase }),
