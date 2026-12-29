@@ -222,7 +222,22 @@ export function projectBadge(
   if (f.state === "needs_auth") return { tone: "wait", text: "Needs a sign-in" };
   if (f.state === "unavailable") return { tone: "wait", text: "Does not answer" };
   if (f.grant === undefined) return { tone: "off", text: "Off" };
-  return { tone: "done", text: f.grant === "all" ? "All tools" : f.grant.join(", ") };
+  if (f.grant === "all") return { tone: "done", text: stepsOnly(c) ? "By step" : "All tools" };
+  return { tone: "done", text: f.grant.join(", ") };
+}
+
+/** Whether every tool of a connector goes only to the steps that name it (G-27). */
+export const stepsOnly = (c: ProjectConnectorView): boolean =>
+  c.facts.tools.length > 0 && c.facts.tools.every((t) => c.facts.explicit?.includes(t) === true);
+
+/** Which steps get the tools kept for steps that name the connector; undefined when every agent gets them all. */
+export function stepToolsLine(c: ProjectConnectorView): string | undefined {
+  const n = c.facts.tools.filter((t) => c.facts.explicit?.includes(t) === true).length;
+  if (n === 0) return undefined;
+  const which = n === c.facts.tools.length ? "Only" : `${n} of them only`;
+  return c.id === "github"
+    ? `${which} for steps that name GitHub, such as github.pr`
+    : `${which} for steps that name ${c.title ?? c.id}`;
 }
 
 /** The names of the secrets a project's state says are missing (`not set: A, B (…)`). */

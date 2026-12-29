@@ -14,6 +14,7 @@ import type {
   PipelineNodeStats,
   PipelineSpecView,
   PipelineStepKindView,
+  PipelineSummaryView,
 } from "@kodel-ai/node-client";
 
 export interface PlacedNode {
@@ -393,6 +394,25 @@ export function kindGroups(
 /** Whether a kind can be used in the project now. */
 export const kindOn = (kinds: readonly PipelineStepKindView[] | undefined, kind: string): boolean =>
   kinds?.some((k) => k.kind === kind && k.off === undefined) === true;
+
+/** Whether a pipeline opens a pull request, by the kinds of its steps. */
+export const hasPullRequest = (strip: PipelineSummaryView["strip"]): boolean =>
+  strip.flat().some((k) => k === "pr" || k === GITHUB_PR_OFF.kind);
+
+/** The step a run that goes well ends at. */
+export function lastStep(spec: PipelineSpecView): string {
+  const seen = new Set<string>();
+  let at = spec.entry;
+  for (;;) {
+    seen.add(at);
+    const node = spec.nodes.find((n) => n.slug === at);
+    const next = spec.edges.find(
+      (e) => e.from === at && node?.emits.success.includes(e.when) && !seen.has(e.to),
+    );
+    if (next === undefined) return at;
+    at = next.to;
+  }
+}
 
 /** Why a step of this kind cannot be put after `after` yet: the engine would refuse it. */
 export function addProblem(

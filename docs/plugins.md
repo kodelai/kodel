@@ -97,7 +97,9 @@ Its policies (who creates tasks there, who moves them, which start on their own)
 - **The pull request of a run** (tools and the step `github.pr`): one switch per project in the window, **Pull
   requests** (*Where it works* on GitHub's panel, or its row in the project's settings, **Plugins**). It turns the
   plugin's Tools, Steps and Code on and off together, so it says On only when the step would start; there is nothing
-  to approve, since the plugin comes with kodel. At a terminal: `kodel plugin enable github --parts
+  to approve, since the plugin comes with kodel. Its tools go only to the steps that name GitHub, so under the
+  switch the panel names the pipelines that have such a step, or offers **Add a pull request step**: a draft of the
+  pipeline with the step at its end. At a terminal: `kodel plugin enable github --parts
   tools,steps,code`. A connector `github` added by the older way (`kodel connector add github --plugin builtin:github`,
   approved and granted) goes into the same record, and its grant turns on the tools and the steps. Its id is kodel's
   own: only the folder kodel ships may take it. Then a pipeline names the step:

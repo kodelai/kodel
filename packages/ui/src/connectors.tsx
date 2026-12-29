@@ -26,6 +26,7 @@ import {
   pluginMayDo,
   projectBadge,
   reachLine,
+  stepToolsLine,
   type Tone,
   toolMark,
   transportLines,
@@ -835,6 +836,7 @@ function GrantCard(props: {
   const list = masks.split(/[\s,]+/).filter((m) => m !== "");
   const badge = projectBadge(c, props.record);
   const secrets = missingSecrets(c);
+  const forSteps = stepToolsLine(c);
   const shown: GrantMode = editing ? "some" : mode;
   const choose = (next: GrantMode) => {
     if (next === "off") {
@@ -934,6 +936,11 @@ function GrantCard(props: {
         <div class="ws-cn-reach" title={c.facts.tools.join(", ")}>
           {c.facts.tools.length} {props.record === undefined ? "approved" : "tools"}:{" "}
           {c.facts.tools.join(", ")}
+        </div>
+      ) : null}
+      {grant !== undefined && forSteps !== undefined ? (
+        <div class="ws-cn-quiet-line" data-steps-only={c.id}>
+          {forSteps}
         </div>
       ) : null}
     </article>

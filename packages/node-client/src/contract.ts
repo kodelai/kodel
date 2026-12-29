@@ -2493,6 +2493,8 @@ export interface ProjectConnectorView {
     tools: string[];
     /** The project's grant: masks, or `all`; absent when it has none. */
     grant?: string[] | "all";
+    /** The tools only a step that names the plugin gets, never every agent. */
+    explicit?: string[];
     detail?: string;
   };
 }

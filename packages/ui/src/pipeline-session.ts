@@ -13,7 +13,7 @@ import type {
 } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { readDraft, writeDraft } from "./draft-store";
-import { kindOn } from "./pipelines-model";
+import { kindOn, lastStep } from "./pipelines-model";
 
 export interface PipelineDraft {
   /** The text being edited. */
@@ -202,4 +202,29 @@ export async function waitForGithubStep(api: NodeClient, project: string): Promi
     if (Date.now() > until) throw new Error("GitHub is on; the project is still opening");
     await new Promise((r) => setTimeout(r, 1000));
   }
+}
+
+/** Puts a step `github.pr` at the end of a pipeline, as a draft the person reads, allows to push and saves. */
+export async function draftPullRequestStep(
+  api: NodeClient,
+  project: string,
+  pipeline: string,
+): Promise<string> {
+  await waitForGithubStep(api, project);
+  await loadPipeline(api, project, pipeline);
+  const s = sessionOf(project, pipeline);
+  if (s.error !== undefined) throw new Error(s.error);
+  const text = s.draft?.text ?? draftOf(s.view).text;
+  // The steps of the draft that is there, not of the pipeline it changes.
+  const spec =
+    s.draft === undefined ? s.view?.spec : (await changeDraft(api, project, pipeline, text))?.spec;
+  if (spec === undefined) throw new Error(`The draft of ${pipeline} does not read: fix it first`);
+  const taken = new Set(spec.nodes.map((n) => n.slug));
+  let slug = "pull-request";
+  for (let n = 2; taken.has(slug); n++) slug = `pull-request-${n}`;
+  await changeDraft(api, project, pipeline, text, [
+    { op: "add_step", after: lastStep(spec), slug, kind: "github.pr" },
+  ]);
+  selectStep(project, pipeline, slug);
+  return slug;
 }
