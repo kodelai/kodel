@@ -297,8 +297,12 @@ export class DiskSandbox implements ProcessSandbox {
     return { listen: "127.0.0.1", connect: "127.0.0.1" };
   }
 
+  home(area: string): string {
+    return privateHomeFor(this.stateBase, canonicalPath(assertSafePath(area, "area")));
+  }
+
   async release(area: string): Promise<void> {
-    const home = privateHomeFor(this.stateBase, canonicalPath(assertSafePath(area, "area")));
+    const home = this.home(area);
     this.forget(home);
     this.removeHome(home);
   }

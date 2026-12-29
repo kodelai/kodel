@@ -2786,7 +2786,7 @@ export function RunPanel(props: {
         <div class="tf-kv">
           <span>Tokens</span>
           <span>
-            {[tokensText(time.tokens) || "—", costText(time.costUsd || undefined)]
+            {[tokensText(time.tokens) || "not counted", costText(time.costUsd || undefined)]
               .filter(Boolean)
               .join(" · ")}
           </span>

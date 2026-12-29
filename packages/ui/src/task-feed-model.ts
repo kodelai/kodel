@@ -1026,17 +1026,18 @@ export interface TimePart {
 export interface RunTime {
   parts: TimePart[];
   totalMs: number;
-  tokens: number;
+  /** Absent: no step's use was counted. */
+  tokens?: number;
   costUsd: number;
 }
 
 /** Where the run's time went, step by step in the order they first ran, and what it spent. */
 export function timeOf(run: RunView, now: number): RunTime {
   const parts = new Map<string, TimePart>();
-  let tokens = 0;
+  let tokens: number | undefined;
   let costUsd = 0;
   for (const s of run.steps) {
-    tokens += s.metrics?.tokens ?? 0;
+    if (s.metrics?.tokens !== undefined) tokens = (tokens ?? 0) + s.metrics.tokens;
     costUsd += s.metrics?.costUsd ?? 0;
     const ms = stepSpan(s, now);
     if (ms === undefined || ms <= 0) continue;
@@ -1053,7 +1054,12 @@ export function timeOf(run: RunView, now: number): RunTime {
   }
   // The wait goes last, as the legend reads it.
   const list = [...parts.values()].sort((a, b) => Number(a.wait) - Number(b.wait));
-  return { parts: list, totalMs: list.reduce((n, p) => n + p.ms, 0), tokens, costUsd };
+  return {
+    parts: list,
+    totalMs: list.reduce((n, p) => n + p.ms, 0),
+    ...(tokens === undefined ? {} : { tokens }),
+    costUsd,
+  };
 }
 
 /**

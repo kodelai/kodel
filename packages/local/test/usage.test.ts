@@ -97,6 +97,8 @@ interface RigOptions {
   /** Reach the project through a link to it (`/var` against `/private/var` on macOS): the agent's folder is the real one's. */
   viaLink?: boolean;
   session?: string | null;
+  /** The private home of a sandboxed session, as its holder tells it to the server. */
+  engineHome?: string;
   budgetMs?: number;
   /** How long the end of a step waits for the lock on copying the log. */
   lockWaitMs?: number;
@@ -133,6 +135,7 @@ const historyOf = (options: RigOptions): HistoryConfig => ({
 
 async function rig(options: RigOptions = {}): Promise<Rig> {
   const env: NodeJS.ProcessEnv = { CLAUDE_CONFIG_DIR: claude };
+  if (options.engineHome !== undefined) env["KODEL_ENGINE_HOME"] = options.engineHome;
   let root = dir;
   if (options.viaLink === true) {
     root = join(dirname(dir), `${basename(dir)}-link`);
@@ -230,6 +233,41 @@ describe("usage pass", () => {
     expect(tokens.api_calls).toBe(2);
     expect(summarizeCost(a).usd).not.toBeNull();
     expect((await journalOf(r)).filter((rec) => rec.event === "usage_recorded")).toHaveLength(1);
+  });
+
+  test("g14_the_usage_of_a_sandboxed_session_is_read_from_its_private_home", async () => {
+    const home = join(dir, "..", `${basename(claude)}-home`);
+    try {
+      const r = await rig({ engineHome: home });
+      await sessionLog(r.runId).install(join(home, ".claude"));
+      await r.run.completeStep("a", 1);
+      const a = (await stateOf(r)).usage?.attempts["a:1"];
+      expect(a, `nothing recorded: ${await failuresOf(r)}`).toBeDefined();
+      if (a !== undefined) expect(tokensOf(a).input).toBe(300);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("g14_a_store_the_sandboxed_agent_linked_elsewhere_is_not_read", async () => {
+    const home = join(dir, "..", `${basename(claude)}-home`);
+    try {
+      const r = await rig({ engineHome: home });
+      // the person's own store holds a log that would count, and the private home leads to it
+      await install(sessionLog(r.runId));
+      await mkdir(join(home, ".claude"), { recursive: true });
+      await symlink(
+        join(claude, "projects"),
+        join(home, ".claude", "projects"),
+        process.platform === "win32" ? "junction" : undefined,
+      );
+      await r.run.completeStep("a", 1);
+      const state = await stateOf(r);
+      expect(state.usage?.attempts["a:1"]).toBeUndefined();
+      expect(state.usage?.failed).toContain("refused");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   test("t9jrs_usage_pass_runs_after_agent_log_before_judging", async () => {

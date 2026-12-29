@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { cleanExecutorText, SAFE_SESSION_ID } from "@kodel-ai/pipeline-core";
 import { z } from "zod/v3";
 import { SESSION_ENV } from "./executor";
-import { claudeConfigDir, findSessionLog } from "./history/claude-code/locate";
+import { claudeConfigDir, findSessionLog, realStoreOf } from "./history/claude-code/locate";
 import { AGENT_ID } from "./history/claude-code/normalize";
 import { findRunStart } from "./history/claude-code/window";
 import { isInside, realOrSelf } from "./history/scope";
@@ -154,7 +154,7 @@ export class SessionFinder {
     workdir: string | undefined,
   ): Promise<Candidate[]> {
     const store = join(configDir, "projects");
-    const realStore = await realOrSelf(store);
+    const realStore = await realStoreOf(env, configDir);
     const dirs = [...(workdir === undefined ? [] : [workdir]), this.options.root];
     const wanted = new Map<string, string | undefined>();
     const own = cleanExecutorText(env[SESSION_ENV]);
@@ -163,6 +163,8 @@ export class SessionFinder {
       if (!wanted.has(session) || wanted.get(session) === undefined)
         wanted.set(session, transcript);
     }
+    if (realStore === undefined)
+      return [...wanted.keys()].map((session) => ({ session, path: undefined, refused: true }));
     const found: Candidate[] = [];
     for (const [session, transcript] of wanted) {
       let path: string | undefined;

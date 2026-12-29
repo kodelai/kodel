@@ -53,6 +53,7 @@ import {
   canonicalPath,
   type DiskPolicy,
   PRIVATE_HOMES,
+  privateHomeFor,
   SESSION_SKILLS_DIR,
   sandboxEnvOverrides,
 } from "./policy";
@@ -566,6 +567,10 @@ class DockerSandbox implements ProcessSandbox {
       );
     }
     return ip;
+  }
+
+  home(area: string): string {
+    return privateHomeFor(this.stateBase, canonicalPath(assertSafePath(area, "sandbox area")));
   }
 
   async release(area: string): Promise<void> {

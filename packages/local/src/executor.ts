@@ -22,7 +22,7 @@ import {
   sourced,
   stripSessionName,
 } from "@kodel-ai/pipeline-core";
-import { claudeConfigDir, projectFolderName } from "./history/claude-code/locate";
+import { claudeConfigDir, projectFolderName, realStoreOf } from "./history/claude-code/locate";
 import { isInside, realOrSelf } from "./history/scope";
 import { SESSIONS_INDEX } from "./hooks/session-registrar";
 import { META_VERSION } from "./store";
@@ -268,8 +268,10 @@ async function observe(caller: Caller | undefined, context: ExecutorContext) {
   }
   if (sessionId === undefined || !SAFE_SESSION.test(sessionId)) return record;
 
-  const store = join(claudeConfigDir(env), "projects");
-  const realStore = await realOrSelf(store);
+  const configDir = claudeConfigDir(env);
+  const store = join(configDir, "projects");
+  const realStore = await realStoreOf(env, configDir);
+  if (realStore === undefined) return record;
   const candidates = [
     ...(transcript === undefined ? [] : [transcript]),
     ...context.dirs.map((dir) => join(store, projectFolderName(dir), `${sessionId}.jsonl`)),

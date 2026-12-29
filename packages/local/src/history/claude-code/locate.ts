@@ -20,8 +20,31 @@ const HEADER_BYTES = 256 * 1024;
 /** Claude Code cuts a folder name at this length and adds a hash after it. */
 const NAME_LIMIT = 200;
 
+/**
+ * The private home of a sandboxed session, told by its holder to kodel's own MCP server, which runs outside the sandbox:
+ * the engine keeps its logs there. Not `CLAUDE_CONFIG_DIR`: the server also starts agents of its own (a review), and
+ * that would take their sign-in away.
+ */
+export const ENGINE_HOME_ENV = "KODEL_ENGINE_HOME";
+
 export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  const home = env[ENGINE_HOME_ENV];
+  if (home) return join(home, ".claude");
   return env["CLAUDE_CONFIG_DIR"] ?? join(homedir(), ".claude");
+}
+
+/**
+ * The real path of the store of logs in `configDir`. `undefined` when it is a private home's and leads elsewhere: a
+ * sandboxed agent can put a link there, and kodel, outside the sandbox, would follow it.
+ */
+export async function realStoreOf(
+  env: NodeJS.ProcessEnv,
+  configDir: string,
+): Promise<string | undefined> {
+  const real = await realOrSelf(join(configDir, "projects"));
+  const home = env[ENGINE_HOME_ENV];
+  if (!home) return real;
+  return real === join(await realOrSelf(home), ".claude", "projects") ? real : undefined;
 }
 
 /** The folder name Claude Code gives a working directory: every character that is not a letter or digit becomes `-`. */
