@@ -172,6 +172,8 @@ export interface ServeRunView {
   agentStep?: boolean;
   /** When the run last entered a step, by the journal (`stepEnteredAt`). */
   enteredAt?: number;
+  /** When a person last decided about a change of the pipeline, by the journal (`changeDecidedAt`). */
+  decidedAt?: number;
   /** When the journal behind `marks` and `lastAgentAt` was read; absent when it was not read. */
   marksAt?: number;
 }

@@ -110,6 +110,7 @@ export function planHostTurn(input: DriveInput): DriveAction {
   if ("waiting" in step) return { kind: "none", why: "waiting" };
   if ("running" in step) return { kind: "none", why: "running" };
   const { slug, attempt, taken_by, answered_question, intervention, interventions } = step.node;
+  const decided = step.node.changes_decided;
   // A step a worker of a fork holds is that worker's: the host gives it to nobody.
   if (taken_by !== undefined) return { kind: "none", why: "taken" };
   // A change of the pipeline waits for the person: the engine holds the hand-in until they decide, so a turn now would
@@ -148,6 +149,20 @@ export function planHostTurn(input: DriveInput): DriveAction {
         `pipeline_next_step with run_id ${runId} and node_slug ${slug} to read the step again, do what is left of ` +
         "it on the files as they are now, and hand it in with pipeline_complete_step. Then end your turn. " +
         "Never call pipeline_start.",
+    };
+  }
+  // So does a decision about a change of the pipeline (G-30): the agent stopped to wait for it, often with the
+  // attempt's own turns used up.
+  if (decided !== undefined && input.given(`${base}!c${decided}`) === 0) {
+    return {
+      kind: "turn",
+      key: `${base}!c${decided}`,
+      node: slug,
+      attempt,
+      text:
+        `Kodel run ${runId}: the person decided about the change of the pipeline. Step "${slug}" (attempt ${attempt}) ` +
+        `goes on. Call pipeline_next_step with run_id ${runId} and node_slug ${slug} to read it as it is now, finish ` +
+        "it, and hand it in with pipeline_complete_step. Then end your turn. Never call pipeline_start.",
     };
   }
   const key = base;

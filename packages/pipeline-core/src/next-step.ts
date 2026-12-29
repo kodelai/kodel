@@ -149,6 +149,8 @@ export interface AgentStep {
   intervention?: { reason: string };
   /** How many interventions this attempt had (open or ended): a host that drives the run tells its turns apart by it. */
   interventions?: number;
+  /** How many changes of the pipeline a person decided during this attempt (G-30), for the same host. */
+  changes_decided?: number;
   /**
    * The skills of this step (`docs/skills.md`): an invoked one with its whole text, to follow as part of the step; an
    * issued one to read with `pipeline_skill_read` when it helps. Added by a host whose run pinned skills.
@@ -1289,6 +1291,7 @@ function agentStep(
   const others = labelsOf(registry, spec_)?.success.slice(1) ?? [];
   if (others.length > 0) out.outcomes = others;
   if (visit.interventions !== undefined) out.interventions = visit.interventions;
+  if (visit.changes_decided !== undefined) out.changes_decided = visit.changes_decided;
   const open = visit.intervention;
   if (open !== undefined) {
     // Only the text changes: the step is the same, and so is everything the engine holds it to.

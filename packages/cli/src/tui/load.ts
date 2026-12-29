@@ -16,7 +16,12 @@ import {
   runSlug,
   SAFE_SESSION_ID,
 } from "@kodel-ai/pipeline-core";
-import { agentStoppedAt, NOT_A_SIGN_OF_LIFE, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
+import {
+  agentStoppedAt,
+  changeDecidedAt,
+  NOT_A_SIGN_OF_LIFE,
+  stepEnteredAt,
+} from "@kodel-ai/pipeline-core/serve";
 import { agentExitedOf, type RunAgents } from "../agent-exited";
 import { type WorkerStatus, workerNotesOf } from "../worker-launcher";
 import type { PipeEntry } from "./pipelines";
@@ -375,6 +380,7 @@ async function buildSession(
           live: true,
           idleSince: await idle(worker.id).catch(() => undefined),
           enteredAt: stepEnteredAt(journal),
+          decidedAt: changeDecidedAt(journal),
           now,
         })
       : undefined;

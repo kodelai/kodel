@@ -152,7 +152,7 @@ function Decide(props: {
           },
           props.project,
         );
-        props.notify("The change is accepted: the run goes on with the new pipeline.", true);
+        props.notify("Change accepted", true);
       } else {
         await api.discardPipelineChange(
           props.runId,

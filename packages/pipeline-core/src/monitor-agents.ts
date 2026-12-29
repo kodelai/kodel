@@ -259,6 +259,7 @@ export function agentFacts(views: readonly AgentRunView[], options: AgentFactsOp
         live: worker.state === "running",
         idleSince: worker.idleSince,
         enteredAt: run.enteredAt,
+        decidedAt: run.decidedAt,
         now,
       });
       if (stoppedAt !== undefined) {

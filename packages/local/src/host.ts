@@ -2485,6 +2485,7 @@ export class LocalRun {
         hash: "",
         summary: "dropped by a person",
         withdrawn: true,
+        byPerson: true,
       });
     }
     return had;

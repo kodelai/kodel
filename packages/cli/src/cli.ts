@@ -622,6 +622,12 @@ async function watchRun(
         }
       }
     }
+    // The holder of an sdk agent hears at once of a decision about a change that waits beside the open step (G-30);
+    // an agent that watches by itself ends its turn there instead (`changedWaiting`).
+    const change = "node" in step ? step.node.pipeline_change : undefined;
+    if (opts.interventionWaits !== true && change !== undefined && change.refused === undefined) {
+      parts.push(["pipeline_changed", change.source, change.hash].join("|"));
+    }
     // An intervention begun or ended while something else waits for the person is news to whoever waits (TASK-S8RK).
     // One open with nothing else waiting is not a wait: the watcher of an agent hears of it from the last decision.
     const intervened = (await run.journal()).reduce(

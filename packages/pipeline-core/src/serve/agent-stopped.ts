@@ -43,6 +43,19 @@ export function stepEnteredAt(journal: readonly JournalRecord[]): number | undef
 }
 
 /**
+ * When a person last decided about a change of the run's pipeline: its agent, idle at the step until then, is given
+ * the step again from that moment (`planHostTurn`).
+ */
+export function changeDecidedAt(journal: readonly JournalRecord[]): number | undefined {
+  for (let i = journal.length - 1; i >= 0; i--) {
+    const record = journal[i] as JournalRecord;
+    if (record.event === "pipeline_accepted") return record.ts;
+    if (record.event === "pipeline_change_proposed" && record.withdrawn === true) return record.ts;
+  }
+  return undefined;
+}
+
+/**
  * When the agent of a run stopped, once it has been idle `AGENT_STOPPED_MS`: the caller has checked that a step is open
  * for the agent. `live`: the agent's session runs. A turn that ended before the step was entered is the one that
  * handed in the step before it, or stopped at the gate before it: not this step's.
@@ -51,10 +64,13 @@ export function agentStoppedAt(input: {
   live: boolean;
   idleSince: number | undefined;
   enteredAt: number | undefined;
+  /** The last decision about a change of the pipeline (`changeDecidedAt`): the idle time counts from it. */
+  decidedAt?: number | undefined;
   now: number;
 }): number | undefined {
   const { live, idleSince, enteredAt, now } = input;
   if (!live || idleSince === undefined || enteredAt === undefined) return undefined;
   if (idleSince <= enteredAt) return undefined;
-  return now - idleSince >= AGENT_STOPPED_MS ? idleSince : undefined;
+  const since = Math.max(idleSince, input.decidedAt ?? 0);
+  return now - since >= AGENT_STOPPED_MS ? since : undefined;
 }

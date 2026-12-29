@@ -11,6 +11,7 @@ import {
   type NextStep,
 } from "@kodel-ai/pipeline-core";
 import {
+  changeDecidedAt,
   decisionOf,
   lastAgentCallOf,
   type ServeRunView,
@@ -100,6 +101,7 @@ export function createRunGatherer(deps: {
       noted: string[];
       lastAgentAt?: number;
       enteredAt?: number;
+      decidedAt?: number;
     }
   >();
 
@@ -262,11 +264,13 @@ export function createRunGatherer(deps: {
           const journal = await run.journal();
           const lastAgentAt = lastAgentCallOf(journal);
           const enteredAt = stepEnteredAt(journal);
+          const decidedAt = changeDecidedAt(journal);
           read = {
             at,
             waiting,
             agentStep,
             ...(enteredAt === undefined ? {} : { enteredAt }),
+            ...(decidedAt === undefined ? {} : { decidedAt }),
             marks: decisionOf(journal),
             noted: journal
               .filter((r) => r.event === "worker_note")
@@ -286,6 +290,7 @@ export function createRunGatherer(deps: {
           ...(known.lastAgentAt === undefined ? {} : { lastAgentAt: known.lastAgentAt }),
           ...(liveTerminal ? { agentStep } : {}),
           ...(known.enteredAt === undefined ? {} : { enteredAt: known.enteredAt }),
+          ...(known.decidedAt === undefined ? {} : { decidedAt: known.decidedAt }),
           marksAt: known.at,
         });
       } catch (error) {
