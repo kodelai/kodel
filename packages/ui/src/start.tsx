@@ -19,8 +19,18 @@ import type {
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agentChanged } from "./agent-events";
-import { type ConnectorNeed, needsLink, needsLong, needsShort } from "./connector-needs";
+import {
+  type ConnectorNeed,
+  GITHUB_SIGN_IN,
+  githubFixedHere,
+  isGithubSignIn,
+  needsLink,
+  needsLong,
+  needsShort,
+} from "./connector-needs";
 import { useClient } from "./context";
+import { ConnectGithub, signedInTo, useGithub } from "./github-connect";
+import { TurnOnGithub } from "./pipeline-step-form";
 import { startId, startsInHand } from "./start-model";
 import { type StartAsk, StartSheet } from "./tasks";
 import { Modal } from "./ui";
@@ -127,6 +137,7 @@ export function useStart(
       });
   };
   const link = needs === undefined ? undefined : needsLink(needs, project);
+  const fixHere = project !== undefined && needs !== undefined && githubFixedHere(needs);
   const sheet = needs ? (
     <Modal
       usage="task_start_blocked"
@@ -137,18 +148,32 @@ export function useStart(
           <button type="button" class="btn" onClick={() => setNeeds(undefined)}>
             Close
           </button>
-          <a
-            class="btn primary"
-            id="ws-start-connectors"
-            href={link?.href}
-            onClick={() => setNeeds(undefined)}
-          >
-            {link?.label}
-          </a>
+          {/* What is fixed in the sheet itself needs no way to another screen. */}
+          {fixHere ? null : (
+            <a
+              class="btn primary"
+              id="ws-start-connectors"
+              href={link?.href}
+              onClick={() => setNeeds(undefined)}
+            >
+              {link?.label}
+            </a>
+          )}
         </>
       }
     >
-      <p>{needsLong(needs)}</p>
+      {fixHere && project !== undefined ? (
+        <FixGithub
+          project={project}
+          signIn={needs.some(isGithubSignIn)}
+          onFixed={() => {
+            setNeeds(undefined);
+            start();
+          }}
+        />
+      ) : (
+        <p>{needsLong(needs)}</p>
+      )}
     </Modal>
   ) : ask ? (
     <StartSheet
@@ -165,6 +190,28 @@ export function useStart(
     />
   ) : null;
   return { start, busy, starting: busy && !asks, sheet };
+}
+
+/** What a pipeline that opens a pull request lacks of GitHub, fixed where the start was refused; then it starts. */
+function FixGithub(props: { project: string; signIn: boolean; onFixed: () => void }) {
+  const [github, setGithub] = useGithub(props.signIn);
+  if (!props.signIn)
+    return <TurnOnGithub project={props.project} id="ws-start-github-on" onDone={props.onFixed} />;
+  // Not read yet, or not to be read: the way to where it is connected.
+  return github === undefined ? (
+    <a class="ws-btn primary" href={needsLink([GITHUB_SIGN_IN], props.project).href}>
+      Connect GitHub
+    </a>
+  ) : (
+    <ConnectGithub
+      github={github}
+      onChange={(g) => {
+        setGithub(g);
+        if (signedInTo(g)) props.onFixed();
+      }}
+      intro="Its pipeline opens a pull request."
+    />
+  );
 }
 
 /** The Start button of a task (on a card of the board, in a task's window). */

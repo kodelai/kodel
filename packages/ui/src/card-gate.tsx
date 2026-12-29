@@ -36,6 +36,7 @@ import {
   useGateDecide,
 } from "./gate-decide";
 import { useGateDraft } from "./gate-draft";
+import { endsLine } from "./gate-ends";
 import type { NodeData } from "./node-data";
 import {
   type GateComment,
@@ -323,6 +324,7 @@ export function GateBody(props: {
     },
   });
   const { flow } = gate;
+  const ends = endsLine(gate.detail);
   const cannot = cannotDecideOf(useProjectMe(project, data));
   const started = useRef(false);
   useEffect(() => {
@@ -443,6 +445,7 @@ export function GateBody(props: {
           {gate.detail?.code ? (
             <GateCodeBlock code={gate.detail.code} head={gate.detail.head} />
           ) : null}
+          {gate.shown && ends !== undefined ? <p class="tf-pin-why uc-ends">{ends}</p> : null}
         </div>
       ) : null}
       <div class="uc-acts">

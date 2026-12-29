@@ -181,6 +181,7 @@ import {
   staleOverride,
   standingOf,
   stepSkillsFromPinned,
+  stepsAfterApproval,
   summarizeRun,
   type TakeOutcome,
   type TaskSourcePolicy,
@@ -467,6 +468,18 @@ export function openPullRequestsOf(journal: readonly JournalRecord[]): OpenPullR
     .flatMap((plugin) => journaledPullRequests(journal, plugin))
     .filter((card) => card.state === "open" || card.state === "draft")
     .map((card) => ({ host: card.host, repo: card.repo, number: card.number, url: card.url }));
+}
+
+/** What `LocalRun.approvalEnds` says of a run's last decision. */
+export interface ApprovalEnds {
+  /** The steps that follow the approval, in order; empty when it ends the run. */
+  next: { slug: string; kind: string }[];
+  /** The run's own branch; absent for a run that works in the project's folder. */
+  branch?: string;
+  /** How many files are not in the commit the run is at; absent when it cannot be told. */
+  uncommitted?: number;
+  /** The open pull request a plugin's step made (`github.pr`); the engine's own `pr` is in the gate's `code`. */
+  pull_request?: { number: number; url: string };
 }
 
 /** The run was tied to a task before it ended: a `task_link` note precedes its end. */
@@ -2485,6 +2498,7 @@ export class LocalRun {
         hash: "",
         summary: "dropped by a person",
         withdrawn: true,
+        byPerson: true,
       });
     }
     return had;
@@ -2696,9 +2710,20 @@ export class LocalRun {
     }
     const text = await this.host.store.readSpec(this.runId, target);
     if (text === undefined) throw new KodelError("UNKNOWN_RUN", `no kept version ${target}`);
+    const dropped = target === state.specHash ? await this.pendingChange(state, "file") : undefined;
     await this.host.withPipelineFileLock(spec.name, () =>
       this.host.store.replaceFile(where.path, text),
     );
+    // The person's answer to a change that waited, like a dropped proposal: the agent goes on (G-30).
+    if (dropped !== undefined) {
+      await this.apply({
+        type: "change_proposed",
+        hash: dropped.hash,
+        summary: "dropped by a person",
+        withdrawn: true,
+        byPerson: true,
+      });
+    }
     return { path: where.relative, hash: target };
   }
 
@@ -3922,6 +3947,38 @@ export class LocalRun {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * For a gate whose approval is the person's last word in the run: what follows it and where the run's work is left
+   * (G-04). Undefined when another decision follows, or another branch of the run still goes.
+   */
+  async approvalEnds(node: string): Promise<ApprovalEnds | undefined> {
+    const state = await this.state();
+    if (state.active.some((v) => v.node !== node)) return undefined;
+    const registry = this.host.engine.registry ?? defaultRegistry();
+    const next = stepsAfterApproval(await this.currentSpec(state), node, registry);
+    if (next === undefined) return undefined;
+    const [where, committed, now, journal] = await Promise.all([
+      this.location().catch(() => undefined),
+      this.headTree(),
+      this.currentTree(),
+      this.readJournal(),
+    ]);
+    const files =
+      committed === undefined || now.kind !== "tree"
+        ? undefined
+        : await this.snapshotter()
+            .then((s) => s.changes(committed, now.tree))
+            .then((c) => Object.keys(c).length)
+            .catch(() => undefined);
+    const open = openPullRequestsOf(journal)[0];
+    return {
+      next,
+      ...(where?.branch === undefined ? {} : { branch: where.branch }),
+      ...(files === undefined ? {} : { uncommitted: files }),
+      ...(open === undefined ? {} : { pull_request: { number: open.number, url: open.url } }),
+    };
   }
 
   /** The branches of the run at work now (an agent's or a command's work phase), but the one named. */

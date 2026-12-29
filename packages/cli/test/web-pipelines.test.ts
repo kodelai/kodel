@@ -152,6 +152,20 @@ describe("pe1 the pipelines through the node's API", () => {
     expect(check.yaml).toContain("{ from: write-again, to: look }");
   });
 
+  test("g28_the_form_adds_a_step_of_a_plugins_kind_through_the_api", async () => {
+    const { call } = await paired(await withPipelines());
+    const add = (kind: string) =>
+      call("POST", "/pipelines/check", {
+        yaml: pipeline("review"),
+        edits: [{ op: "add_step", after: "write", slug: "open-pr", kind }],
+      });
+    const added = await add("github.pr");
+    expect(added.status).toBe(200);
+    expect(json(added).check.yaml).toContain("kind: github.pr");
+    for (const kind of ["github.", ".pr", "a.b.c", "github.pr\n  x: 1"])
+      expect((await add(kind)).status).toBe(400);
+  });
+
   test("pscr_e_a_step_of_any_kind_is_duplicated_by_its_own_labels", async () => {
     const { call } = await paired(await withPipelines());
     const example = (name: string) =>

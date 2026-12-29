@@ -60,7 +60,7 @@ import {
   toolListsOfPipeline,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
-import { withPluginKinds } from "@kodel-ai/pipeline-core/plugins";
+import { type PluginStepDecl, stepKindOf, withPluginKinds } from "@kodel-ai/pipeline-core/plugins";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
 import { codeHostRunner } from "./code-runner";
@@ -90,6 +90,8 @@ import {
   type VersionAuthor,
   withPipelineLock,
 } from "./pipeline-store";
+import { codeHostNeed } from "./plugins/code-host";
+import { projectRemote } from "./project-remote";
 import { skillsUnavailableError } from "./skills";
 import { resolveBase, type StoragePlace, samePlace } from "./storage-paths";
 import {
@@ -293,6 +295,18 @@ export interface PipelineProposalView {
   path: string;
 }
 
+/** A kind of step a plugin adds, as the project has the plugin now. */
+export interface PluginStepKind {
+  kind: string;
+  plugin: string;
+  pluginTitle: string;
+  step: PluginStepDecl;
+  /** The plugin pushes the run's branch: a step of it needs `push: true`. */
+  push: boolean;
+  /** Why the plugin is not given to the project now. */
+  off?: string;
+}
+
 export class LocalPipelineHost implements PipelineHost {
   /** Runs keep attachments in their own folder (T-45). */
   readonly attachments = true;
@@ -319,6 +333,24 @@ export class LocalPipelineHost implements PipelineHost {
   readonly proposePlugin?: (input: PluginProposalAsk) => Promise<{ id: string }>;
   /** Present only where the node keeps drafts of feedback, in the same way. */
   readonly proposeFeedback?: (input: FeedbackAsk) => Promise<{ id: string }>;
+
+  /** The kinds of steps of the plugins this host knows, given to the project now or not. */
+  pluginStepKinds(): PluginStepKind[] {
+    const steps = this.options.pluginSteps;
+    return (steps?.kinds ?? steps?.manifests ?? []).flatMap((m) => {
+      const off = steps?.withheld?.(m.id);
+      return (m.steps ?? [])
+        .filter((step) => step.disabled === undefined)
+        .map((step) => ({
+          kind: stepKindOf(m.id, step.name),
+          plugin: m.id,
+          pluginTitle: m.title ?? m.id,
+          step,
+          push: m.permissions?.push !== undefined,
+          ...(off === undefined ? {} : { off }),
+        }));
+    });
+  }
 
   constructor(private readonly options: LocalPipelineHostOptions) {
     if (options.proposePlugin !== undefined) this.proposePlugin = options.proposePlugin;
@@ -1234,7 +1266,7 @@ export class LocalPipelineHost implements PipelineHost {
    * (`CONNECTOR_UNAVAILABLE`, naming each and what the person does), TASK-YX58. A run that goes on is not.
    */
   private async assertConnectors(spec: PipelineSpec, input: { task: string; restart: boolean }) {
-    if (this.blockingLists(spec).length === 0) return;
+    if (this.blockingLists(spec).length === 0 && !this.usesCodeHost(spec)) return;
     if (await this.runExists(spec.name, input)) return;
     const blocking = await this.blockingOf(spec);
     if (blocking.length > 0) throw connectorsUnavailableError(blocking);
@@ -1276,14 +1308,56 @@ export class LocalPipelineHost implements PipelineHost {
     );
   }
 
+  /**
+   * Which steps of the pipeline work on the code host: the engine's own, and those of GitHub's plugin, which need its
+   * sign-in and not the project's code host. A host given its own way to the code host has nothing to ask here.
+   */
+  private codeHostSteps(spec: PipelineSpec): { engine: boolean; plugin: boolean } {
+    const plugin = (kind: string) => kind.startsWith("github.");
+    return {
+      engine:
+        this.codeRunner !== undefined &&
+        spec.nodes.some((n) => !plugin(n.kind) && this.registry.node(n.kind)?.feature === "code"),
+      plugin: spec.nodes.some((n) => plugin(n.kind)),
+    };
+  }
+
+  private usesCodeHost(spec: PipelineSpec): boolean {
+    const { engine, plugin } = this.codeHostSteps(spec);
+    return engine || plugin;
+  }
+
+  /** What the steps of the code host lack (`codeHostNeed`); a check that cannot be made is not a refusal. */
+  private async codeHostBlock(spec: PipelineSpec): Promise<ConnectorAccess[]> {
+    const steps = this.codeHostSteps(spec);
+    if (!steps.engine && !steps.plugin) return [];
+    const env = this.options.environment ?? process.env;
+    const { root } = this.options;
+    const need = async () => {
+      const remoteUrl = await projectRemote(root, env);
+      return remoteUrl === undefined
+        ? undefined
+        : codeHostNeed({
+            base: resolveBase(env),
+            projectRoot: root,
+            remoteUrl,
+            env,
+            signInOnly: !steps.engine,
+          });
+    };
+    const found = await need().catch(() => undefined);
+    return found === undefined ? [] : [found];
+  }
+
   private async blockingOf(spec: PipelineSpec): Promise<ConnectorAccess[]> {
+    const code = await this.codeHostBlock(spec);
     const lists = this.blockingLists(spec);
-    if (lists.length === 0) return [];
+    if (lists.length === 0) return code;
     const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
     const facts = (
       await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) })
     ).map((c) => ({ ...c.facts, kind: c.facts.kind ?? toolSourceKindOf(c.transport) }));
-    const blocking = new Map<string, ConnectorAccess>();
+    const blocking = new Map(code.map((a) => [a.name, a]));
     for (const list of lists) {
       for (const access of connectorPlan(evaluateToolAccess(list, facts)).blocking) {
         if (!blocking.has(access.name)) blocking.set(access.name, access);

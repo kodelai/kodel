@@ -504,8 +504,8 @@ no node.
   `manager_*` reads do) and, when a step is open for an agent and no worker of a fork holds it, gives the agent one
   turn: ``Kodel run <run>: your next step is "<step>" (attempt <n>). Call pipeline_next_step …``. The holder takes
   that turn only while no turn runs and no message of yours waits; else the node asks again at its next look. One
-  attempt of a step is given at most twice (the second turn says the step is still open); after that the agent is
-  left as it is, and the usual signs of a quiet agent (`docs/serve.md`) tell you. The turns given are kept in
+  attempt of a step is given at most twice (the second turn says the step is still open), and once more after each
+  decision of yours about a change of the run's pipeline (accepted or dropped); after that the agent is left as it is, and the usual signs of a quiet agent (`docs/serve.md`) tell you. The turns given are kept in
   `drive.json` in the project's folder under the state base (machine-local, `v` 1, `fixtures/drive-formats/`), so a
   node that restarts gives none of them again; the turns of a run are dropped when its agent is let go. A file it
   cannot read (one of a newer kodel) is said once in the node's log and left as it is: until the node stops, the turns

@@ -20,6 +20,7 @@ import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
+import { ConnectGithub, signedInTo, useGithub, useGithubRepo } from "./github-connect";
 import type { NodeData } from "./node-data";
 import { ChangesList, DiffBox, plural } from "./pipeline-parts";
 import {
@@ -36,6 +37,7 @@ import {
   updateSession,
   usePipelineSession,
 } from "./pipeline-session";
+import { AddStep, PushWarnings, StepSettings } from "./pipeline-step-form";
 import {
   askToChange,
   askToDesign,
@@ -50,11 +52,13 @@ import {
   layoutPipeline,
   lineDiff,
   PIPELINE_NAME,
+  type PipelineTemplate,
+  pipelineEnds,
   placeText,
   renamed,
   shortDuration,
   stageBands,
-  TEMPLATES,
+  templatesFor,
   workOf,
 } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -76,7 +80,7 @@ export interface StepWindowDetail {
   project: string;
   id: string;
 }
-function openStepWindow(project: string, pipeline: string, slug: string) {
+export function openStepWindow(project: string, pipeline: string, slug: string) {
   window.dispatchEvent(
     new CustomEvent<StepWindowDetail>(STEP_WINDOW_EVENT, {
       detail: { project, id: stepWinId(pipeline, slug) },
@@ -615,6 +619,13 @@ export function PipelineScreen(props: {
     startDraft(project, name, draftOf(s.view));
     void changeDraft(api, project, name, s.view.yaml);
   };
+  /** A change of the draft made from a warning about it. Not of a text that does not read: `s.spec` is then of an
+   * older one, and a step's place in it may be another step's. */
+  const amend = (edits: PipelineEdit[]) => {
+    const text = s.draft?.text;
+    if (text !== undefined && !s.checking && s.check?.ok === true)
+      void changeDraft(api, project, name, text, edits);
+  };
   const discard = () => {
     dropDraft(project, name);
     setView("steps");
@@ -741,6 +752,9 @@ export function PipelineScreen(props: {
                   bad={bad}
                   onSelect={select}
                 />
+                <p class="pl-ends" id="pl-ends">
+                  {pipelineEnds(spec)}
+                </p>
               </div>
             ) : (
               <p class="ws-faint ws-pad">
@@ -760,6 +774,7 @@ export function PipelineScreen(props: {
             data={data}
             fresh={fresh}
             onBack={() => setView("steps")}
+            onEdit={amend}
           />
         )}
       </div>
@@ -772,6 +787,7 @@ export function PipelineScreen(props: {
           fresh={fresh}
           onDiscard={discard}
           onReview={() => setView("review")}
+          onEdit={amend}
         />
       )}
     </div>
@@ -787,6 +803,7 @@ function Dock(props: {
   fresh: boolean;
   onDiscard: () => void;
   onReview: () => void;
+  onEdit: (edits: PipelineEdit[]) => void;
 }) {
   const { s } = props;
   const editing = s.draft !== undefined;
@@ -829,6 +846,7 @@ function Dock(props: {
                 </button>
               </span>
             </div>
+            {problems ? null : <PushWarnings spec={s.spec} onAllow={props.onEdit} />}
           </div>
         ) : null}
         {props.fresh ? null : (
@@ -1135,6 +1153,7 @@ function ReviewView(props: {
   data: Data;
   fresh: boolean;
   onBack: () => void;
+  onEdit: (edits: PipelineEdit[]) => void;
 }) {
   const api = useClient();
   const { project, name, s, data } = props;
@@ -1198,6 +1217,7 @@ function ReviewView(props: {
           </span>
         </div>
       ) : null}
+      {s.check?.ok === false ? null : <PushWarnings spec={s.spec} onAllow={props.onEdit} />}
       <h2 class="pl-h">
         YAML{" "}
         <span class="ws-faint">
@@ -1223,7 +1243,7 @@ function ReviewView(props: {
           type="button"
           class="ws-btn primary"
           id="pl-save"
-          disabled={busy}
+          disabled={busy || s.checking}
           onClick={() => void save()}
         >
           {busy ? "Saving…" : "Save"}
@@ -1444,6 +1464,7 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
   const [project, setProject] = useState(props.project ?? data.project ?? projects[0] ?? "");
   const [list, setList] = useState<PipelineListView | undefined>();
   const [name, setName] = useState("");
+  const repo = useGithubRepo(project);
   useEffect(() => {
     if (project === "") return;
     let live = true;
@@ -1569,18 +1590,14 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
           </div>
           <h2 class="pl-h">Or start from a template</h2>
           <div class="pl-tpls">
-            {TEMPLATES.map((t) => (
-              <button
+            {templatesFor(typeof repo === "string").map((t) => (
+              <TemplateCard
                 key={t.name}
-                type="button"
-                class="pl-tpl"
-                data-template={t.name}
+                template={t}
+                onGithub={repo}
                 disabled={problem !== undefined}
-                onClick={() => begin(t.yaml, t.name)}
-              >
-                <span class="pl-tname">{t.title}</span>
-                <span class="pl-tdesc ws-faint">{t.text}</span>
-              </button>
+                onPick={() => begin(t.yaml, t.name)}
+              />
             ))}
           </div>
           {(list?.pipelines ?? []).length > 0 ? (
@@ -1610,6 +1627,39 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** A template: what it does, how it ends, and for one that opens a pull request the sign-in it needs (G-01). */
+function TemplateCard(props: {
+  template: PipelineTemplate;
+  /** The project's repository on GitHub; `null` when it has none, undefined until the node has said. */
+  onGithub: string | null | undefined;
+  disabled: boolean;
+  onPick: () => void;
+}) {
+  const { template: t, onGithub } = props;
+  const [github, setGithub] = useGithub(t.github === true && typeof onGithub === "string");
+  return (
+    <div class="pl-tplbox">
+      <button
+        type="button"
+        class="pl-tpl"
+        data-template={t.name}
+        disabled={props.disabled}
+        onClick={props.onPick}
+      >
+        <span class="pl-tname">{t.title}</span>
+        <span class="pl-tdesc ws-faint">{t.text}</span>
+        <span class="pl-tends">{t.ends}</span>
+        {t.github === true && onGithub === null ? (
+          <span class="pl-tdesc ws-faint">Needs a repository on GitHub</span>
+        ) : null}
+      </button>
+      {github !== undefined && !signedInTo(github) ? (
+        <ConnectGithub github={github} onChange={setGithub} intro="GitHub is not connected." />
+      ) : null}
     </div>
   );
 }
@@ -1698,6 +1748,13 @@ export function StepWindow(props: { project: string; pipeline: string; slug: str
   );
 }
 
+/** When a step of the code host is done. */
+const KIND_DONE: Record<string, string> = {
+  pr: "The pull request is open.",
+  ci: "The checks of the pull request pass.",
+  merge: "The pull request is merged.",
+};
+
 function StepBody(props: {
   spec: PipelineSpecView;
   node: PipelineNodeSpec;
@@ -1745,6 +1802,7 @@ function StepBody(props: {
           ))}
         </div>
       ) : null}
+      <PushWarnings spec={spec} only={node.slug} {...(s.view?.redacted ? {} : { onAllow: edit })} />
       <StageRow spec={spec} node={node} editing={editing} set={set} />
       {work ? (
         <section class="tf-sec">
@@ -1831,6 +1889,7 @@ function StepBody(props: {
           </div>
         </section>
       ) : null}
+      <StepSettings project={props.project} spec={spec} node={node} editing={editing} set={set} />
       {node.checks.length > 0 || editing ? (
         <section class="tf-sec">
           <h3>Done when</h3>
@@ -1840,7 +1899,9 @@ function StepBody(props: {
                 ? "You decide."
                 : node.kind === "command"
                   ? "The command ends with 0."
-                  : "The agent hands it in: no check."}
+                  : node.kind === "agent"
+                    ? "The agent hands it in: no check."
+                    : (KIND_DONE[node.kind] ?? "Its own checks pass.")}
             </p>
           ) : null}
           {node.checks.map((c, ci) => {
@@ -2014,8 +2075,9 @@ function StepBody(props: {
       {editing ? (
         <section class="tf-sec pl-stepacts">
           <AddStep
+            project={props.project}
             slug={node.slug}
-            taken={new Set(spec.nodes.map((n) => n.slug))}
+            spec={spec}
             onAdd={(slug, kind) => edit([{ op: "add_step", after: node.slug, slug, kind }])}
           />
           <button
@@ -2030,67 +2092,6 @@ function StepBody(props: {
         </section>
       ) : null}
     </>
-  );
-}
-
-function AddStep(props: {
-  slug: string;
-  taken: Set<string>;
-  onAdd: (slug: string, kind: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [slug, setSlug] = useState("");
-  const [kind, setKind] = useState("agent");
-  if (!open) {
-    return (
-      <button type="button" class="ws-btn" id="pl-add-step" onClick={() => setOpen(true)}>
-        + Step after {props.slug}
-      </button>
-    );
-  }
-  const problem =
-    slug === ""
-      ? ""
-      : !PIPELINE_NAME.test(slug)
-        ? "lowercase letters, digits, dashes"
-        : props.taken.has(slug)
-          ? "taken"
-          : "";
-  return (
-    <div class="pl-addstep">
-      <input
-        class="ws-ap-input"
-        id="pl-new-step"
-        placeholder="slug"
-        aria-label="Slug of the new step"
-        value={slug}
-        {...PLAIN_TEXT}
-        onInput={(e) => setSlug((e.target as HTMLInputElement).value.trim().toLowerCase())}
-      />
-      <select
-        class="pl-select"
-        aria-label="Kind of the new step"
-        value={kind}
-        onChange={(e) => setKind((e.target as HTMLSelectElement).value)}
-      >
-        <option value="agent">agent</option>
-        <option value="command">command</option>
-        <option value="human">you decide</option>
-      </select>
-      <button
-        type="button"
-        class="ws-btn primary"
-        disabled={slug === "" || problem !== ""}
-        onClick={() => {
-          props.onAdd(slug, kind);
-          setOpen(false);
-          setSlug("");
-        }}
-      >
-        Add
-      </button>
-      {problem ? <span class="ws-bad pl-small">{problem}</span> : null}
-    </div>
   );
 }
 

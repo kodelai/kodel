@@ -31,6 +31,7 @@ import type {
   Finding,
   GateCode,
   GateDetail,
+  GateEnds,
   LogEntry,
   Metrics,
   StepState,
@@ -83,6 +84,8 @@ export interface GateRun {
   freshness?(): Promise<RunFreshnessFound>;
   /** The tree of the commit the run is at, as a snapshot takes it (`LocalRun.headTree`, TASK-S8RK). */
   headTree?(): Promise<string | undefined>;
+  /** What an approval of a gate that is the last decision leads to (`LocalRun.approvalEnds`, G-04). */
+  approvalEnds?(node: string): Promise<GateEnds | undefined>;
   /** The latest re-run at the gate that waits (`LocalRun.rerunProgress`, TASK-S8RK step 3). */
   rerunProgress?(node?: string): Promise<RerunProgress | undefined>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
@@ -269,6 +272,7 @@ async function build(
     head,
     fresh,
     rerun,
+    ends,
   ] = await Promise.all([
     run.changesSinceStart().catch((e: unknown) => unavailable(e)),
     waiting
@@ -286,6 +290,7 @@ async function build(
     waiting ? run.head?.().catch(() => undefined) : undefined,
     waiting ? run.freshness?.().catch(() => undefined) : undefined,
     waiting ? run.rerunProgress?.(node).catch(() => undefined) : undefined,
+    waiting ? run.approvalEnds?.(node).catch(() => undefined) : undefined,
   ]);
   const code = codeOf(spec, journal);
   const uncommitted =
@@ -322,6 +327,7 @@ async function build(
     ...(uncommitted ? { uncommitted: true as const } : {}),
     ...(branchesWrote ? { branchesWrote: true as const } : {}),
     ...overridesOf(journal),
+    ...(ends === undefined ? {} : { ends }),
   };
 }
 

@@ -26,7 +26,12 @@ import type {
   SessionEvent,
 } from "@kodel-ai/pipeline-core";
 import { deciderWords, ownersOf, stageOf, stagesOf } from "@kodel-ai/pipeline-core";
-import { agentStoppedAt, idleSinceOf, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
+import {
+  agentStoppedAt,
+  changeDecidedAt,
+  idleSinceOf,
+  stepEnteredAt,
+} from "@kodel-ai/pipeline-core/serve";
 import {
   type CheckItem,
   detailToRunView,
@@ -204,6 +209,7 @@ function markAgentStopped(
     live: latest.record.live,
     idleSince: idleSinceOf(latest.events),
     enteredAt: stepEnteredAt(input.journal),
+    decidedAt: changeDecidedAt(input.journal),
     now: input.now ?? Date.now(),
   });
   if (at === undefined) return view;

@@ -463,6 +463,8 @@ const DECISION_EVENTS: readonly string[] = [
   "rerun_finished",
   // TASK-S8RK: a step a person skipped at a pause; the run goes on.
   "node_skipped",
+  // G-30: a change of the pipeline a person dropped; one its agent took back is no decision (`isDecisionRecord`).
+  "pipeline_change_proposed",
 ];
 
 /**
@@ -474,6 +476,7 @@ const isDecisionRecord = (r: JournalRecord) =>
   DECISION_EVENTS.includes(r.event) &&
   !(r.event === "check_overridden" && r.at === "gate") &&
   !(r.event === "node_skipped" && r.when === "marked") &&
+  !(r.event === "pipeline_change_proposed" && r.by_person !== true) &&
   !(r.event === "intervention_ended" && r.why !== undefined);
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
@@ -492,6 +495,7 @@ function decisionWords(record: JournalRecord): string {
   if (record.event === "rerun_finished")
     return `checks ran again at "${plain(String(record.gate ?? ""))}"`;
   if (record.event === "node_skipped") return `skipped "${node}"`;
+  if (record.event === "pipeline_change_proposed") return "change dropped";
   return record.event === "run_resumed" ? "resumed" : "change accepted";
 }
 
@@ -621,6 +625,12 @@ async function watchRun(
           parts.push(["intervention", v.node, v.attempt, v.intervention.at].join("|"));
         }
       }
+    }
+    // The holder of an sdk agent hears at once of a decision about a change that waits beside the open step (G-30);
+    // an agent that watches by itself ends its turn there instead (`changedWaiting`).
+    const change = "node" in step ? step.node.pipeline_change : undefined;
+    if (opts.interventionWaits !== true && change !== undefined && change.refused === undefined) {
+      parts.push(["pipeline_changed", change.source, change.hash].join("|"));
     }
     // An intervention begun or ended while something else waits for the person is news to whoever waits (TASK-S8RK).
     // One open with nothing else waiting is not a wait: the watcher of an agent hears of it from the last decision.

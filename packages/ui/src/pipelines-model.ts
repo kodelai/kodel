@@ -13,6 +13,8 @@ import type {
   PipelineNodeSpec,
   PipelineNodeStats,
   PipelineSpecView,
+  PipelineStepKindView,
+  PipelineSummaryView,
 } from "@kodel-ai/node-client";
 
 export interface PlacedNode {
@@ -354,14 +356,140 @@ export function diffCounts(lines: DiffLine[]): { add: number; del: number } {
   };
 }
 
+// ── kinds of steps ───────────────────────────────────────────────────────────
+
+/** GitHub's own step, offered before the plugin is on in the project. */
+const GITHUB_PR_OFF: PipelineStepKindView = {
+  kind: "github.pr",
+  title: "Pull request",
+  description: "The agent opens the pull request and fixes its CI.",
+  plugin: { id: "github", title: "GitHub" },
+  off: "off",
+};
+
+/** The kinds a step can be added with: the plain ones, the code host's, then each plugin's. */
+export function kindGroups(
+  kinds: readonly PipelineStepKindView[] | undefined,
+): { label: string; kinds: PipelineStepKindView[] }[] {
+  const all = kinds ?? [
+    { kind: "agent", title: "Agent" },
+    { kind: "command", title: "Command" },
+    { kind: "human", title: "You decide" },
+  ];
+  const known = all.some((k) => k.kind === GITHUB_PR_OFF.kind) || kinds === undefined;
+  const plugins = new Map<string, PipelineStepKindView[]>();
+  for (const k of known ? all : [...all, GITHUB_PR_OFF]) {
+    if (k.plugin !== undefined)
+      plugins.set(k.plugin.title, [...(plugins.get(k.plugin.title) ?? []), k]);
+  }
+  const host = new Set(["pr", "ci", "merge"]);
+  const own = all.filter((k) => k.plugin === undefined);
+  return [
+    { label: "Steps", kinds: own.filter((k) => !host.has(k.kind)) },
+    { label: "By Kodel", kinds: own.filter((k) => host.has(k.kind)) },
+    ...[...plugins].map(([label, list]) => ({ label: `${label} plugin`, kinds: list })),
+  ].filter((g) => g.kinds.length > 0);
+}
+
+/** Whether a kind can be used in the project now. */
+export const kindOn = (kinds: readonly PipelineStepKindView[] | undefined, kind: string): boolean =>
+  kinds?.some((k) => k.kind === kind && k.off === undefined) === true;
+
+/** Whether a pipeline opens a pull request, by the kinds of its steps. */
+export const hasPullRequest = (strip: PipelineSummaryView["strip"]): boolean =>
+  strip.flat().some((k) => k === "pr" || k === GITHUB_PR_OFF.kind);
+
+/** How a run of a pipeline ends, said after its last step (G-04). */
+export function pipelineEnds(spec: PipelineSpecView): string {
+  const kinds = spec.nodes.map((n) => n.kind);
+  if (kinds.includes("merge")) return "Ends with a merged pull request";
+  return hasPullRequest(kinds)
+    ? "Ends with an open pull request, not merged"
+    : "Ends with changes in a branch, no pull request";
+}
+
+/** The step a run that goes well ends at. */
+export function lastStep(spec: PipelineSpecView): string {
+  const seen = new Set<string>();
+  let at = spec.entry;
+  for (;;) {
+    seen.add(at);
+    const node = spec.nodes.find((n) => n.slug === at);
+    const next = spec.edges.find(
+      (e) => e.from === at && node?.emits.success.includes(e.when) && !seen.has(e.to),
+    );
+    if (next === undefined) return at;
+    at = next.to;
+  }
+}
+
+/** Why a step of this kind cannot be put after `after` yet: the engine would refuse it. */
+export function addProblem(
+  spec: PipelineSpecView,
+  after: string,
+  kind: string,
+): string | undefined {
+  const node = spec.nodes.find((n) => n.slug === after);
+  if (kind === "merge" && !spec.nodes.some((n) => n.kind === "human"))
+    return "Add a step where you decide first";
+  if (
+    kind === "ci" &&
+    !spec.edges.some((e) => e.from === after && node?.emits.success.includes(e.when))
+  )
+    return "Add the step that follows CI first";
+  return undefined;
+}
+
+/** The settings of a step as they count: what the step says, else the kind's defaults. */
+export function settingValues(
+  node: PipelineNodeSpec,
+  kind: PipelineStepKindView | undefined,
+): Record<string, unknown> {
+  const from = kind?.settings_at === undefined ? node.params : node.params[kind.settings_at];
+  const given = from !== null && typeof from === "object" ? (from as Record<string, unknown>) : {};
+  return Object.fromEntries(
+    Object.entries(kind?.settings?.properties ?? {}).map(([name, prop]) => [
+      name,
+      given[name] ?? prop.default,
+    ]),
+  );
+}
+
+/** What the form writes for a setting typed as text; an empty one goes back to the kind's default. */
+export function settingOf(prop: { type: string }, text: string): unknown {
+  const value = text.trim();
+  if (value === "") return undefined;
+  if (prop.type !== "integer" && prop.type !== "number") return value;
+  // Not a number: the engine says what is wrong with it.
+  return Number.isNaN(Number(value)) ? value : Number(value);
+}
+
+/** Why a step of this kind does nothing without `push: true`. */
+export const pushWarning = (kind: string): string =>
+  kind === "github.pr"
+    ? "github.pr cannot open a pull request without push: true"
+    : `${kind} cannot push without push: true`;
+
 // ── templates ────────────────────────────────────────────────────────────────
 
+export interface PipelineTemplate {
+  name: string;
+  title: string;
+  text: string;
+  /** How it ends, in one line: what a person chooses by (G-01). */
+  ends: string;
+  /** It opens a pull request: shown first where the project's repository is on GitHub. */
+  github?: true;
+  yaml: string;
+}
+
 /** The pipelines a new one may start from, as text the person changes before saving. */
-export const TEMPLATES: { name: string; title: string; text: string; yaml: string }[] = [
+export const TEMPLATES: PipelineTemplate[] = [
   {
     name: "feature",
     title: "feature",
     text: "Plan, a gate on the plan, implement, test, review, and your final look.",
+    ends: "Ends with changes in a branch",
     yaml: `version: 1
 name: feature
 description: Plan, implement and verify a feature, with a gate on the plan and on the result.
@@ -420,9 +548,96 @@ edges:
 `,
   },
   {
+    name: "pull-request",
+    title: "pull-request",
+    text: "Plan, a gate on the plan, implement, test, review, pull request, CI, and your final look.",
+    ends: "Ends with a pull request",
+    github: true,
+    yaml: `version: 1
+name: pull-request
+description: Plan, implement and verify a change, then open its pull request and get the checks green. Nothing is merged.
+
+nodes:
+  - slug: plan
+    kind: agent
+    prompt: |
+      Task: {{task}}
+      Explore the repository and write an implementation plan: goal, affected files, steps, test
+      strategy, risks. Keep it with the run as the attachment plan.md; change no file of the project.
+    checks:
+      - { kind: attachment, name: plan.md, min_lines: 10 }
+
+  - slug: plan-approval
+    kind: human
+    prompt: Review the plan. Approve to start implementation, or reject with a reason.
+
+  - slug: impl
+    kind: agent
+    prompt: |
+      Implement the approved plan (the attachment plan.md). Add or update tests for the changed behavior.
+      Commit everything on the run's branch. Do not push: the engine pushes.
+
+  - slug: test
+    kind: command
+    command: "npm test"
+    timeout: 900
+
+  - slug: review
+    kind: agent
+    fresh_context: true
+    prompt: Review the changes against the plan. Report every problem as a finding.
+    checks:
+      - kind: result
+        columns:
+          severity: { enum: [blocker, critical, major, minor, info] }
+          location: location
+          description: text
+        fail_when: { severity: [blocker, critical, major] }
+        on_fail: blocking_findings
+
+  - slug: pr
+    kind: pr
+
+  - slug: ci
+    kind: ci
+    retry: 1
+    timeout: 2700
+
+  - slug: ci-fix
+    kind: agent
+    prompt: |
+      Task: {{task}}
+      The checks of the pull request failed; the feedback names them. Read their logs with pipeline_ci_logs.
+      If a failure is not caused by the code (a flaky test, a runner that went away), run it again with
+      pipeline_ci_rerun. Otherwise fix the cause and commit. Do not push: the engine pushes.
+
+  - slug: final-approval
+    kind: human
+    prompt: Look at the pull request and its checks. Approve to finish, or reject with what is wrong.
+
+edges:
+  - { from: plan, to: plan-approval }
+  - { from: plan-approval, to: impl, when: approved }
+  - { from: plan-approval, to: plan, when: rejected }
+  - { from: impl, to: test }
+  - { from: test, to: review }
+  - { from: test, to: impl, when: failed }
+  - { from: review, to: pr }
+  - { from: review, to: impl, when: blocking_findings }
+  - { from: pr, to: ci }
+  - { from: pr, to: impl, when: conflicts }
+  - { from: pr, to: impl, when: failed }
+  - { from: ci, to: final-approval, when: all_passed }
+  - { from: ci, to: ci-fix, when: failed }
+  - { from: ci-fix, to: ci }
+  - { from: final-approval, to: impl, when: rejected }
+`,
+  },
+  {
     name: "hotfix",
     title: "hotfix",
     text: "Implement, test, one look before it is done.",
+    ends: "Ends with changes in a branch",
     yaml: `version: 1
 name: hotfix
 description: A small fix without a plan, with one look before it is done.
@@ -454,6 +669,7 @@ edges:
     name: "review-only",
     title: "review-only",
     text: "The agent reviews a change; you read the findings.",
+    ends: "Ends with findings, no change",
     yaml: `version: 1
 name: review-only
 description: The agent reviews a change and reports its findings; the person reads them.
@@ -482,6 +698,12 @@ edges:
 `,
   },
 ];
+
+/** The templates as a project sees them: the one that opens a pull request first when its repository is on GitHub. */
+export const templatesFor = (onGithub: boolean): PipelineTemplate[] =>
+  onGithub
+    ? [...TEMPLATES].sort((a, b) => Number(b.github === true) - Number(a.github === true))
+    : TEMPLATES;
 
 /** The text of an empty pipeline named `name`: one step, so that it reads as a pipeline at once. */
 export function emptyPipeline(name: string): string {

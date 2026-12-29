@@ -13,6 +13,7 @@ import type {
 } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { readDraft, writeDraft } from "./draft-store";
+import { kindOn, lastStep } from "./pipelines-model";
 
 export interface PipelineDraft {
   /** The text being edited. */
@@ -189,4 +190,43 @@ export function selectStep(project: string, name: string, slug: string | undefin
 /** Whether the draft says something the node's text does not. */
 export function draftChanged(s: PipelineSession): boolean {
   return s.draft !== undefined && s.draft.text !== (s.draft.baseText ?? "");
+}
+
+/** How long the window waits for the node to open the project with GitHub turned on just now. */
+const KIND_WAIT_MS = 20_000;
+
+/** Waits until the project's pipelines may have a step `github.pr`. */
+export async function waitForGithubStep(api: NodeClient, project: string): Promise<void> {
+  const until = Date.now() + KIND_WAIT_MS;
+  while (!kindOn((await api.pipelines(project).catch(() => undefined))?.step_kinds, "github.pr")) {
+    if (Date.now() > until) throw new Error("GitHub is on; the project is still opening");
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** Puts a step `github.pr` at the end of a pipeline, as a draft the person reads, allows to push and saves. */
+export async function draftPullRequestStep(
+  api: NodeClient,
+  project: string,
+  pipeline: string,
+): Promise<string> {
+  await waitForGithubStep(api, project);
+  await loadPipeline(api, project, pipeline);
+  const s = sessionOf(project, pipeline);
+  if (s.error !== undefined) throw new Error(s.error);
+  const text = s.draft?.text ?? draftOf(s.view).text;
+  // The steps of the draft that is there, not of the pipeline it changes.
+  const spec =
+    s.draft === undefined ? s.view?.spec : (await changeDraft(api, project, pipeline, text))?.spec;
+  if (spec === undefined) throw new Error(`The draft of ${pipeline} does not read: fix it first`);
+  const taken = new Set(spec.nodes.map((n) => n.slug));
+  let slug = "pull-request";
+  for (let n = 2; taken.has(slug); n++) slug = `pull-request-${n}`;
+  const added = await changeDraft(api, project, pipeline, text, [
+    { op: "add_step", after: lastStep(spec), slug, kind: "github.pr" },
+  ]);
+  if (added?.spec?.nodes.some((n) => n.slug === slug) !== true)
+    throw new Error(`The step was not added to ${pipeline}`);
+  selectStep(project, pipeline, slug);
+  return slug;
 }

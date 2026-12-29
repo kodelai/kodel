@@ -22,6 +22,7 @@ import {
   updateProjectSettings,
   writeMigration,
 } from "../src";
+import { codeHostNeed } from "../src/plugins/code-host";
 import { loadPluginSteps } from "../src/plugins/steps";
 import { test25 } from "./helpers/node25";
 
@@ -100,6 +101,24 @@ describe("g26 the bundled GitHub turned on", () => {
     });
     expect(await given()).toBe(false);
     expect(await refusal()).toContain("turned off");
+  });
+
+  test("g01_the_code_host_off_stops_the_engines_steps_and_not_the_plugins_own", async () => {
+    await turnOn();
+    await disableInstalled(state, "github", await pluginPlace(root, env()), {
+      parts: ["code"],
+      by: "t",
+    });
+    const need = (signInOnly: boolean) =>
+      codeHostNeed({
+        base: state,
+        projectRoot: root,
+        remoteUrl: "https://github.com/acme/x.git",
+        env: env(),
+        signInOnly,
+      });
+    expect((await need(false))?.status).toBe("plugin_off");
+    expect((await need(true))?.status).toBe("needs_auth");
   });
 
   test("g26_an_unapproved_connector_of_it_does_not_hold_its_name", async () => {

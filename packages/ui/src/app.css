@@ -4928,6 +4928,9 @@ body:has(.ws) {
 .ws-gh-sign p {
   margin: 0;
 }
+.ws-gh-sign > .ws-faint {
+  color: var(--ws-muted);
+}
 .ws-gh-coderow {
   display: flex;
   flex-wrap: wrap;
@@ -8097,6 +8100,43 @@ button.tf-art:hover {
 .pl-tpl:hover {
   background: var(--ws-sunk);
 }
+.pl-ends {
+  margin: -10px 24px 16px;
+  color: var(--ws-muted);
+}
+.uc-ends {
+  margin: 8px 0 0;
+}
+/* What the decision leads to is read before it: not a faint note. */
+.uc-ends,
+#tf-gate-ends {
+  color: var(--ws-ink);
+}
+/* The template and its sign-in are one card: the button is its upper part. */
+.pl-tplbox {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  overflow: clip;
+}
+.pl-tplbox .pl-tpl {
+  flex: 1;
+  border: 0;
+  border-radius: 9px;
+}
+.pl-tplbox .pl-tpl:focus-visible {
+  outline-offset: -2px;
+}
+.pl-tplbox .ws-gh-sign {
+  padding: 0 12px 12px;
+}
+.pl-tplbox .ws-gh-sign > .ws-faint {
+  font-size: 12.5px;
+}
+.pl-tends {
+  font-size: 12.5px;
+}
 .pl-tname {
   font-weight: 600;
   font-size: 13.5px;
@@ -8280,6 +8320,38 @@ select.pl-select.sm {
 }
 .pl-err p {
   margin: 0 0 4px;
+}
+.pl-kindline {
+  flex-basis: 100%;
+  margin: 0;
+}
+.pl-kindoff {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+/* the settings of a step's kind: their names are longer than the form's own */
+.pl-form.pl-sets .pl-row {
+  grid-template-columns: minmax(0, 150px) minmax(0, 1fr);
+}
+.pl-sets .pl-rval {
+  min-height: 28px;
+}
+.pl-warn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 8px 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.pl-warn > span:nth-child(2) {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 /* YAML, being edited */
 .pl-yedit {
@@ -12657,6 +12729,24 @@ body:has(.ws.phone) {
   color: var(--ws-ink);
 }
 
+.ws-bs-github {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 18px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--ws-line-2);
+}
+.ws-bs-github h2 .ws-mono {
+  font-size: 13px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.ws-bs-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* The analyzer of a project (TASK-JVAR): its line under the Backlog's title and its word on a card. */
 .ws-ahead-stop {
   margin: 4px 2px;
@@ -13694,6 +13784,15 @@ body:has(.ws.phone) {
   color: var(--ws-muted);
   font-size: 12.5px;
   white-space: nowrap;
+}
+.pp-prstep {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px 17px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
 }
 .pp-where .r {
   display: inline-flex;

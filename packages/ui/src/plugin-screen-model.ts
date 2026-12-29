@@ -468,6 +468,6 @@ export function whereItWorks(
       state: source === undefined ? "Off" : "On",
       tone: source === undefined ? "off" : "ok",
     },
-    { key: "pulls", title: "Pull requests", what: "Runs open pull requests", ...pulls },
+    { key: "pulls", title: "Pull requests", what: "Only for steps such as github.pr", ...pulls },
   ];
 }

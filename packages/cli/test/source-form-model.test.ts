@@ -1,7 +1,7 @@
 /** TASK-NXKZ: the models of the window's task source form and of the empty board (pure, no DOM). */
 import { describe, expect, test } from "bun:test";
 import type { SourceQueryFieldsView } from "@kodel-ai/node-client";
-import { boardIsEmpty } from "../../ui/src/board-model";
+import { boardIsEmpty, boardProject } from "../../ui/src/board-model";
 import {
   countWords,
   defaultForm,
@@ -80,6 +80,13 @@ describe("nxkz the empty board", () => {
     expect(boardIsEmpty({ all: true, tasks: [], sessions: 0, sources: [{ kind: "local" }] })).toBe(
       false,
     );
+  });
+
+  test("g06_the_only_project_of_the_node_starts_on_the_board_of_all_projects_too", () => {
+    expect(boardProject({ all: true }, ["locin-cli"])).toBe("locin-cli");
+    expect(boardProject({ all: true }, ["locin-cli", "api"])).toBeUndefined();
+    expect(boardProject({ all: true }, [])).toBeUndefined();
+    expect(boardProject({ all: false, project: "api" }, ["api"])).toBe("api");
   });
 
   test("nxkz_tracker_picker_github_disabled_without_github_remote", () => {

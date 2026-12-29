@@ -575,6 +575,13 @@ export function boardIsEmpty(input: {
   );
 }
 
+/** The one project the board is of: the filter's, or the only one the node serves under "All projects" (G-06). */
+export const boardProject = (
+  filter: { all: true } | { all: false; project: string },
+  served: readonly string[],
+): string | undefined =>
+  filter.all ? (served.length === 1 ? served[0] : undefined) : filter.project;
+
 /** Where the board leaves the kind of source the person picked, for the settings to open its form with. */
 export const PENDING_SOURCE_KEY = "kodel.pendingSource";
 

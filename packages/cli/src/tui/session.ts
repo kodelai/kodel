@@ -19,6 +19,7 @@ export type {
   Finding,
   GateCode,
   GateDetail,
+  GateEnds,
   LogEntry,
   Metrics,
   Need,

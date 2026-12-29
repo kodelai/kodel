@@ -56,6 +56,7 @@ import { GateCodeBlock } from "./gate-code";
 import { CommentList } from "./gate-comments";
 import { CANNOT_DECIDE, GateConfirm, NOT_SHOWN_YET, useGateDecide } from "./gate-decide";
 import { showFilePlace, useGateDraft } from "./gate-draft";
+import { endsLine } from "./gate-ends";
 import { Icon } from "./icons";
 import { InterveneFlow, InterventionPin } from "./intervene";
 import { Markdown } from "./md";
@@ -1469,6 +1470,8 @@ function GatePin(props: {
   onRerunFirst?: (() => void) | undefined;
   /** How many checks are outdated at the gate: the Approve panel says a reason is asked next. */
   outdated?: number;
+  /** What the run's last Approve leads to, in one line. */
+  ends?: string | undefined;
 }) {
   const flow = useGateDecide({
     ...(props.outdated === undefined ? {} : { outdated: props.outdated }),
@@ -1525,6 +1528,11 @@ function GatePin(props: {
           </span>
         )}
       </div>
+      {props.ends === undefined ? null : (
+        <div class="tf-pin-why" id="tf-gate-ends">
+          {props.ends}
+        </div>
+      )}
       <GateConfirm
         flow={flow}
         comments={props.comments}
@@ -3580,6 +3588,9 @@ export function TaskFeedScreen(props: {
             onDecided={reload}
             onCommentsChanged={() => setCommentsTick((t) => t + 1)}
             head={look?.head}
+            ends={
+              detail?.kind === "gate" && detail.node === gate.slug ? endsLine(detail) : undefined
+            }
             {...(detail?.kind === "gate" && detail.node === gate.slug
               ? { outdated: detail.outdated?.length ?? 0 }
               : {})}

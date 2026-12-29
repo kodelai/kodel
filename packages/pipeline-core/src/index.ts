@@ -24,6 +24,7 @@ export * from "./errors";
 export * from "./executor";
 export * from "./feedback";
 export * from "./formats";
+export * from "./gate-ends";
 export * from "./history-config";
 export * from "./history-view";
 export * from "./hook-normalizers";

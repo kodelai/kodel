@@ -777,7 +777,8 @@ const pipelineEdit = z.discriminatedUnion("op", [
       op: z.literal("add_step"),
       after: z.string().regex(PIPELINE_NAME),
       slug: z.string().max(63),
-      kind: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+      // A plugin's kind carries its id: `github.pr`.
+      kind: z.string().regex(/^[a-z][a-z0-9_-]{0,31}(\.[a-z][a-z0-9_-]{0,31})?$/),
     })
     .strict(),
   z.object({ op: z.literal("remove_step"), slug: z.string().regex(PIPELINE_NAME) }).strict(),

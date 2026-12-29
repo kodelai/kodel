@@ -71,6 +71,7 @@ import {
 } from "./plugin-screen-model";
 import { BUILTIN_GITHUB, optionsFromInputs, optionText, summaryLines } from "./plugins-model";
 import { PLAIN_TEXT } from "./prompt";
+import { PullRequestStep } from "./pull-request-step";
 import { InfoTip } from "./settings-frame";
 import { Switch } from "./ui";
 import { nodeSettingsHash, settingsHash } from "./workspace-model";
@@ -1576,9 +1577,11 @@ function WhereItWorks(props: {
     }
   };
   const may = record === null || record === undefined || mayTurnOn(record);
+  const rows = whereItWorks(props.source, record ?? null, project);
+  const on = rows.some((r) => r.key === "pulls" && r.state === "On");
   return (
     <Section title="Where it works" id="pp-where">
-      {whereItWorks(props.source, record ?? null, project).map((r) => (
+      {rows.map((r) => (
         <div class={`pp-line pp-where is-${r.tone}`} key={r.key} data-where={r.key}>
           <i />
           <span class="pp-lt">
@@ -1612,6 +1615,7 @@ function WhereItWorks(props: {
           </span>
         </div>
       ))}
+      {on ? <PullRequestStep project={project} /> : null}
       {error !== undefined ? (
         <p class="ws-bad" id="pp-where-error">
           {error}

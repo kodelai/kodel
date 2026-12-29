@@ -268,6 +268,9 @@ export async function hostsNamed(
   try {
     const manifest = parseManifest(
       await readFile(join(store.sourceDir(plugin, parseFrom(from)), MANIFEST_FILE), "utf8"),
+      // The bundled GitHub's manifest reads only as kodel's own; read as another's it named no host, and its code host
+      // turned off in a project served it all the same.
+      { bundled: parseFrom(from).kind === "builtin" },
     );
     return [...(manifest.code?.hosts ?? [])];
   } catch {

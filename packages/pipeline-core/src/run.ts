@@ -593,6 +593,11 @@ export interface Visit {
   /** How many interventions this visit had: the host that drives the run tells its turns apart by it. */
   interventions?: number;
   /**
+   * How many changes of the pipeline a person decided while this visit was open (G-30): the host that drives the run
+   * gives the step back to its agent after each.
+   */
+  changes_decided?: number;
+  /**
    * A re-run at a gate the person asked for (TASK-S8RK, step 3): only on a gate's visit, while it runs. The gate is not
    * decided until it ends; a restart of the process issues `items[next]` again.
    */
@@ -1431,7 +1436,14 @@ export type RunEvent =
    * The agent proposed another version of the pipeline (`withdrawn`: took its proposal back).
    * Journaled; changes nothing else: only a person's `pipeline_accepted` moves the run.
    */
-  | { type: "change_proposed"; hash: string; summary: string; withdrawn?: boolean }
+  | {
+      type: "change_proposed";
+      hash: string;
+      summary: string;
+      withdrawn?: boolean;
+      /** A person dropped it, not the agent that proposed it. */
+      byPerson?: boolean;
+    }
   /**
    * The agent was handed the step of this attempt. `key` is a short hash of the answer and the client
    * (the host builds it); the machine decides whether it is new, and gives it a number and a file name.
@@ -3407,16 +3419,18 @@ class Machine {
       return;
     }
     if (event.type === "change_proposed") {
+      if (event.withdrawn === true && event.byPerson === true) this.changeDecided();
       // Only the first few are kept, like refused calls: a proposal is one file that is replaced, but
       // every one of them is a line in the journal.
       const so_far = this.s.proposals ?? 0;
-      if (so_far >= MAX_LOGGED_PROPOSALS) throw new Repeat();
+      if (so_far >= MAX_LOGGED_PROPOSALS && event.byPerson !== true) throw new Repeat();
       this.s.proposals = so_far + 1;
       this.log("pipeline_change_proposed", {
         hash: event.hash,
         summary: event.summary,
         from: this.s.specHash,
         ...(event.withdrawn === true ? { withdrawn: true } : {}),
+        ...(event.withdrawn === true && event.byPerson === true ? { by_person: true } : {}),
       });
       return;
     }
@@ -5436,6 +5450,7 @@ class Machine {
           }),
     });
 
+    this.changeDecided(event.byAgent !== undefined);
     // Each effect names its own node, and no node is standing in two places at once (a branch is
     // its own set of nodes), so they apply one after the other without stepping on each other. A
     // branch that ends the run on the way (a reroute into a dead end) ends it for all of them.
@@ -5447,6 +5462,17 @@ class Machine {
     // suspended one restarted or rechecked above). Where the format keeps `Visit.spec`, its work keeps
     // the version it was issued under, so its result is not dropped for naming that version; in
     // format 1 it has none, and a result naming the old version is dropped as stale, as it was.
+  }
+
+  /**
+   * A change of the pipeline was decided: every step an agent works is given back to it. A decision of an agent (a
+   * manager the project lets accept) gives an attempt one turn at most: two agents must not renew each other's turns.
+   */
+  private changeDecided(byAgent = false) {
+    for (const visit of this.s.active) {
+      if (byAgent && visit.changes_decided !== undefined) continue;
+      if (visit.phase === "agent") visit.changes_decided = (visit.changes_decided ?? 0) + 1;
+    }
   }
 
   private applyEffect(effect: AcceptEffect) {
