@@ -84,6 +84,8 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   the node's sign-in (`docs/daemon.md`, "Connect GitHub"); without it the source has no issue fields.
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
+  A record of the plugin that says nothing of its Code (it was turned on for its tools or its tasks) changes nothing
+  here; Code turned off, or the whole plugin turned off, does.
 - It runs on Node 25 or later in the node's sandbox, like every plugin (an older Node refuses to start it and says
   which to install). Every request is `fetch(url, { auth: "github" })`: the node sets
   its GitHub sign-in, to GitHub's hosts only, and the plugin never holds the token. Options: `api_url` and `web_host`

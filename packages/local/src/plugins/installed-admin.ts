@@ -49,6 +49,7 @@ import { ConnectorStore } from "../connectors/store";
 import { readRegistry } from "../node/registry-file";
 import { readProjectSettings } from "../project-settings";
 import { addSourceLine, type PluginPlace, removeSourceLine, TURNED_OFF } from "./admin";
+import { BUNDLED_CODE_HOST } from "./bundled";
 import { fetchGitSource } from "./git-source";
 import { forgetOldTrust, InstalledPlugins } from "./installed-store";
 import { recordConfigHash } from "./record-code";
@@ -782,7 +783,10 @@ export async function disableInstalled(
     const parts = { ...here.parts };
     for (const part of gone) {
       const was = parts[part];
-      if (was === undefined) continue;
+      // The bundled code host serves without a part, so turning the whole plugin off has to say so of its code too.
+      const unasked =
+        input.parts === undefined && part === "code" && r.source.from === BUNDLED_CODE_HOST;
+      if (was === undefined && !unasked) continue;
       parts[part] = {
         on: false,
         reason: TURNED_OFF,

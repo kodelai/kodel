@@ -50,6 +50,7 @@ import {
   parsePluginRef,
   parseTrustAudit,
   parseTrustRecord,
+  partOf,
   processEntry,
   TRUST_AUDIT_VERSION,
   TRUST_RECORD_VERSION,
@@ -61,7 +62,7 @@ import {
   trustSummary,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
-import { bundledPluginsDir } from "./bundled";
+import { BUNDLED_CODE_HOST, bundledPluginsDir } from "./bundled";
 import { preparedVersion, versionDir } from "./dev";
 import { forgetOldTrust, InstalledPlugins } from "./installed-store";
 import { recordCode, recordConfigHash, recordStamp } from "./record-code";
@@ -688,7 +689,7 @@ export class PluginStore {
     part: PluginPart = "tasks",
   ): Promise<PreparedPlugin> {
     const kept = await new InstalledPlugins(this.base).read(id);
-    if (kept !== undefined) return this.prepareRecord(project, id, kept, part);
+    if (kept !== undefined) return this.prepareRecord(project, id, kept, part, entry);
     const c = await this.inspect(project, id, entry);
     if (c.bundled && c.changed.length > 0) {
       throw new KodelError(
@@ -755,14 +756,23 @@ export class PluginStore {
    * What may run for a part of a plugin's one record in a project: its code checked against the record, the part on
    * here. The trust the process holds is made of the record, so taking it away, turning the part off or changing
    * the record stops the process (`stillTrusted`).
+   *
+   * The bundled code host needs no part: a record the project got for its tools or its tasks says nothing of `code`,
+   * and github.com is then served as it is without a record (G-34). A part turned off is the person's and refuses.
    */
   private async prepareRecord(
     project: string,
     id: string,
     record: PluginRecord,
     part: PluginPart,
+    entry: PluginEntry,
   ): Promise<PreparedPlugin> {
-    const code = await recordCode(this.base, record, { project, part });
+    const unasked =
+      part === "code" &&
+      entry.from === BUNDLED_CODE_HOST &&
+      record.source.from === BUNDLED_CODE_HOST &&
+      partOf(record, project, part) === undefined;
+    const code = await recordCode(this.base, record, unasked ? undefined : { project, part });
     if (!code.ok) {
       throw new KodelError("PLUGIN_UNTRUSTED", `plugin "${id}": ${code.reason}`, undefined, {
         plugin: id,

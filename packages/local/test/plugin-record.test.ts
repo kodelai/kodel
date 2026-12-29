@@ -20,6 +20,7 @@ import { PROJECT_SETTINGS_RECORD_VERSION } from "@kodel-ai/pipeline-core/node";
 import type { PluginRecord } from "@kodel-ai/pipeline-core/plugins";
 import {
   addPluginSource,
+  disableInstalled,
   InstalledPlugins,
   openCodeHost,
   openTaskService,
@@ -214,6 +215,56 @@ describe("y5r7 a project's plugins through the record", () => {
     } finally {
       await host?.close();
     }
+  });
+
+  describe("g34 the bundled GitHub plugin with a record of its own", () => {
+    const open = () =>
+      openCodeHost({
+        base,
+        projectRoot: root,
+        remoteUrl: "git@github.com:acme/app.git",
+        env: env(),
+        hostScript: HOST_SCRIPT,
+      });
+    const github = async (parts: PluginRecord["projects"][string]["parts"]) => {
+      const place = await pluginPlace(root, env());
+      // What the approval of its tools in the window writes: a plugin of kodel, no word of `code`.
+      await new InstalledPlugins(base).change("github", () => ({
+        v: 1,
+        plugin: "github",
+        source: { from: "builtin:github" },
+        connector: { name: "github" },
+        projects: Object.keys(parts).length === 0 ? {} : { [place.project]: { parts } },
+      }));
+      return place;
+    };
+
+    test("g34_serves_github_when_nobody_spoke_of_code", async () => {
+      for (const parts of [{}, { tools: { on: true }, steps: { on: true } }]) {
+        await github(parts);
+        const host = await open();
+        expect(host?.plugin).toBe("github");
+        await host?.close();
+      }
+    });
+
+    test("g34_code_turned_off_by_the_person_refuses", async () => {
+      await github({
+        tools: { on: true },
+        code: { on: false, reason: "turned off by the person" },
+      });
+      await expect(open()).rejects.toThrow(/turned off by the person/);
+    });
+
+    test("g34_the_whole_plugin_turned_off_refuses_too", async () => {
+      const place = await github({ tools: { on: true }, steps: { on: true } });
+      await disableInstalled(base, "github", place, { parts: ["tools"], by: "terminal" });
+      const host = await open();
+      expect(host?.plugin).toBe("github");
+      await host?.close();
+      await disableInstalled(base, "github", place, { by: "terminal" });
+      await expect(open()).rejects.toThrow(/turned off/);
+    });
   });
 
   test("y5r7_v4_source_runs_only_with_its_part_on", async () => {
