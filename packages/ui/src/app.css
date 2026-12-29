@@ -5407,15 +5407,13 @@ body:has(.ws) {
 .ws-tn .ws-seg {
   justify-self: start;
 }
-.ws-tn-note {
-  font-size: 11.5px;
-}
 .ws-tn-btns {
   display: flex;
   gap: 8px;
 }
 .ws-tn .ws-ap-acts {
   align-items: center;
+  justify-content: flex-end;
 }
 
 /* The task screen of a run (task-feed.tsx): one feed of cards in the centre; the run's panel is a window. */

@@ -1,9 +1,10 @@
 /** @jsxImportSource preact */
 /**
  * A new task, in the middle of the workspace (`#/task-new`): its project, title, what should be done and priority.
- * Once created it waits on the board until it is started.
+ * A task the person makes needs no approval: with Autostart on, the node starts it by itself.
  */
 import { useState } from "preact/hooks";
+import { newTaskWords } from "./board-model";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
@@ -87,7 +88,9 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
       >
         <div class="ws-ap-top">
           <h1>New task</h1>
-          <p class="ws-faint">It waits on the board until it is started.</p>
+          <p class="ws-faint" id="ws-tn-start">
+            {newTaskWords(data.projects.find((p) => p.id === project)?.autostart)}
+          </p>
         </div>
         {served.length > 1 ? (
           <div class="ws-ap-field">
@@ -156,10 +159,6 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
           </p>
         ) : null}
         <div class="ws-ap-acts">
-          <span class="ws-faint ws-tn-note">
-            <code>kodel daemon</code> starts it on its own only after{" "}
-            <code>kodel task approve</code>.
-          </span>
           <span class="ws-tn-btns">
             <button type="button" class="ws-btn" onClick={cancel}>
               Cancel

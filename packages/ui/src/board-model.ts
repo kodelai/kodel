@@ -457,6 +457,18 @@ const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
     ? `limit reached: ${f.workers} of ${f.max_workers} agents at work`
     : `limit reached: ${f.workers + f.waiting} of ${f.max_open} runs are open`;
 
+/** What happens to a task the person makes now, by the project's Autostart. Pure. */
+export function newTaskWords(a: AutostartView | undefined): string {
+  if (a === undefined) return "It waits on the board until it is started.";
+  const paused = a.node_paused !== undefined || a.paused !== undefined;
+  if (!a.setting || paused || a.autostart?.enabled === false || a.autostart?.hold_new === true)
+    return "It waits until you start it.";
+  // Something stops the starts for now (a limit, no pipeline): the board says what.
+  return a.on
+    ? "Autostart is on: it starts on its own."
+    : "It waits on the board until it is started.";
+}
+
 /**
  * The head of the Queue column for the projects on the board: one project (`all` false) or every one. Pure.
  */
