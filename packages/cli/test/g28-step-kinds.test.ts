@@ -82,6 +82,10 @@ describe("G-28: the form adds every kind of step", () => {
     expect(ways("ci")).toContain("failed>impl");
   });
 
+  test("g28_a_kind_named_like_a_part_of_an_object_is_added_like_any_other", () => {
+    expect(change(feature, [add("impl", "new", "constructor")])).toContain("kind: constructor");
+  });
+
   test("g28_a_merge_stands_on_the_persons_step_and_is_refused_without_one", () => {
     const spec = parsePipeline(change(feature, [add("final-approval", "merge", "merge")]), {
       registry,

@@ -619,10 +619,12 @@ export function PipelineScreen(props: {
     startDraft(project, name, draftOf(s.view));
     void changeDraft(api, project, name, s.view.yaml);
   };
-  /** A change of the draft made from a warning about it. */
+  /** A change of the draft made from a warning about it. Not of a text that does not read: `s.spec` is then of an
+   * older one, and a step's place in it may be another step's. */
   const amend = (edits: PipelineEdit[]) => {
     const text = s.draft?.text;
-    if (text !== undefined && !s.checking) void changeDraft(api, project, name, text, edits);
+    if (text !== undefined && !s.checking && s.check?.ok === true)
+      void changeDraft(api, project, name, text, edits);
   };
   const discard = () => {
     dropDraft(project, name);
@@ -1215,7 +1217,7 @@ function ReviewView(props: {
           </span>
         </div>
       ) : null}
-      <PushWarnings spec={s.spec} onAllow={props.onEdit} />
+      {s.check?.ok === false ? null : <PushWarnings spec={s.spec} onAllow={props.onEdit} />}
       <h2 class="pl-h">
         YAML{" "}
         <span class="ws-faint">

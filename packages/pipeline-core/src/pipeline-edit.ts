@@ -41,13 +41,13 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const refuse = (message: string) => new KodelError("INVALID_ARGUMENTS", message);
 
 /** The failures of the steps no agent works that need a way of their own: such a step routes every outcome. */
-const ROUTED_FAILURES: Record<string, string[]> = {
-  command: ["failed"],
-  human: ["rejected"],
-  pr: ["conflicts", "failed"],
-  ci: ["failed"],
-  merge: ["conflicts", "failed"],
-};
+const ROUTED_FAILURES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["command", ["failed"]],
+  ["human", ["rejected"]],
+  ["pr", ["conflicts", "failed"]],
+  ["ci", ["failed"]],
+  ["merge", ["conflicts", "failed"]],
+]);
 
 /** A new step's own fields, so that it reads as a pipeline at once; `approval`: the person's step a merge stands on. */
 function stepOf(slug: string, kind: string, approval?: string): [string, string][] {
@@ -350,7 +350,7 @@ function applyOne(
     if (onward.length === 0) added.push({ from: after, to: slug });
     // Such a step that fails goes back to the agent that made the change.
     if (edit.op === "add_step") {
-      for (const when of ROUTED_FAILURES[edit.kind] ?? []) {
+      for (const when of ROUTED_FAILURES.get(edit.kind) ?? []) {
         added.push({ from: slug, to: before("agent") ?? after, when });
       }
       const approval = edit.kind === "merge" ? before("human") : undefined;

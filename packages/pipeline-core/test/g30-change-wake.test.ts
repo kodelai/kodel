@@ -69,11 +69,30 @@ describe("G-30: the agent goes on after a decision about the pipeline", () => {
     const turn = plan(after, PUSH);
     expect(turn).toMatchObject({ kind: "turn", node: "pr", attempt: 1 });
     if (turn.kind !== "turn") throw new Error("a turn");
-    expect(turn.text).toContain("decided about the change of the pipeline");
+    expect(turn.text).toContain("the change of the pipeline is decided");
 
     // Once for each decision: the agent never gets turns without end.
     given.set(turn.key, 1);
     expect(plan(after, PUSH)).toEqual({ kind: "none", why: "given" });
+  });
+
+  test("g30_two_agents_cannot_renew_each_others_turns", () => {
+    const accept = (state: RunState, to: string, more: object) =>
+      step(PUSH, state, {
+        type: "pipeline_accepted",
+        from: state.specHash,
+        to,
+        source: "proposal",
+        before: V1,
+        ...more,
+      }).state;
+    const byAgent = { byAgent: { instruction: "accept it", viaManager: true } };
+    const turns = (state: RunState) => state.active[0]?.changes_decided;
+    const once = accept(start().state, "h2", byAgent);
+    expect(turns(once)).toBe(1);
+    const twice = accept(once, "h3", byAgent);
+    expect(turns(twice)).toBe(1);
+    expect(turns(accept(twice, "h4", {}))).toBe(2);
   });
 
   test("g30_a_dropped_proposal_wakes_the_agent_and_one_it_took_back_does_not", () => {

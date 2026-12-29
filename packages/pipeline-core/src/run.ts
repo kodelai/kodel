@@ -5449,7 +5449,7 @@ class Machine {
           }),
     });
 
-    this.changeDecided();
+    this.changeDecided(event.byAgent !== undefined);
     // Each effect names its own node, and no node is standing in two places at once (a branch is
     // its own set of nodes), so they apply one after the other without stepping on each other. A
     // branch that ends the run on the way (a reroute into a dead end) ends it for all of them.
@@ -5463,9 +5463,13 @@ class Machine {
     // format 1 it has none, and a result naming the old version is dropped as stale, as it was.
   }
 
-  /** A person decided a change of the pipeline: every step an agent works is given back to it. */
-  private changeDecided() {
+  /**
+   * A change of the pipeline was decided: every step an agent works is given back to it. A decision of an agent (a
+   * manager the project lets accept) gives an attempt one turn at most: two agents must not renew each other's turns.
+   */
+  private changeDecided(byAgent = false) {
     for (const visit of this.s.active) {
+      if (byAgent && visit.changes_decided !== undefined) continue;
       if (visit.phase === "agent") visit.changes_decided = (visit.changes_decided ?? 0) + 1;
     }
   }

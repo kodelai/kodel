@@ -160,7 +160,7 @@ export function planHostTurn(input: DriveInput): DriveAction {
       node: slug,
       attempt,
       text:
-        `Kodel run ${runId}: the person decided about the change of the pipeline. Step "${slug}" (attempt ${attempt}) ` +
+        `Kodel run ${runId}: the change of the pipeline is decided. Step "${slug}" (attempt ${attempt}) ` +
         `goes on. Call pipeline_next_step with run_id ${runId} and node_slug ${slug} to read it as it is now, finish ` +
         "it, and hand it in with pipeline_complete_step. Then end your turn. Never call pipeline_start.",
     };
