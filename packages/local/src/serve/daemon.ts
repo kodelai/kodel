@@ -1658,6 +1658,11 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           takeBack();
           return;
         }
+        // A window may have asked "Start?" of it since the plan: the answer decides (G-08).
+        if (deps.asked?.().includes(key) === true) {
+          takeBack();
+          return;
+        }
         const view = fullTaskViewOf(task);
         // Its labels or status may have changed since the plan: its source's autostart is asked again. A member of
         // the Queue is not asked: the policy only says what Autostart puts in (TASK-NBWQ).
