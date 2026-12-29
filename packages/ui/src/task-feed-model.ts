@@ -618,6 +618,13 @@ export function clockOf(at: string | undefined): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** Whether the step passed because a check that did not pass was taken as it is, or overridden (G-31). */
+export const isAccepted = (step: Pick<RunStep, "status" | "checks">): boolean =>
+  step.status === "passed" && step.checks?.some((c) => c.status === "overridden") === true;
+
+/** What such a step says in place of an ordinary pass. */
+export const ACCEPTED = "Accepted";
+
 /** The symbol in a status circle. */
 export function statusMark(step: Pick<RunStep, "status">): string {
   switch (step.status) {
@@ -660,6 +667,7 @@ export function cardMeta(step: RunStep, now: number): MetaPart[] {
     return [{ text: `${word} ${clockOf(step.endedAt)}`.trim() }];
   }
   const span = spanText(stepSpan(step, now));
+  if (isAccepted(step)) parts.push(ACCEPTED);
   if (label === "command") {
     const c = step.metrics?.checks;
     if (c) {
@@ -725,7 +733,8 @@ export function railOf(run: RunView, now: number): RailItem[] {
     else if (step.status === "failed") meta = "failed";
     else if (step.status === "running") {
       meta = ["running", tokensText(step.metrics?.tokens)].filter(Boolean).join(" · ");
-    } else if (step.status === "passed") {
+    } else if (isAccepted(step)) meta = ACCEPTED;
+    else if (step.status === "passed") {
       const c = step.metrics?.checks;
       meta = [
         label === "command" && c ? `${c.passed}/${c.passed + c.failed}` : "",

@@ -15,7 +15,8 @@ import type {
   RunState,
   Visit,
 } from "@kodel-ai/pipeline-core";
-import type { CheckItem } from "@kodel-ai/run-feed";
+import type { CheckItem, RunStep, RunView } from "@kodel-ai/run-feed";
+import { cardMeta, isAccepted, railOf } from "../../ui/src/task-feed-model";
 import {
   checkIndexOf,
   lastReviewRounds,
@@ -270,6 +271,70 @@ describe("s8rk the checks of a step", () => {
       startedAt: new Date(T0 + 320_000).toISOString(),
       rounds: { current: 2, max: 3, history: [{ round: 1, passed: false, findings: 2 }] },
     });
+  });
+
+  test("g31_a_failed_check_a_person_accepted_is_not_a_pass_and_keeps_its_reason", () => {
+    const ask = (option: string, more: object = {}): typeof ROWS => [
+      ...ROWS,
+      [
+        400_000,
+        "check_finished",
+        {
+          node: "impl",
+          attempt: 3,
+          index: 2,
+          kind: "agent",
+          check_id: "impl/agent#1",
+          passed: false,
+          reason: "the pull request is not current",
+        },
+      ],
+      [
+        400_000,
+        "question_opened",
+        { node: "impl", attempt: 3, question: "q1", from: "engine", check_id: "impl/agent#1" },
+      ],
+      [
+        410_000,
+        "question_answered",
+        {
+          node: "impl",
+          attempt: 3,
+          question: "q1",
+          from: "engine",
+          answers: [{ question: "Q-1", option }],
+          ...more,
+        },
+      ],
+      [410_000, "node_finished", { node: "impl", attempt: 3, outcome: "passed", status: "passed" }],
+    ];
+    const last = (option: string, more: object = {}) =>
+      stepChecks({
+        spec: SPEC,
+        journal: journalOf(ask(option, more)),
+        state: stateOf({ status: "completed", active: [] }),
+      }).get("impl:3") ?? [];
+    expect(last("accept")[2]).toMatchObject({
+      status: "overridden",
+      reason: "Accepted by a person: the pull request is not current",
+    });
+    expect(last("accept", { decided_by: "agent" })[2]?.reason).toBe(
+      "Accepted by an agent: the pull request is not current",
+    );
+    expect(last("round")[2]?.status).toBe("failed");
+
+    const step = (checks: CheckItem[], over: Partial<RunStep> = {}) =>
+      ({ slug: "impl", attempt: 3, status: "passed", checks, ...over }) as RunStep;
+    const railMeta = (s: RunStep) =>
+      railOf({ status: "completed", steps: [s] } as unknown as RunView, 0)[0]?.meta;
+    const accepted = step(last("accept"));
+    expect(isAccepted(accepted)).toBe(true);
+    expect(cardMeta(accepted, 0)[0]?.text).toBe("Accepted");
+    expect(railMeta(accepted)).toBe("Accepted");
+    // A step that failed after all, and one whose checks passed, are what they were.
+    expect(isAccepted(step(last("accept"), { status: "failed" }))).toBe(false);
+    expect(isAccepted(step(last("accept").slice(0, 2)))).toBe(false);
+    expect(railMeta(step(last("accept").slice(0, 2)))).not.toContain("Accepted");
   });
 
   test("s8rk_step_checks_ahead_accepted_and_command_step", () => {

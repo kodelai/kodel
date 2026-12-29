@@ -121,6 +121,7 @@ import {
   gateReviewOf,
   holderLabel,
   idleAgentStep,
+  isAccepted,
   openByDefault,
   type RailItem,
   type RunChanges,
@@ -472,7 +473,9 @@ const statusClass = (step: RunStep, stopped: boolean, asking = false) =>
         ? "failed"
         : step.status === "running" && step.agentStopped !== undefined
           ? "waiting"
-          : step.status;
+          : isAccepted(step)
+            ? "accepted"
+            : step.status;
 
 // The files the run changed or kept, each opening in a window of its own on the right.
 
@@ -1277,7 +1280,8 @@ export function PluginCardView(props: {
       ? [{ text: "waits for your answer" }, ...cardMeta(counted, now).slice(1)]
       : cardMeta(counted, now);
   const running = step.status === "running" && !stopped;
-  const fix = fixLabel(visitFix(steps), step.status);
+  // An accepted step was not fixed: its line says so, and the check who accepted it.
+  const fix = isAccepted(step) ? undefined : fixLabel(visitFix(steps), step.status);
   const first = steps[0] ?? step;
   const waiting = step.plugin?.waiting;
   const agentBusy = log.some((e) => e.pending === true || e.streaming === true);
@@ -2070,7 +2074,9 @@ export function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void; 
               title={markable && r.skipMark === undefined ? "Skip…" : undefined}
               onClick={() => (markable ? setOpen(shown ? undefined : r.key) : props.onGo(r.step))}
             >
-              <span class={`tf-st ${r.step.status === "rejected" ? "failed" : r.step.status}`}>
+              <span
+                class={`tf-st ${r.step.status === "rejected" ? "failed" : isAccepted(r.step) ? "accepted" : r.step.status}`}
+              >
                 {statusMark(r.step)}
               </span>
               <span class="n">

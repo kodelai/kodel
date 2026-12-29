@@ -5754,6 +5754,10 @@ body:has(.ws) {
   background: var(--tf-done-soft);
   color: var(--ws-done);
 }
+.tf-st.accepted {
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
+}
 .tf-st.running {
   background: var(--ws-run-soft);
   color: var(--ws-run);

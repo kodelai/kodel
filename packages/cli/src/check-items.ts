@@ -8,6 +8,7 @@
 import {
   checkIdOf,
   DEFAULT_MAX_ROUNDS,
+  ENGINE_OPTIONS,
   type JournalRecord,
   type NodeSpec,
   type PipelineSpec,
@@ -165,6 +166,10 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
   const current = new Map<string, number>();
   const visitStart = new Map<string, number>();
   const rounds: Array<{ seq: number; id: string; round: CheckRound }> = [];
+  /** The check each question of the engine asks about. */
+  const askedOf = new Map<string, string>();
+  /** The checks an agent the project lets decide accepted, not the person. */
+  const byAgent = new Set<string>();
   for (const r of input.journal) {
     if (typeof r.node !== "string") continue;
     if (r.event === "check_round") {
@@ -222,6 +227,21 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
         if (r.accepted_by_person === true) a.marks.set(id, "accepted");
         else if (r.stopped_by_author === true) a.marks.set(id, "stopped");
         a.lastAt = r.ts;
+        break;
+      }
+      case "question_opened": {
+        const id = text(r.check_id);
+        if (r.from === "engine" && typeof r.question === "string" && id !== undefined)
+          askedOf.set(r.question, id);
+        break;
+      }
+      case "question_answered": {
+        const id = typeof r.question === "string" ? askedOf.get(r.question) : undefined;
+        const answer = Array.isArray(r.answers) ? rec(r.answers[0]) : undefined;
+        if (id !== undefined && answer?.option === ENGINE_OPTIONS.accept) {
+          a.marks.set(id, "accepted");
+          if (r.decided_by === "agent") byAgent.add(`${a.node}:${a.attempt}:${id}`);
+        }
         break;
       }
       case "check_overridden": {
@@ -314,6 +334,11 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
         const why = a.overridden.get(index);
         item.status = "overridden";
         item.reason = why === undefined ? "Overridden by a person" : `Overridden: ${why}`;
+      } else if (mark === "accepted" && fact?.passed === false) {
+        // Taken as it is after its last round: why it failed stays to read.
+        item.status = "overridden";
+        const who = byAgent.has(`${a.node}:${a.attempt}:${id}`) ? "an agent" : "a person";
+        item.reason = [`Accepted by ${who}`, item.reason].filter(Boolean).join(": ");
       } else if (fact === undefined) {
         settleUnrun(item, mark, running === index, open, failedBefore, a, now);
       }
