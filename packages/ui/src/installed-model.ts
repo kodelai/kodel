@@ -199,6 +199,11 @@ const cellOf = (part: PluginPartName, x: InstalledPartView | undefined): PartCel
   ...(x?.on === false && x.reason !== undefined ? { reason: x.reason } : {}),
 });
 
+/** Whether a box says why it is not on: not when the person turned it off themselves, the box shows that. */
+export const saysWhy = (c: PartCell): boolean =>
+  c.state === "partly" ||
+  (c.state === "off" && c.reason !== undefined && c.reason !== "turned off by the person");
+
 /** GitHub's pull requests in a project: on only when a step `github.pr` would really start. */
 function pullRequestsCell(p: InstalledProjectView): PartCell {
   const { tools, steps, code } = p.parts;

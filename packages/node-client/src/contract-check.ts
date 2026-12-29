@@ -744,7 +744,6 @@ export const queueSchema = z.object({
     size: z.number(),
     min: z.number(),
     readable: z.boolean(),
-    changed_by: z.string().optional(),
   }),
   dispatcher: z.object({
     enabled: z.boolean(),

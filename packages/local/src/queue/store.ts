@@ -119,7 +119,7 @@ export async function readAutostartSettings(
 
 /**
  * A project just added to the node starts with its Autostart off: no task takes tokens before the person said so
- * (G-08). The file names nobody (`changed_by`), which is how the window knows to offer it. A file there is stays.
+ * (G-08). A file there is stays.
  */
 export async function startAutostartOff(base: string, project: string): Promise<void> {
   const file = autostartSettingsFile(base, project);

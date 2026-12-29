@@ -88,7 +88,7 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
       >
         <div class="ws-ap-top">
           <h1>New task</h1>
-          <p class="ws-faint" id="ws-tn-start">
+          <p id="ws-tn-start">
             {newTaskWords(data.projects.find((p) => p.id === project)?.autostart)}
           </p>
         </div>

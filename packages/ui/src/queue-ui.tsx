@@ -264,40 +264,33 @@ export function QueueLaneControls(props: {
   );
 }
 
-/** The offer of Autostart under the Queue's title in a project just added, where it starts off (G-08). */
-export function AutostartOffer(props: {
+/** The empty Queue of a project whose Autostart is off: why nothing comes to it, and the way to turn it on (G-08). */
+export function EmptyQueue(props: {
   project: string;
   view: QueueView;
   onView: (view: QueueView) => void;
   notify: (text: string, ok: boolean) => void;
 }) {
-  const { busy, change } = useChange(props.project, props.onView, props.notify);
+  // The line goes once it is on: the focus moves to the switch that shows it.
+  const shown = (view: QueueView) => {
+    props.onView(view);
+    document.getElementById("ws-autostart-on")?.focus();
+  };
+  const { busy, change } = useChange(props.project, shown, props.notify);
   if (!offersAutostart(props.view)) return null;
-  const answer = (enabled: boolean) => change("change Autostart", { autostart: { enabled } });
   return (
-    <div class="ws-lane-offer" id="ws-autostart-offer">
-      <span>Start ready tasks automatically?</span>
-      <span class="ws-lane-offer-acts">
-        <button
-          type="button"
-          class="ws-btn"
-          id="ws-autostart-offer-on"
-          disabled={busy}
-          onClick={() => answer(true)}
-        >
-          Turn on
-        </button>
-        <button
-          type="button"
-          class="ws-lane-link"
-          id="ws-autostart-offer-no"
-          disabled={busy}
-          onClick={() => answer(false)}
-        >
-          Not now
-        </button>
-      </span>
-    </div>
+    <p class="ws-col-none" id="ws-autostart-offer">
+      Autostart is off
+      <button
+        type="button"
+        class="ws-lane-link"
+        id="ws-autostart-offer-on"
+        disabled={busy}
+        onClick={() => change("change Autostart", { autostart: { enabled: true } })}
+      >
+        Turn on
+      </button>
+    </p>
   );
 }
 

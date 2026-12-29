@@ -8,7 +8,13 @@ import type {
   InstalledProjectView,
   NodeConnectorView,
 } from "@kodel-ai/node-client";
-import { type GithubSwitchClient, projectRowOf, switchGithub } from "../../ui/src/installed-model";
+import { TURNED_OFF } from "../../local/src/plugins/admin";
+import {
+  type GithubSwitchClient,
+  projectRowOf,
+  saysWhy,
+  switchGithub,
+} from "../../ui/src/installed-model";
 import {
   githubNameTaken,
   panelPluginOf,
@@ -152,4 +158,15 @@ describe("y5r7 GitHub's panel opened from its connector", () => {
     // What the Task sources read from PENDING_SOURCE_KEY to open their add form (plugins.tsx).
     expect(pendingSource("app", "github")).toEqual({ project: "app", kind: "github" });
   });
+});
+
+test("g26_a_part_the_person_turned_off_gives_no_reason", () => {
+  const cell = { part: "tools", parts: ["tools"], label: "Pull requests" } as const;
+  const why = (state: "on" | "off" | "partly" | "none", reason?: string) =>
+    saysWhy({ ...cell, parts: ["tools"], state, ...(reason === undefined ? {} : { reason }) });
+  expect(why("off", TURNED_OFF)).toBe(false);
+  expect(why("none")).toBe(false);
+  expect(why("on")).toBe(false);
+  expect(why("off", "its code changed")).toBe(true);
+  expect(why("partly", TURNED_OFF)).toBe(true);
 });

@@ -103,6 +103,7 @@ import {
 import { PullRequestChips, RunPanelViews, useRunViews } from "./run-views";
 import { RestartButton } from "./start";
 import {
+  ACCEPTED,
   agentStateWord,
   agentStoppedWords,
   artifactsOf,
@@ -1120,6 +1121,7 @@ function CardView(props: {
       ) : null}
       {props.waiting !== undefined ? <span class="tf-waitb">Waiting for you</span> : null}
       <span class="tf-meta">
+        {lastAttempt !== undefined && isAccepted(lastAttempt) ? <span>{ACCEPTED}</span> : null}
         {meta.map((p) => (
           <span key={p.text} class={p.art ? "art" : undefined}>
             {p.text}
@@ -2791,9 +2793,8 @@ export function RunPanel(props: {
         <div class="tf-kv">
           <span>Tokens</span>
           <span>
-            {[tokensText(time.tokens) || "not counted", costText(time.costUsd || undefined)]
-              .filter(Boolean)
-              .join(" · ")}
+            {tokensText(time.tokens) || <span class="tf-none">not counted</span>}
+            {time.costUsd ? ` · ${costText(time.costUsd)}` : null}
           </span>
           {agent ? (
             <>

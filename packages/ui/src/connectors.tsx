@@ -168,7 +168,7 @@ export function NodeConnectorsSection(props: { project?: string }) {
           <div class="ws-cn-reach">
             {githubNameTaken(list)
               ? "Another connector is named github: remove or rename it to add this one"
-              : "Pull requests: the github.pr step and its tools"}
+              : "Runs open pull requests"}
           </div>
         </div>
       ) : null}
@@ -867,7 +867,10 @@ function GrantCard(props: {
         {props.pulls === undefined ? (
           <Badge {...badge} />
         ) : (
-          <Badge tone={props.pulls === "On" ? "done" : "off"} text={props.pulls} />
+          <Badge
+            tone={props.pulls === "On" ? "done" : props.pulls === "Off" ? "off" : "wait"}
+            text={props.pulls}
+          />
         )}
         {props.record !== undefined ? (
           <PluginLink plugin={props.record} project={props.project} />

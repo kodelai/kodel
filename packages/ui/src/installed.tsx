@@ -34,6 +34,7 @@ import {
   projectRowOf,
   projectRows,
   rowLine,
+  saysWhy,
   sourceText,
   titleOf,
   updateButton,
@@ -146,7 +147,11 @@ export function PartsRow(props: {
         {row.cells
           .filter((cell) => cell.elsewhere !== true)
           .map((cell) => (
-            <label class={`ip-part is-${cell.state}`} key={cell.part} title={cell.reason}>
+            <label
+              class={`ip-part${saysWhy(cell) ? " is-why" : ""}`}
+              key={cell.part}
+              title={cell.reason}
+            >
               <input
                 type="checkbox"
                 data-part={cell.part}
@@ -162,18 +167,16 @@ export function PartsRow(props: {
         {row.word}
       </span>
       {!may ? <div class="ip-why">Not trusted: nothing of it runs. {props.trustLink}</div> : null}
-      {may && row.cells.some((c) => c.state === "off" || c.state === "partly") ? (
+      {may && row.cells.some(saysWhy) ? (
         <div class="ip-why">
-          {row.cells
-            .filter((c) => c.state === "off" || c.state === "partly")
-            .map((c) => (
-              <span key={c.part}>
-                {c.label}: {c.reason ?? (c.state === "partly" ? "partly on" : "off")}{" "}
-                <button type="button" class="pp-link" disabled={busy} onClick={() => toggle(c)}>
-                  Turn on
-                </button>
-              </span>
-            ))}
+          {row.cells.filter(saysWhy).map((c) => (
+            <span key={c.part}>
+              {c.label}: {c.reason ?? (c.state === "partly" ? "partly on" : "off")}{" "}
+              <button type="button" class="pp-link" disabled={busy} onClick={() => toggle(c)}>
+                Turn on
+              </button>
+            </span>
+          ))}
         </div>
       ) : null}
       {ask !== undefined ? (

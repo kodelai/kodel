@@ -465,14 +465,11 @@ const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
 
 /** What happens to a task the person makes now, by the project's Autostart. Pure. */
 export function newTaskWords(a: AutostartView | undefined): string {
-  if (a === undefined) return "It waits on the board until it is started.";
-  const paused = a.node_paused !== undefined || a.paused !== undefined;
-  if (!a.setting || paused || a.autostart?.enabled === false || a.autostart?.hold_new === true)
-    return "It waits until you start it.";
-  // Something stops the starts for now (a limit, no pipeline): the board says what.
-  return a.on
-    ? "Autostart is on: it starts on its own."
-    : "It waits on the board until it is started.";
+  if (a === undefined) return "Waits on the board.";
+  if (!a.setting || a.autostart?.enabled === false || a.autostart?.hold_new === true)
+    return "Starts when you start it.";
+  // Something stops the starts for now (a pause, a limit, no pipeline): the board says what.
+  return a.on ? "Starts automatically." : "Waits on the board.";
 }
 
 /**
@@ -646,6 +643,6 @@ export function tasksAfterRead<R>(
   return new Map(old).set(project, rows);
 }
 
-/** Whether the Queue offers Autostart: it is off since the project was added, and nobody has said yes or no yet. */
+/** Whether an empty Queue offers Autostart: settings that cannot be read are repaired, not turned on. */
 export const offersAutostart = (view: Pick<QueueView, "autostart">): boolean =>
-  !view.autostart.enabled && view.autostart.readable && view.autostart.changed_by === undefined;
+  !view.autostart.enabled && view.autostart.readable;

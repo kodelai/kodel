@@ -40,7 +40,7 @@ export function versionsWay(
   return from.startsWith("git:") ? "git" : "none";
 }
 
-export type Tone = "ok" | "wait" | "bad" | "update";
+export type Tone = "ok" | "wait" | "bad" | "update" | "off";
 
 /** The action of the header: the one thing the person does next. */
 export type MainAction =
@@ -456,18 +456,18 @@ export function whereItWorks(
 ): WhereRow[] {
   const row = record === null ? undefined : projectRowOf(record, project);
   const word = row?.word ?? "Off";
-  const pulls =
+  const pulls: Pick<WhereRow, "state" | "tone"> =
     record !== null && !mayTurnOn(record) && word !== "Off"
-      ? { state: "Not trusted", tone: "wait" as const }
-      : { state: word, tone: word === "On" ? ("ok" as const) : ("wait" as const) };
+      ? { state: "Not trusted", tone: "wait" }
+      : { state: word, tone: word === "On" ? "ok" : word === "Off" ? "off" : "wait" };
   return [
     {
       key: "tasks",
       title: "Tasks",
       what: source === undefined ? "Issues as tasks" : `Issues as tasks, source ${source}`,
       state: source === undefined ? "Off" : "On",
-      tone: source === undefined ? "wait" : "ok",
+      tone: source === undefined ? "off" : "ok",
     },
-    { key: "pulls", title: "Pull requests", what: "The github.pr step and its tools", ...pulls },
+    { key: "pulls", title: "Pull requests", what: "Runs open pull requests", ...pulls },
   ];
 }

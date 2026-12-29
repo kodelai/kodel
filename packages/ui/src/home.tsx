@@ -62,12 +62,12 @@ import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
 import { type DropZone, dropRefused, dropZones, keyAct, ZONE_ACT, zoneWords } from "./queue-model";
 import {
-  AutostartOffer,
   BacklogHold,
   CardActions,
   cardAct,
   cardActId,
   DispatcherLine,
+  EmptyQueue,
   LaneSwitch,
   QueueLaneControls,
   RunningLimit,
@@ -572,6 +572,10 @@ function Board(props: {
       }
     />
   );
+  const emptyQueue =
+    one !== undefined && queueView !== undefined && board.cards.queue.length === 0 ? (
+      <EmptyQueue project={one} view={queueView} onView={setQueueView} notify={data.notify} />
+    ) : null;
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -599,6 +603,7 @@ function Board(props: {
                 </>
               ) : null}
               {id === "backlog" && one !== undefined ? backlogLane : null}
+              {id === "queue" ? emptyQueue : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -661,20 +666,12 @@ function Board(props: {
         }
       >
         {c.id === "queue" && one !== undefined && queueView !== undefined ? (
-          <>
-            <AutostartOffer
-              project={one}
-              view={queueView}
-              onView={setQueueView}
-              notify={data.notify}
-            />
-            <DispatcherLine
-              project={one}
-              view={queueView}
-              onView={setQueueView}
-              notify={data.notify}
-            />
-          </>
+          <DispatcherLine
+            project={one}
+            view={queueView}
+            onView={setQueueView}
+            notify={data.notify}
+          />
         ) : null}
         {c.id === "running" ? head : null}
       </Lane>
@@ -725,6 +722,7 @@ function Board(props: {
                 showProject={filter.all}
               />
             ))}
+            {c.id === "queue" ? emptyQueue : null}
             {drag === undefined ? null : (
               <DropZones
                 column={c.id}

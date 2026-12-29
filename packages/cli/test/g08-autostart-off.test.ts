@@ -32,9 +32,6 @@ test("g08_a_project_just_added_has_autostart_off_and_the_window_offers_it", asyn
   expect(fresh).toMatchObject({ enabled: false, size: 10, min: 5 });
   expect(offersAutostart({ autostart: { ...fresh, readable: true } })).toBe(true);
 
-  // Either answer ends the offer.
-  const no = await setAutostartSettings(base, FOLDER, { enabled: false }, "person:me");
-  expect(offersAutostart({ autostart: { ...no, readable: true } })).toBe(false);
   const yes = await setAutostartSettings(base, FOLDER, { enabled: true }, "person:me");
   expect(yes.enabled).toBe(true);
   expect(offersAutostart({ autostart: { ...yes, readable: true } })).toBe(false);

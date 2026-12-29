@@ -3238,14 +3238,7 @@ export interface QueueView {
     hold_new: boolean;
   };
   /** Autostart's settings; `readable: false` when they cannot be read (then it is off). */
-  autostart: {
-    enabled: boolean;
-    size: number;
-    min: number;
-    readable: boolean;
-    /** Who set it last; absent when nobody has: the project keeps what it was added with. */
-    changed_by?: string;
-  };
+  autostart: { enabled: boolean; size: number; min: number; readable: boolean };
   /** The Dispatcher's settings; `readable: false` when they cannot be read. */
   dispatcher: {
     enabled: boolean;

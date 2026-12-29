@@ -140,7 +140,7 @@ describe("f33 a connector the pipeline cannot have is said before a start", () =
   test("g26_a_plugin_off_in_the_project_leads_to_its_plugins", () => {
     const needs = [{ name: "github", status: "plugin_off" }];
     expect(needsShort(needs)).toBe("github is off in this project");
-    expect(needsLink(needs, "p").label).toBe("Plugins");
+    expect(needsLink(needs, "p").label).toBe("Turn on in Plugins");
     expect(needsLink(needs, "p").href).toContain("plugins");
   });
 

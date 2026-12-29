@@ -216,7 +216,7 @@ tasks of the project in one list at each cycle, without the rules' filter, and t
 **Who puts tasks in.**
 
 - **Autostart**, the node itself, by a window (`<state base>/trust/<project>/autostart/settings.json`):
-  off in a project just added to the node (the head of the Queue offers to turn it on, once), on in one added by an
+  off in a project just added to the node (an empty Queue says so, with Turn on), on in one added by an
   older kodel, which wrote no such file. While it is on,
   when fewer than `min` members (5) can go, it puts in the ready tasks of the Backlog, in the Backlog's order, until
   `size` (10) can; the Queue holds at most `2 × size` members in all. A member that waits for a dependency, an approval

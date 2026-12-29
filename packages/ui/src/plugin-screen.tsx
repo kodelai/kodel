@@ -287,8 +287,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
           }
           removeWords={`Remove ${record.title ?? record.plugin} from Kodel? It stops in every project; their tasks stay in the tracker.`}
         />
-        <Description id={record.plugin} summary={record.summary} />
-        <Permissions p={record} />
+        {/* First, as before there is a record: the switch stays where it was clicked. */}
         {isBundledGithub(record) ? (
           <WhereItWorks
             project={project}
@@ -297,6 +296,8 @@ export function PluginPanel(props: { project: string; plugin: string }) {
             onChanged={() => changed(project, "panel")}
           />
         ) : null}
+        <Description id={record.plugin} summary={record.summary} />
+        <Permissions p={record} />
       </div>
     );
   if (gone && plugin === GITHUB_CONNECTOR && record === null)
@@ -473,14 +474,6 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         />
       ) : null}
 
-      <Description id={p.id} summary={p.summary} />
-
-      <Permissions p={p} />
-
-      {record === null ? (
-        <ProjectScopedSettings project={project} p={p} busy={busy} act={act} />
-      ) : null}
-
       {builtin ? (
         <WhereItWorks
           project={project}
@@ -488,6 +481,14 @@ export function PluginPanel(props: { project: string; plugin: string }) {
           record={record}
           onChanged={() => changed(project, "panel")}
         />
+      ) : null}
+
+      <Description id={p.id} summary={p.summary} />
+
+      <Permissions p={p} />
+
+      {record === null ? (
+        <ProjectScopedSettings project={project} p={p} busy={busy} act={act} />
       ) : null}
 
       <Versions
