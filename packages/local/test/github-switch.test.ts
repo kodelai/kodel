@@ -111,6 +111,51 @@ describe("g26 the bundled GitHub turned on", () => {
     expect(await given()).toBe(true);
   });
 
+  test("g26_turned_off_with_no_code_part_its_code_host_is_off_too", async () => {
+    await turnOn();
+    // As a record made from an approved connector is: it says nothing of the code host.
+    await installed().change("github", (r) => {
+      if (r === undefined) return undefined;
+      const here = r.projects[place.project];
+      if (here === undefined) return r;
+      const { code: _, ...parts } = here.parts;
+      return { ...r, projects: { ...r.projects, [place.project]: { ...here, parts } } };
+    });
+    await disableInstalled(state, "github", await pluginPlace(root, env()), {
+      parts: ["tools", "steps", "code"],
+      by: "t",
+    });
+    expect((await github()).projects[place.project]?.parts.code?.on).toBe(false);
+  });
+
+  test("g26_the_switch_widens_a_grant_of_some_tools", async () => {
+    await turnOn();
+    const pp = await pluginPlace(root, env());
+    const shown_config = (await oneInstalled(state, "github")).shown?.config ?? "";
+    const set = (allow: string[]) =>
+      enableInstalled(state, "github", pp, { parts: ["tools"], allow, shown_config, by: "t" });
+    await set(["pr_list"]);
+    const tools = async () => (await github()).projects[place.project]?.parts.tools;
+    expect(await tools()).toEqual({ on: true, allow: ["pr_list"] });
+    await set([]);
+    expect(await tools()).toEqual({ on: true });
+  });
+
+  test("g26_what_a_withheld_plugin_needs_is_told_apart", async () => {
+    const need = async () =>
+      (await loadPluginSteps({ root, env: env() }))?.withheldNeed?.("github");
+    await turnOn();
+    await disableInstalled(state, "github", await pluginPlace(root, env()), { by: "t" });
+    expect(await need()).toBe("plugin_off");
+    await turnOn();
+    expect(await need()).toBeUndefined();
+    // Its options are no longer the ones it was turned on with: it is on, and not run.
+    await installed().change("github", (r) =>
+      r === undefined ? undefined : { ...r, options: { api_url: "https://ghe.acme.dev" } },
+    );
+    expect(await need()).toBe("plugin_untrusted");
+  });
+
   test("g26_a_foreign_connector_named_github_refuses_the_switch", async () => {
     await place.store.put("github", {
       transport: { kind: "http", url: "https://mcp.example.com" },
@@ -137,6 +182,31 @@ describe("g26 the bundled GitHub added, approved and granted as a connector", ()
     expect((await readProjectSettings(place.home)).connectors?.github).toBeUndefined();
     expect(await revokeConnector(place, "github")).toBe(true);
     expect(await given()).toBe(false);
+  });
+
+  test25("g26_the_switch_takes_an_approved_connector_in_or_leaves_it", async () => {
+    await add();
+    await besideTheCatalog();
+    await approve();
+    await turnOn();
+    // Into the record, not away: the approval is kept as its history.
+    expect((await github()).migrated?.from).toContain("connector:github");
+    expect(await given()).toBe(true);
+
+    await installed().change("github", () => undefined);
+    await place.store.put("github", {
+      transport: {
+        kind: "plugin",
+        from: "builtin:github",
+        options: { api_url: "https://ghe.acme.dev" },
+      },
+    });
+    await besideTheCatalog();
+    await approve();
+    // Approved with options of its own: it is the person's, and the switch says so.
+    await expect(turnOn()).rejects.toThrow(/another connector is named "github"/);
+    expect((await place.store.readCatalog()).connectors.github).toBeDefined();
+    expect(await place.store.readApproval("github")).toBeDefined();
   });
 
   test25("g26_a_node_already_in_that_state_is_mended_at_its_start", async () => {

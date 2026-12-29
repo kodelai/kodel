@@ -1283,7 +1283,7 @@ export class LocalHost {
             "PLUGIN_UNTRUSTED",
             `the pipeline ${spec.name} names ${kind} (step ${node.slug}) of the plugin ${plugin}, which is not given to this project: ${why}`,
             undefined,
-            { plugin },
+            { plugin, need: steps.withheldNeed?.(plugin) },
           );
         }
       }

@@ -12,6 +12,7 @@ import {
   DEFAULT_WORKER_ENGINE,
   type GatherHostPort,
   PipelineNotCommitted,
+  type PluginNeed,
 } from "@kodel-ai/local";
 import {
   type Caller,
@@ -172,7 +173,7 @@ export type ManualStartResult =
       /** The lock is held by another start: try again. */
       retry?: true;
       /** `connectors`: the connectors the pipeline needs and cannot have, and why each (F33 of the GitHub e2e). */
-      connectors?: { name: string; status: ConnectorStatus | "plugin_off" }[];
+      connectors?: { name: string; status: ConnectorStatus | PluginNeed }[];
     };
 
 const messageOf = (error: unknown): string =>
@@ -533,12 +534,13 @@ async function startLocked(
       return connectorsRefusal(connectorsOfError(error), error.message);
     }
     if (error instanceof KodelError && error.code === "PLUGIN_UNTRUSTED") {
-      // A step of a plugin that is off in the project: the window leads to where it is turned on (G-26).
+      // A step of a plugin that is not given to the project: the window leads to where that is mended (G-26).
       const plugin = error.details?.plugin;
+      const status = (error.details?.need as PluginNeed | undefined) ?? "plugin_untrusted";
       return refuse(
         "not_ready",
         error.message,
-        typeof plugin === "string" ? { connectors: [{ name: plugin, status: "plugin_off" }] } : {},
+        typeof plugin === "string" ? { connectors: [{ name: plugin, status }] } : {},
       );
     }
     if (error instanceof ChoiceNeeded) {

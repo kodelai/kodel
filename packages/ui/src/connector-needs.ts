@@ -18,7 +18,13 @@ const WORDS: Record<string, string> = {
   unavailable: "does not answer",
   no_tools_match: "serves no tool the pipeline needs",
   plugin_off: "is off in this project",
+  plugin_untrusted: "needs approval",
 };
+
+/** A connector's code or a plugin's that the person has not approved as it is now. */
+const UNTRUSTED = new Set(["untrusted", "plugin_untrusted"]);
+/** What a plugin's one record says: mended in the project's Plugins. */
+const OF_PLUGINS = new Set(["plugin_off", "plugin_untrusted"]);
 
 export const needWords = (n: ConnectorNeed): string =>
   `${n.name} ${WORDS[n.status] ?? "is not available"}`;
@@ -32,7 +38,7 @@ export function needsShort(needs: readonly ConnectorNeed[]): string {
 
 /** What it means and what to do, without a command. */
 export function needsLong(needs: readonly ConnectorNeed[]): string {
-  const changed = needs.some((n) => n.status === "untrusted")
+  const changed = needs.some((n) => UNTRUSTED.has(n.status))
     ? " A plugin whose code changed needs approval again."
     : "";
   // One is named in the short line already.
@@ -41,17 +47,17 @@ export function needsLong(needs: readonly ConnectorNeed[]): string {
 }
 
 /**
- * Where it is fixed: a grant in the project's Connectors, everything else in the node's (Review & approve, a secret,
+ * Where it is fixed: a plugin in the project's Plugins, a grant in its Connectors, everything else in the node's (Review & approve, a secret,
  * a sign-in).
  */
 export function needsLink(
   needs: readonly ConnectorNeed[],
   project: string | undefined,
 ): { href: string; label: string } {
-  if (project !== undefined && needs.length > 0 && needs.every((n) => n.status === "plugin_off")) {
+  if (project !== undefined && needs.length > 0 && needs.every((n) => OF_PLUGINS.has(n.status))) {
     return {
       href: hashOf({ kind: "settings", project, section: "plugins" }),
-      label: "Turn on in Plugins",
+      label: needs.every((n) => n.status === "plugin_off") ? "Turn on in Plugins" : "Open Plugins",
     };
   }
   if (project !== undefined && needs.length > 0 && needs.every((n) => n.status === "not_granted")) {

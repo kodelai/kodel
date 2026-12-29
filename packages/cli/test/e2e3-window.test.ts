@@ -142,6 +142,10 @@ describe("f33 a connector the pipeline cannot have is said before a start", () =
     expect(needsShort(needs)).toBe("github is off in this project");
     expect(needsLink(needs, "p").label).toBe("Turn on in Plugins");
     expect(needsLink(needs, "p").href).toContain("plugins");
+    const changed = [{ name: "jira", status: "plugin_untrusted" }];
+    expect(needsShort(changed)).toBe("jira needs approval");
+    expect(needsLink(changed, "p").label).toBe("Open Plugins");
+    expect(needsLink(changed, "p").href).toBe(needsLink(needs, "p").href);
   });
 
   test("e2e_github_f33_a_grant_is_fixed_in_the_projects_connectors", () => {

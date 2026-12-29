@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import { KodelError, redactText } from "@kodel-ai/pipeline-core";
+import { type CatalogEntry, KodelError, redactText } from "@kodel-ai/pipeline-core";
 import {
   carriedOff,
   checkOffKeys,
@@ -682,7 +682,9 @@ export async function enableInstalled(
       { plugin: id },
     );
   }
-  const toolsName = input.parts.includes("tools") ? await nameForTools(base, record) : undefined;
+  const toolsName = input.parts.includes("tools")
+    ? await nameForTools(base, record, input.by)
+    : undefined;
   if (
     toolsName !== undefined &&
     toolsName !== id &&
@@ -746,20 +748,28 @@ export async function enableInstalled(
 
 /**
  * The name the record's tools are served under, once turned on. A connector of the catalog that is this same plugin of
- * kodel's, added and never approved, held the name (`github`, the record then `github-plugin`): it serves nothing, so
- * it goes and the plugin takes its own name (G-26). Any other connector's name is refused.
+ * kodel's held the name (`github`, the record then `github-plugin`): never approved it serves nothing, so it goes and
+ * the plugin takes its own name (G-26); approved, it goes into the record with its grants, and one that cannot (its
+ * options are its own) is the person's and stays. Any other connector's name is refused.
  */
-async function nameForTools(base: string, record: PluginRecord): Promise<string> {
+async function nameForTools(base: string, found: PluginRecord, by: string): Promise<string> {
   const store = new ConnectorStore(base);
+  let record = found;
+  if (
+    isSamePlugin((await store.readCatalog()).connectors[found.plugin], found) &&
+    (await store.readApproval(found.plugin)) !== undefined
+  ) {
+    const { writeMigration } = await import("./migration-writer");
+    await writeMigration(base, { by });
+    record = await mustRead(base, found.plugin);
+  }
   const serving = Object.values(record.projects).some((p) => p.parts.tools?.on === true);
   const stood = record.connector?.name ?? record.plugin;
   let name = stood;
   if (!serving && (stood === record.plugin || stood === `${record.plugin}-plugin`)) {
     const held = (await store.readCatalog()).connectors[record.plugin];
     const own =
-      held?.transport.kind === "plugin" &&
-      record.source.from.startsWith("builtin:") &&
-      held.transport.from === record.source.from;
+      isSamePlugin(held, record) && (await store.readApproval(record.plugin)) === undefined;
     if (own) await store.remove(record.plugin);
     if (own || held === undefined) {
       const others = await new InstalledPlugins(base).list();
@@ -775,6 +785,12 @@ async function nameForTools(base: string, record: PluginRecord): Promise<string>
   });
   return name;
 }
+
+/** Whether a connector of the catalog is the record's own plugin, one that comes with kodel. */
+const isSamePlugin = (held: CatalogEntry | undefined, record: PluginRecord): boolean =>
+  held?.transport.kind === "plugin" &&
+  record.source.from.startsWith("builtin:") &&
+  held.transport.from === record.source.from;
 
 /** Refused when the name the record's tools are served under is a connector of the catalog's or another record's. */
 async function checkConnectorName(base: string, record: PluginRecord): Promise<void> {
@@ -829,9 +845,8 @@ export async function disableInstalled(
     const parts = { ...here.parts };
     for (const part of gone) {
       const was = parts[part];
-      // The bundled code host serves without a part, so turning the whole plugin off has to say so of its code too.
-      const unasked =
-        input.parts === undefined && part === "code" && r.source.from === BUNDLED_CODE_HOST;
+      // The bundled code host serves without a part, so turning its code off has to be written all the same.
+      const unasked = part === "code" && r.source.from === BUNDLED_CODE_HOST;
       if (was === undefined && !unasked) continue;
       parts[part] = {
         on: false,

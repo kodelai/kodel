@@ -301,8 +301,8 @@ In the window (the desktop app, the web UI):
   `${secret:NAME}`), set the node's secrets, **Review the tools** (a local program is started only after a yes: its
   tools are listed as the server gives them now, marked `new` or `changed` against the last approval, with any
   that an engine could not be given) and **Approve** them; **Withdraw approval**, **Remove**. While the catalog has no
-  GitHub that comes with Kodel, a row leads to its panel; its name `github` serves the step `github.pr`, so it cannot
-  be turned on while another connector holds that name.
+  GitHub that comes with Kodel, a row says where it is turned on (opened from a project, it leads to its panel); its
+  name `github` serves the step `github.pr`, so it cannot be turned on while another connector holds that name.
 - **A project's settings → Connectors**: each connector of the catalog with its state for the project; **Grant** it
   (every approved tool, or masks), change the masks, **Revoke**. The bundled GitHub's card only says its state and opens
   its panel, where its one switch is.

@@ -210,7 +210,10 @@ function pullRequestsCell(p: InstalledProjectView): PartCell {
   const base = { part: "tools" as const, parts: PULL_REQUEST_PARTS, label: "Pull requests" };
   // A record that says nothing of the code host leaves github.com to it (docs/plugins.md, "One plugin, one record").
   if (tools?.on === true && steps?.on === true && code?.on !== false)
-    return { ...base, state: "on" };
+    // A grant of some of its tools, from before the one switch: a step that needs another is refused.
+    return (tools.allow?.length ?? 0) > 0
+      ? { ...base, state: "partly", reason: "only some tools" }
+      : { ...base, state: "on" };
   const reason = [tools, steps, code].find(
     (x) => x?.on === false && x.reason !== undefined,
   )?.reason;
@@ -293,7 +296,7 @@ export interface GithubSwitchClient {
   enableInstalled(
     id: string,
     project: string,
-    body: { parts: PluginPartName[]; shown_config: string },
+    body: { parts: PluginPartName[]; shown_config: string; allow?: string[] },
   ): Promise<InstalledPluginView>;
   disableInstalled(
     id: string,
@@ -328,6 +331,7 @@ export async function switchGithub(
   return api.enableInstalled("github", project, {
     parts: PULL_REQUEST_PARTS,
     shown_config: row.config,
+    allow: [],
   });
 }
 

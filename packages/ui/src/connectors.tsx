@@ -157,18 +157,17 @@ export function NodeConnectorsSection(props: { project?: string }) {
               <span class="ws-cn-kind">Own tools</span>
             </div>
             <div class="ws-cn-acts">
-              {githubNameTaken(list) ? null : (
-                <PluginLink
-                  plugin={GITHUB_CONNECTOR}
-                  {...(props.project === undefined ? {} : { project: props.project })}
-                />
+              {githubNameTaken(list) || props.project === undefined ? null : (
+                <PluginLink plugin={GITHUB_CONNECTOR} project={props.project} />
               )}
             </div>
           </div>
           <div class="ws-cn-reach">
             {githubNameTaken(list)
               ? "Another connector is named github: remove or rename it to add this one"
-              : "Runs open pull requests"}
+              : props.project === undefined
+                ? "Runs open pull requests. Turn it on in a project's Plugins"
+                : "Runs open pull requests"}
           </div>
         </div>
       ) : null}

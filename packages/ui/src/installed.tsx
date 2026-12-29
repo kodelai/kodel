@@ -26,6 +26,7 @@ import {
   installedGroups,
   installedSource,
   installedState,
+  isBundledGithub,
   mayTurnOn,
   ownSettingsText,
   type PartCell,
@@ -127,7 +128,12 @@ export function PartsRow(props: {
   };
   const turnOn = (parts: PluginPartName[]) =>
     void run(() =>
-      api.enableInstalled(v.plugin, props.project, { parts, shown_config: row.config }),
+      api.enableInstalled(v.plugin, props.project, {
+        parts,
+        shown_config: row.config,
+        // GitHub's one box is all of it: a list of some of its tools goes.
+        ...(isBundledGithub(v) ? { allow: [] } : {}),
+      }),
     );
   const toggle = (cell: PartCell) => {
     if (cell.state === "on")

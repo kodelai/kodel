@@ -104,6 +104,8 @@ export interface PluginSteps {
   skillEntries?(): Promise<PluginSkills>;
   /** Why a plugin the node knows is not given to the project now; undefined for one that is, or that it does not know. */
   withheld?(plugin: string): string | undefined;
+  /** What such a plugin needs from the person, for the window to lead there. */
+  withheldNeed?(plugin: string): PluginNeed | undefined;
   /** Reads again the plugins that were not given: one given since (the person granted it again) is given from now on. */
   refresh?(): Promise<void>;
   /** One call (`checks.run`, `steps.prompt|checks|onFail`) of the plugin's process. */
@@ -166,11 +168,15 @@ const sameKinds = (a: PluginManifest, b: PluginManifest): boolean =>
   JSON.stringify([a.steps ?? [], a.checks ?? []]) ===
   JSON.stringify([b.steps ?? [], b.checks ?? []]);
 
+/** What a plugin that is not given needs: its part turned on, its trust, or its connector's grant or approval. */
+export type PluginNeed = "plugin_off" | "plugin_untrusted" | "not_granted" | "untrusted";
+
 /** A plugin of the node's catalog with kinds that is not given to the project now, and why. */
 interface Withheld {
   id: string;
   manifest: PluginManifest;
   reason: string;
+  need: PluginNeed;
 }
 
 type Place = Awaited<ReturnType<typeof connectorPlace>>;
@@ -196,12 +202,13 @@ async function resolvePlugin(
       );
       return undefined;
     }
-    const withheld = (reason: string) => ({
-      withheld: { id, manifest: inspected.manifest, reason },
+    const withheld = (reason: string, need: PluginNeed = "untrusted") => ({
+      withheld: { id, manifest: inspected.manifest, reason, need },
     });
     if (grants[id] === undefined) {
       return withheld(
         `the connector "${id}" is not granted to this project (the person grants it: kodel connector grant ${id})`,
+        "not_granted",
       );
     }
     const approval = await place.store.readApproval(id);
@@ -262,7 +269,11 @@ async function resolveRecord(
     return undefined;
   }
   const id = record.plugin;
-  if (!code.ok) return { withheld: { id, manifest, reason: code.reason } };
+  if (!code.ok) {
+    const on = record.projects[place.project]?.parts.steps?.on === true;
+    const need = on ? "plugin_untrusted" : "plugin_off";
+    return { withheld: { id, manifest, reason: code.reason, need } };
+  }
   try {
     const root = await keepVerifiedCopy(place.base, code.inspected);
     const t = {
@@ -486,6 +497,10 @@ class LocalPluginSteps implements PluginSteps {
     return this.withheldNow.find((w) => w.id === plugin)?.reason;
   }
 
+  withheldNeed(plugin: string): PluginNeed | undefined {
+    return this.withheldNow.find((w) => w.id === plugin)?.need;
+  }
+
   /** One plugin as the project has it now: from its record when it has one, else from the catalog. */
   private async resolveNow(
     id: string,
@@ -523,11 +538,17 @@ class LocalPluginSteps implements PluginSteps {
         : p.record !== undefined
           ? `plugin "${p.id}" changed since it was trusted (Plugins)`
           : `the connector "${p.id}" changed since the person approved it (kodel connector approve ${p.id})`;
+    const need =
+      r !== undefined && "withheld" in r
+        ? r.withheld.need
+        : p.record !== undefined
+          ? ("plugin_untrusted" as const)
+          : ("untrusted" as const);
     const at = this.plugins.indexOf(p);
     if (at >= 0) this.plugins.splice(at, 1);
     this.withheldNow = [
       ...this.withheldNow.filter((w) => w.id !== p.id),
-      { id: p.id, manifest: p.manifest, reason },
+      { id: p.id, manifest: p.manifest, reason, need },
     ];
     this.manifests = this.plugins.map((x) => x.manifest);
     return undefined;

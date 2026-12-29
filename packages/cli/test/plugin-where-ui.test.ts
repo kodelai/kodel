@@ -54,7 +54,9 @@ function fakeNode(calls: string[], kept?: InstalledPluginView): GithubSwitchClie
       return now;
     },
     enableInstalled: async (id, project, body) => {
-      calls.push(`on ${id} ${project} ${body.parts.join(",")} ${body.shown_config}`);
+      calls.push(
+        `on ${id} ${project} ${body.parts.join(",")} ${body.shown_config} ${body.allow?.length}`,
+      );
       return record({ tools: on, steps: on, code: on });
     },
     disableInstalled: async (id, project, parts) => {
@@ -77,6 +79,10 @@ describe("g26 one switch of the bundled GitHub", () => {
     expect(state(record({ tools: on, steps: on }))).toBe("On");
     expect(state(record({ tools: on }))).toBe("Partly on");
     expect(state(record({ tools: on, steps: on, code: off }))).toBe("Partly on");
+    // Given some of its tools only, by an older kodel's grant: a step that needs another is refused.
+    expect(state(record({ tools: { on: true, allow: ["pr_list"] }, steps: on, code: on }))).toBe(
+      "Partly on",
+    );
     expect(state(record({ tools: off, steps: off, code: off }))).toBe("Off");
     expect(state(record({ tools: on, steps: on, code: on }, { state: "changed" }))).toBe(
       "Not trusted",
@@ -106,11 +112,11 @@ describe("g26 one switch of the bundled GitHub", () => {
     expect(calls).toEqual([
       "read github",
       "install builtin:github",
-      "on github app tools,steps,code c1",
+      "on github app tools,steps,code c1 0",
     ]);
     const kept: string[] = [];
     await switchGithub(fakeNode(kept, record({})), "app", true);
-    expect(kept).toEqual(["read github", "on github app tools,steps,code c1"]);
+    expect(kept).toEqual(["read github", "on github app tools,steps,code c1 0"]);
     const gone: string[] = [];
     await switchGithub(fakeNode(gone, record({ tools: on })), "app", false);
     expect(gone).toEqual(["off github app tools,steps,code"]);
