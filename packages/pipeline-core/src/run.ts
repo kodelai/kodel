@@ -51,7 +51,7 @@ import {
   planOverride,
   staleOverride,
 } from "./override";
-import type { NodeSpec, PipelineSpec } from "./pipeline";
+import { DEFAULT_ON_FAIL, type NodeSpec, type PipelineSpec } from "./pipeline";
 import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
 import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
 import {
@@ -497,8 +497,18 @@ export function liveClaim(run: NodeRun | undefined, now: number): StepClaim | un
   return claim !== undefined && now < claim.until ? claim : undefined;
 }
 
+/**
+ * How often a step handed in without the report its check reads is refused in one attempt (G-13). Past it the hand-in is
+ * taken and the check fails, so an agent that never reports still ends its attempt.
+ */
+export const MAX_UNREPORTED_HAND_INS = 2;
+
 /** The label of an attempt whose check failed a round: it never routes, the step is entered again. */
 export const ROUND_FAILED = "round_failed";
+
+/** What the agent is told of a hand-in without its report. */
+export const UNREPORTED_HAND_IN =
+  "the step is not handed in: its report is missing. Send it with pipeline_report_result (completeness is required; no rows when there is nothing to report), then complete the step again";
 
 /** The most finding ids a round keeps, and replies an agent hands in at once. */
 export const MAX_FINDING_IDS = 200;
@@ -552,6 +562,8 @@ export interface Visit {
   startedAt: number;
   /** The open question of the step (`question` phase): ids only, the text is in the journal. */
   question?: OpenQuestion;
+  /** How many hand-ins without the report the step owes were refused in this attempt (`MAX_UNREPORTED_HAND_INS`). */
+  unreported?: number;
   /** How many questions the visit opened, for their ids. */
   asked?: number;
   /** The last question answered in this attempt, handed to the agent with its step. */
@@ -1162,6 +1174,8 @@ export type RunEvent =
       recheck?: boolean;
       /** The author's replies to the findings of the last round. */
       replies?: FindingReply[];
+      /** A check of the step reads the agent's report, and the host holds none for this attempt. */
+      unreported?: true;
     }
   /** The agent of a step asks the person; the step waits for the answer. */
   | {
@@ -1227,6 +1241,8 @@ export type RunEvent =
       output_error?: string;
       /** The pipeline version the check ran under; a result of another version is dropped. */
       specHash?: string;
+      /** The agent sent no report for the check to judge: the attempt failed, not what it looked at. */
+      unreported?: true;
       /** For a check judged in rounds: the ids of its findings (every row), when it reported. */
       findings?: string[];
       /** The check could not judge (its reviewer is missing, timed out or said nothing usable): no round. */
@@ -3558,6 +3574,18 @@ class Machine {
           );
         }
         this.claimCrossed(event);
+        if (event.unreported === true && (visit.unreported ?? 0) < MAX_UNREPORTED_HAND_INS) {
+          // The step stays open, and the count is written: a decision that refuses would write nothing.
+          visit.unreported = (visit.unreported ?? 0) + 1;
+          this.log("call_refused", {
+            about: "complete_step",
+            node: event.node,
+            attempt: event.attempt,
+            code: "MISSING_REQUIRED_RESULT",
+            message: UNREPORTED_HAND_IN,
+          });
+          return;
+        }
         const node = this.node(event.node);
         if (event.outcome !== undefined && event.outcome !== "passed") {
           const others = (
@@ -3781,7 +3809,8 @@ class Machine {
           visit.checkIndex += 1;
           this.emitCheck(visit, false);
         } else {
-          this.finish(visit, check.on_fail, {
+          // No report is not a finding: the step does its own work again, and nothing goes back to the author.
+          this.finish(visit, event.unreported === true ? DEFAULT_ON_FAIL : check.on_fail, {
             source: `check:${check.kind}`,
             reason: event.reason,
             ...(checkId === undefined ? {} : { check_id: checkId }),

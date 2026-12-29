@@ -199,7 +199,8 @@ export function pluginsOfStep(spec: PipelineSpec, slug: string): PluginStepOptio
   return out;
 }
 
-const DEFAULT_ON_FAIL = "failed";
+/** Where a failure goes when the pipeline names nothing: an edge of this label, else the same step again. */
+export const DEFAULT_ON_FAIL = "failed";
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const DEFAULT_MAX_ATTEMPTS = 10;
 const GENERIC_NODE_FIELDS = new Set([

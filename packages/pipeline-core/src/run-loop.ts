@@ -719,6 +719,7 @@ export class RunLoop {
           duration_ms: elapsed(),
           ...keptFields({ ...verdict, ...kept }, this.rules),
           ...(specHash === undefined ? {} : { specHash }),
+          ...(verdict.code === "MISSING_REQUIRED_RESULT" ? { unreported: true as const } : {}),
           ...(verdict.findings === undefined ? {} : { findings: verdict.findings }),
           ...(verdict.broken === true ? { broken: true } : {}),
           ...(verdict.env === undefined ? {} : { env: verdict.env }),
