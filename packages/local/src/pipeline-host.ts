@@ -60,7 +60,7 @@ import {
   toolListsOfPipeline,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
-import { withPluginKinds } from "@kodel-ai/pipeline-core/plugins";
+import { type PluginStepDecl, stepKindOf, withPluginKinds } from "@kodel-ai/pipeline-core/plugins";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
 import { codeHostRunner } from "./code-runner";
@@ -293,6 +293,18 @@ export interface PipelineProposalView {
   path: string;
 }
 
+/** A kind of step a plugin adds, as the project has the plugin now. */
+export interface PluginStepKind {
+  kind: string;
+  plugin: string;
+  pluginTitle: string;
+  step: PluginStepDecl;
+  /** The plugin pushes the run's branch: a step of it needs `push: true`. */
+  push: boolean;
+  /** Why the plugin is not given to the project now. */
+  off?: string;
+}
+
 export class LocalPipelineHost implements PipelineHost {
   /** Runs keep attachments in their own folder (T-45). */
   readonly attachments = true;
@@ -319,6 +331,24 @@ export class LocalPipelineHost implements PipelineHost {
   readonly proposePlugin?: (input: PluginProposalAsk) => Promise<{ id: string }>;
   /** Present only where the node keeps drafts of feedback, in the same way. */
   readonly proposeFeedback?: (input: FeedbackAsk) => Promise<{ id: string }>;
+
+  /** The kinds of steps of the plugins this host knows, given to the project now or not. */
+  pluginStepKinds(): PluginStepKind[] {
+    const steps = this.options.pluginSteps;
+    return (steps?.kinds ?? steps?.manifests ?? []).flatMap((m) => {
+      const off = steps?.withheld?.(m.id);
+      return (m.steps ?? [])
+        .filter((step) => step.disabled === undefined)
+        .map((step) => ({
+          kind: stepKindOf(m.id, step.name),
+          plugin: m.id,
+          pluginTitle: m.title ?? m.id,
+          step,
+          push: m.permissions?.push !== undefined,
+          ...(off === undefined ? {} : { off }),
+        }));
+    });
+  }
 
   constructor(private readonly options: LocalPipelineHostOptions) {
     if (options.proposePlugin !== undefined) this.proposePlugin = options.proposePlugin;

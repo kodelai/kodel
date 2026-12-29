@@ -2847,6 +2847,25 @@ export interface PipelineNodeSpec {
   /** F2: its stage, when the pipeline declares stages, and its own owner, when it names one. */
   stage?: string;
   owner?: string[];
+  /** The step may push the run's branch (`push: true`). */
+  push?: true;
+}
+
+/** A kind of step the form can add (G-28), with the settings it takes. */
+export interface PipelineStepKindView {
+  kind: PipelineNodeKind;
+  title: string;
+  description?: string;
+  /** What the form asks; absent when the kind takes none of its own. */
+  settings?: PluginOptionsSchema;
+  /** Where the settings are in the step: under this key, or in the step itself when absent. */
+  settings_at?: "settings";
+  /** The plugin it comes from, by id and by title. */
+  plugin?: { id: string; title: string };
+  /** The kind pushes: a step of it needs `push: true`. */
+  push?: true;
+  /** Why it cannot be used in the project now (its plugin is off or not trusted). */
+  off?: string;
 }
 
 export interface PipelineEdgeSpec {
@@ -2953,6 +2972,8 @@ export interface PipelineListView {
   /** Files that do not read as pipelines. */
   problems: { file: string; message: string }[];
   proposals: PipelineProposalSummary[];
+  /** The kinds of steps the form can add; absent from an older node. */
+  step_kinds?: PipelineStepKindView[];
 }
 
 /** A version the node keeps of a pipeline; `before`: the text a save replaced, from before kodel kept it. */

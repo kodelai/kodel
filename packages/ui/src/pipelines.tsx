@@ -36,6 +36,7 @@ import {
   updateSession,
   usePipelineSession,
 } from "./pipeline-session";
+import { AddStep, StepSettings } from "./pipeline-step-form";
 import {
   askToChange,
   askToDesign,
@@ -76,7 +77,7 @@ export interface StepWindowDetail {
   project: string;
   id: string;
 }
-function openStepWindow(project: string, pipeline: string, slug: string) {
+export function openStepWindow(project: string, pipeline: string, slug: string) {
   window.dispatchEvent(
     new CustomEvent<StepWindowDetail>(STEP_WINDOW_EVENT, {
       detail: { project, id: stepWinId(pipeline, slug) },
@@ -1223,7 +1224,7 @@ function ReviewView(props: {
           type="button"
           class="ws-btn primary"
           id="pl-save"
-          disabled={busy}
+          disabled={busy || s.checking}
           onClick={() => void save()}
         >
           {busy ? "Saving…" : "Save"}
@@ -1698,6 +1699,13 @@ export function StepWindow(props: { project: string; pipeline: string; slug: str
   );
 }
 
+/** When a step of the code host is done. */
+const KIND_DONE: Record<string, string> = {
+  pr: "The pull request is open.",
+  ci: "The checks of the pull request pass.",
+  merge: "The pull request is merged.",
+};
+
 function StepBody(props: {
   spec: PipelineSpecView;
   node: PipelineNodeSpec;
@@ -1831,6 +1839,7 @@ function StepBody(props: {
           </div>
         </section>
       ) : null}
+      <StepSettings project={props.project} spec={spec} node={node} editing={editing} set={set} />
       {node.checks.length > 0 || editing ? (
         <section class="tf-sec">
           <h3>Done when</h3>
@@ -1840,7 +1849,9 @@ function StepBody(props: {
                 ? "You decide."
                 : node.kind === "command"
                   ? "The command ends with 0."
-                  : "The agent hands it in: no check."}
+                  : node.kind === "agent"
+                    ? "The agent hands it in: no check."
+                    : (KIND_DONE[node.kind] ?? "Its own checks pass.")}
             </p>
           ) : null}
           {node.checks.map((c, ci) => {
@@ -2014,8 +2025,9 @@ function StepBody(props: {
       {editing ? (
         <section class="tf-sec pl-stepacts">
           <AddStep
+            project={props.project}
             slug={node.slug}
-            taken={new Set(spec.nodes.map((n) => n.slug))}
+            spec={spec}
             onAdd={(slug, kind) => edit([{ op: "add_step", after: node.slug, slug, kind }])}
           />
           <button
@@ -2030,67 +2042,6 @@ function StepBody(props: {
         </section>
       ) : null}
     </>
-  );
-}
-
-function AddStep(props: {
-  slug: string;
-  taken: Set<string>;
-  onAdd: (slug: string, kind: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [slug, setSlug] = useState("");
-  const [kind, setKind] = useState("agent");
-  if (!open) {
-    return (
-      <button type="button" class="ws-btn" id="pl-add-step" onClick={() => setOpen(true)}>
-        + Step after {props.slug}
-      </button>
-    );
-  }
-  const problem =
-    slug === ""
-      ? ""
-      : !PIPELINE_NAME.test(slug)
-        ? "lowercase letters, digits, dashes"
-        : props.taken.has(slug)
-          ? "taken"
-          : "";
-  return (
-    <div class="pl-addstep">
-      <input
-        class="ws-ap-input"
-        id="pl-new-step"
-        placeholder="slug"
-        aria-label="Slug of the new step"
-        value={slug}
-        {...PLAIN_TEXT}
-        onInput={(e) => setSlug((e.target as HTMLInputElement).value.trim().toLowerCase())}
-      />
-      <select
-        class="pl-select"
-        aria-label="Kind of the new step"
-        value={kind}
-        onChange={(e) => setKind((e.target as HTMLSelectElement).value)}
-      >
-        <option value="agent">agent</option>
-        <option value="command">command</option>
-        <option value="human">you decide</option>
-      </select>
-      <button
-        type="button"
-        class="ws-btn primary"
-        disabled={slug === "" || problem !== ""}
-        onClick={() => {
-          props.onAdd(slug, kind);
-          setOpen(false);
-          setSlug("");
-        }}
-      >
-        Add
-      </button>
-      {problem ? <span class="ws-bad pl-small">{problem}</span> : null}
-    </div>
   );
 }
 

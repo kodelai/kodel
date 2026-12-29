@@ -155,6 +155,8 @@ export const CONTROLS = [
   "usage_settings",
   "tracker_connect",
   "first_task",
+  "step_add",
+  "step_push",
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 

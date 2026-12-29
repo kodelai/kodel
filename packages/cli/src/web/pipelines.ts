@@ -22,6 +22,7 @@ import type {
   PipelineSaveAnswer,
   PipelineSpecView,
   PipelineStatsView,
+  PipelineStepKindView,
   PipelineSummaryView,
   PipelineView,
 } from "@kodel-ai/node-client";
@@ -80,11 +81,92 @@ const placeView = (place: PipelinePlace): PipelinePlaceView => ({
   folder: tilde(place.dir),
 });
 
+/** Kodel's own kinds of steps, with the settings the form asks (the engine's shapes of them, `registry.ts`). */
+const OWN_KINDS: PipelineStepKindView[] = [
+  { kind: "agent", title: "Agent" },
+  { kind: "command", title: "Command" },
+  { kind: "human", title: "You decide" },
+  {
+    kind: "pr",
+    title: "Open pull request",
+    description: "Kodel pushes the branch and opens the pull request.",
+    settings: {
+      type: "object",
+      properties: {
+        title: { type: "string", title: "Title" },
+        base: {
+          type: "string",
+          title: "Base branch",
+          description: "The repository's default branch when empty.",
+        },
+        draft: { type: "boolean", title: "Open as a draft", default: true },
+      },
+    },
+  },
+  {
+    kind: "ci",
+    title: "Wait for CI",
+    description: "Kodel waits for the checks of the pushed commit.",
+    settings: {
+      type: "object",
+      properties: {
+        retry: {
+          type: "integer",
+          title: "Reruns of failed jobs",
+          enum: [0, 1, 2, 3, 4, 5],
+          default: 0,
+        },
+      },
+    },
+  },
+  {
+    kind: "merge",
+    title: "Merge pull request",
+    description: "Kodel merges the commit you approved.",
+    settings: {
+      type: "object",
+      properties: {
+        approval: { type: "string", title: "Approved in" },
+        method: {
+          type: "string",
+          title: "Method",
+          enum: ["squash", "merge", "rebase"],
+          default: "squash",
+        },
+      },
+      required: ["approval"],
+    },
+  },
+];
+
+type KindsHost = Pick<LocalPipelineHost, "registry"> &
+  Partial<Pick<LocalPipelineHost, "pluginStepKinds">>;
+
+/** The kinds of steps the form can add to a pipeline of this host. */
+export function stepKindsOf(host: KindsHost): PipelineStepKindView[] {
+  return [
+    ...OWN_KINDS.filter((k) => host.registry.node(k.kind) !== undefined),
+    ...(host.pluginStepKinds?.() ?? []).map(
+      (k): PipelineStepKindView => ({
+        kind: k.kind,
+        title: k.step.title ?? k.step.name,
+        ...(k.step.description === undefined ? {} : { description: k.step.description }),
+        ...(k.step.settings === undefined
+          ? {}
+          : {
+              settings: k.step.settings as PipelineStepKindView["settings"],
+              settings_at: "settings" as const,
+            }),
+        plugin: { id: k.plugin, title: k.pluginTitle },
+        ...(k.push ? { push: true as const } : {}),
+        ...(k.off === undefined ? {} : { off: k.off }),
+      }),
+    ),
+  ];
+}
+
 /** The steps and ways of a pipeline, with the labels each step can end with. */
-export function specView(
-  spec: PipelineSpec,
-  host: Pick<LocalPipelineHost, "registry">,
-): PipelineSpecView {
+export function specView(spec: PipelineSpec, host: KindsHost): PipelineSpecView {
   return {
     name: spec.name,
     ...(spec.description === undefined ? {} : { description: spec.description }),
@@ -110,6 +192,7 @@ export function specView(
         emits: { success: [...new Set(labels.success)], failure: [...new Set(labels.failure)] },
         ...(node.stage === undefined ? {} : { stage: node.stage }),
         ...(node.owner === undefined ? {} : { owner: node.owner }),
+        ...(node.push === true ? { push: true as const } : {}),
       };
     }),
     edges: spec.edges.map((e) => ({ from: e.from, to: e.to, when: e.when })),
@@ -257,6 +340,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
           at: p.proposed_at,
           hash: hashSource(p.yaml),
         })),
+        step_kinds: stepKindsOf(host),
       };
     },
 

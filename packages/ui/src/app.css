@@ -8281,6 +8281,25 @@ select.pl-select.sm {
 .pl-err p {
   margin: 0 0 4px;
 }
+.pl-kindline {
+  flex-basis: 100%;
+  margin: 0;
+}
+.pl-kindoff {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+/* the settings of a step's kind: their names are longer than the form's own */
+.pl-form.pl-sets .pl-row {
+  grid-template-columns: minmax(0, 150px) minmax(0, 1fr);
+}
+.pl-sets .pl-rval {
+  min-height: 28px;
+}
 /* YAML, being edited */
 .pl-yedit {
   display: flex;

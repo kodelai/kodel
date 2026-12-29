@@ -40,9 +40,40 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const refuse = (message: string) => new KodelError("INVALID_ARGUMENTS", message);
 
-/** A new step's own fields, so that it reads as a pipeline at once. */
-function stepOf(slug: string, kind: string): [string, string][] {
+/** The failures of the steps no agent works that need a way of their own: such a step routes every outcome. */
+const ROUTED_FAILURES: Record<string, string[]> = {
+  command: ["failed"],
+  human: ["rejected"],
+  pr: ["conflicts", "failed"],
+  ci: ["failed"],
+  merge: ["conflicts", "failed"],
+};
+
+/** A new step's own fields, so that it reads as a pipeline at once; `approval`: the person's step a merge stands on. */
+function stepOf(slug: string, kind: string, approval?: string): [string, string][] {
+  // A plugin's step takes its prompt and the defaults of its settings from the plugin.
+  if (kind.includes(".") || kind === "ci") {
+    return [
+      ["slug", slug],
+      ["kind", kind],
+    ];
+  }
   switch (kind) {
+    case "pr":
+      return [
+        ["slug", slug],
+        ["kind", kind],
+        ["title", "{{task}}"],
+      ];
+    case "merge":
+      if (approval === undefined) {
+        throw refuse("a merge needs a step where you decide before it; add that step first");
+      }
+      return [
+        ["slug", slug],
+        ["kind", kind],
+        ["approval", approval],
+      ];
     case "command":
       return [
         ["slug", slug],
@@ -269,9 +300,21 @@ function applyOne(
       throw refuse("a step where the branches of a fork meet is not copied here; copy it in YAML");
     }
     const last = itemEnd(text, item, r);
+    /** The nearest step of a kind up to the one the new step follows; one that starts afresh only reviews. */
+    const before = (kind: string): string | undefined => {
+      const all = nodes.items.slice(0, at + 1).filter((n) => field(n, "kind") === kind);
+      return slugOf(
+        all.filter((n) => isMap(n) && n.get("fresh_context") !== true).at(-1) ?? all.at(-1),
+      );
+    };
     const block =
       edit.op === "add_step"
-        ? newStep(text, r, slug, edit.kind, isMap(item) ? field(item, "stage") : undefined)
+        ? newStep(
+            text,
+            r,
+            stepOf(slug, edit.kind, before("human")),
+            isMap(item) ? field(item, "stage") : undefined,
+          )
         : copiedStep(text, item, r[0], last, slug);
     const end = last;
     const spaced = text.slice(end).startsWith("\n") || text.slice(end).startsWith("\r\n");
@@ -301,7 +344,20 @@ function applyOne(
         changes.push(retarget(e, slug));
       }
     }
+    if (edit.op === "add_step" && edit.kind === "ci" && onward.length === 0) {
+      throw refuse("the CI checks need a step after them; add that step first");
+    }
     if (onward.length === 0) added.push({ from: after, to: slug });
+    // Such a step that fails goes back to the agent that made the change.
+    if (edit.op === "add_step") {
+      for (const when of ROUTED_FAILURES[edit.kind] ?? []) {
+        added.push({ from: slug, to: before("agent") ?? after, when });
+      }
+      const approval = edit.kind === "merge" ? before("human") : undefined;
+      if (approval !== undefined) {
+        added.push({ from: slug, to: approval, when: "changed_after_approval" });
+      }
+    }
     // A copy goes where its original goes on every other outcome (a failure, a rejection).
     if (edit.op === "duplicate_step") {
       for (const e of edgeItems) {
@@ -350,12 +406,10 @@ function freeSlug(base: string, taken: Set<string | undefined>): string {
 function newStep(
   text: string,
   r: [number, number, number],
-  slug: string,
-  kind: string,
+  pairs: [string, string][],
   stage: string | undefined,
 ): string {
   const dash = " ".repeat(Math.max(0, columnOf(text, r[0]) - 2));
-  const pairs = stepOf(slug, kind);
   const lines: [string, string][] =
     stage === undefined ? pairs : [...pairs.slice(0, 1), ["stage", stage], ...pairs.slice(1)];
   return lines.map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`).join("");

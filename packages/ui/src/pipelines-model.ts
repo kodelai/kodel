@@ -13,6 +13,7 @@ import type {
   PipelineNodeSpec,
   PipelineNodeStats,
   PipelineSpecView,
+  PipelineStepKindView,
 } from "@kodel-ai/node-client";
 
 export interface PlacedNode {
@@ -352,6 +353,86 @@ export function diffCounts(lines: DiffLine[]): { add: number; del: number } {
     add: lines.filter((l) => l.kind === "add").length,
     del: lines.filter((l) => l.kind === "del").length,
   };
+}
+
+// ── kinds of steps ───────────────────────────────────────────────────────────
+
+/** GitHub's own step, offered before the plugin is on in the project. */
+const GITHUB_PR_OFF: PipelineStepKindView = {
+  kind: "github.pr",
+  title: "Pull request",
+  description: "The agent opens the pull request and fixes its CI.",
+  plugin: { id: "github", title: "GitHub" },
+  off: "off",
+};
+
+/** The kinds a step can be added with: the plain ones, the code host's, then each plugin's. */
+export function kindGroups(
+  kinds: readonly PipelineStepKindView[] | undefined,
+): { label: string; kinds: PipelineStepKindView[] }[] {
+  const all = kinds ?? [
+    { kind: "agent", title: "Agent" },
+    { kind: "command", title: "Command" },
+    { kind: "human", title: "You decide" },
+  ];
+  const known = all.some((k) => k.kind === GITHUB_PR_OFF.kind) || kinds === undefined;
+  const plugins = new Map<string, PipelineStepKindView[]>();
+  for (const k of known ? all : [...all, GITHUB_PR_OFF]) {
+    if (k.plugin !== undefined)
+      plugins.set(k.plugin.title, [...(plugins.get(k.plugin.title) ?? []), k]);
+  }
+  const host = new Set(["pr", "ci", "merge"]);
+  const own = all.filter((k) => k.plugin === undefined);
+  return [
+    { label: "Steps", kinds: own.filter((k) => !host.has(k.kind)) },
+    { label: "By Kodel", kinds: own.filter((k) => host.has(k.kind)) },
+    ...[...plugins].map(([label, list]) => ({ label: `${label} plugin`, kinds: list })),
+  ].filter((g) => g.kinds.length > 0);
+}
+
+/** Whether a kind can be used in the project now. */
+export const kindOn = (kinds: readonly PipelineStepKindView[] | undefined, kind: string): boolean =>
+  kinds?.some((k) => k.kind === kind && k.off === undefined) === true;
+
+/** Why a step of this kind cannot be put after `after` yet: the engine would refuse it. */
+export function addProblem(
+  spec: PipelineSpecView,
+  after: string,
+  kind: string,
+): string | undefined {
+  const node = spec.nodes.find((n) => n.slug === after);
+  if (kind === "merge" && !spec.nodes.some((n) => n.kind === "human"))
+    return "Add a step where you decide first";
+  if (
+    kind === "ci" &&
+    !spec.edges.some((e) => e.from === after && node?.emits.success.includes(e.when))
+  )
+    return "Add the step that follows CI first";
+  return undefined;
+}
+
+/** The settings of a step as they count: what the step says, else the kind's defaults. */
+export function settingValues(
+  node: PipelineNodeSpec,
+  kind: PipelineStepKindView | undefined,
+): Record<string, unknown> {
+  const from = kind?.settings_at === undefined ? node.params : node.params[kind.settings_at];
+  const given = from !== null && typeof from === "object" ? (from as Record<string, unknown>) : {};
+  return Object.fromEntries(
+    Object.entries(kind?.settings?.properties ?? {}).map(([name, prop]) => [
+      name,
+      given[name] ?? prop.default,
+    ]),
+  );
+}
+
+/** What the form writes for a setting typed as text; an empty one goes back to the kind's default. */
+export function settingOf(prop: { type: string }, text: string): unknown {
+  const value = text.trim();
+  if (value === "") return undefined;
+  if (prop.type !== "integer" && prop.type !== "number") return value;
+  // Not a number: the engine says what is wrong with it.
+  return Number.isNaN(Number(value)) ? value : Number(value);
 }
 
 // ── templates ────────────────────────────────────────────────────────────────

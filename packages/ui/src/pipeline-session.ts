@@ -13,6 +13,7 @@ import type {
 } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { readDraft, writeDraft } from "./draft-store";
+import { kindOn } from "./pipelines-model";
 
 export interface PipelineDraft {
   /** The text being edited. */
@@ -189,4 +190,16 @@ export function selectStep(project: string, name: string, slug: string | undefin
 /** Whether the draft says something the node's text does not. */
 export function draftChanged(s: PipelineSession): boolean {
   return s.draft !== undefined && s.draft.text !== (s.draft.baseText ?? "");
+}
+
+/** How long the window waits for the node to open the project with GitHub turned on just now. */
+const KIND_WAIT_MS = 20_000;
+
+/** Waits until the project's pipelines may have a step `github.pr`. */
+export async function waitForGithubStep(api: NodeClient, project: string): Promise<void> {
+  const until = Date.now() + KIND_WAIT_MS;
+  while (!kindOn((await api.pipelines(project).catch(() => undefined))?.step_kinds, "github.pr")) {
+    if (Date.now() > until) throw new Error("GitHub is on; the project is still opening");
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }
