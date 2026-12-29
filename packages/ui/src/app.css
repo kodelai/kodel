@@ -12960,6 +12960,26 @@ body:has(.ws.phone) {
   text-decoration: none;
 }
 
+/* The offer of Autostart in a project just added (G-08). */
+.ws-lane-offer {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.ws-lane-offer-acts {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+}
+
 /* The Queue's controls in the lanes (TASK-NBWQ). */
 .ws-lane-sw {
   display: inline-flex;

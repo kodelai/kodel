@@ -15,7 +15,13 @@
  *
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
-import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
+import type {
+  AutostartPause,
+  AutostartView,
+  QueueView,
+  Session,
+  TaskRow,
+} from "@kodel-ai/node-client";
 import { connectorsOfRefusal } from "@kodel-ai/pipeline-core";
 import { isNoStartRule } from "@kodel-ai/pipeline-core/serve";
 import { type ConnectorNeed, needsLong, needsShort } from "./connector-needs";
@@ -639,3 +645,7 @@ export function tasksAfterRead<R>(
   if (rows === undefined && old.get(project) !== undefined) return old;
   return new Map(old).set(project, rows);
 }
+
+/** Whether the Queue offers Autostart: it is off since the project was added, and nobody has said yes or no yet. */
+export const offersAutostart = (view: Pick<QueueView, "autostart">): boolean =>
+  !view.autostart.enabled && view.autostart.readable && view.autostart.changed_by === undefined;

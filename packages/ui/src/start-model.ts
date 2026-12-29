@@ -8,12 +8,16 @@ export interface StartGate {
   begin(id: string): boolean;
   end(id: string): void;
   has(id: string): boolean;
+  /** The start of `id` waits for the person's answer (its sheet is open), or no longer does: it is not starting yet. */
+  ask(id: string, open: boolean): void;
+  asks(id: string): boolean;
   /** Hears every change; returns the function that stops it. */
   listen(heard: () => void): () => void;
 }
 
 export function startGate(): StartGate {
   const inHand = new Set<string>();
+  const asking = new Set<string>();
   const heard = new Set<() => void>();
   const changed = () => {
     for (const h of [...heard]) h();
@@ -26,8 +30,16 @@ export function startGate(): StartGate {
       return true;
     },
     end(id) {
+      asking.delete(id);
       if (inHand.delete(id)) changed();
     },
+    ask(id, open) {
+      if (!inHand.has(id) || asking.has(id) === open) return;
+      if (open) asking.add(id);
+      else asking.delete(id);
+      changed();
+    },
+    asks: (id) => asking.has(id),
     has: (id) => inHand.has(id),
     listen(h) {
       heard.add(h);

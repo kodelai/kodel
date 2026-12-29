@@ -43,7 +43,8 @@ export function startText(taskKey: string, r: StartResultView): { text: string; 
 
 /**
  * A start of `taskKey` in `project`: `start()` asks the node, `sheet` is the confirmation to show while one is open,
- * `busy` from the click until it is answered (on every Start of the task on the page). `onDone` hears every answer
+ * `busy` from the click until it is answered (on every Start of the task on the page), `starting` the part of it when
+ * the node works and no question waits for the person (G-08). `onDone` hears every answer
  * that ended it.
  */
 export function useStart(
@@ -51,11 +52,12 @@ export function useStart(
   project: string | undefined,
   notify: Notify,
   onDone?: (r: StartResultView) => void,
-): { start: () => void; busy: boolean; sheet: ComponentChildren } {
+): { start: () => void; busy: boolean; starting: boolean; sheet: ComponentChildren } {
   const api = useClient();
   const id = startId(taskKey, project);
   const [ask, setAsk] = useState<StartAsk | undefined>();
   const [busy, setBusy] = useState(() => startsInHand.has(id));
+  const [asks, setAsks] = useState(() => startsInHand.asks(id));
   /** Whether the start in hand is this hook's: only its owner ends it, and a hook that goes ends its own. */
   const mine = useRef(false);
   /** Whether the node has not answered yet: a hook that goes then keeps the start, and the answer ends it. */
@@ -63,8 +65,12 @@ export function useStart(
   const gone = useRef(false);
   useEffect(() => {
     gone.current = false;
-    const stop = startsInHand.listen(() => setBusy(startsInHand.has(id)));
-    setBusy(startsInHand.has(id));
+    const read = () => {
+      setBusy(startsInHand.has(id));
+      setAsks(startsInHand.asks(id));
+    };
+    const stop = startsInHand.listen(read);
+    read();
     return () => {
       stop();
       gone.current = true;
@@ -108,8 +114,11 @@ export function useStart(
       .then((r) => {
         asking.current = false;
         // A sheet nobody can see any more asks nothing: the start ends with the hook that would have shown it.
-        if (r.step === "confirm") gone.current ? release() : setAsk(r);
-        else answered(r.result);
+        if (r.step === "confirm") {
+          if (gone.current) return release();
+          startsInHand.ask(id, true);
+          setAsk(r);
+        } else answered(r.result);
       })
       .catch((e: Error) => {
         asking.current = false;
@@ -150,11 +159,12 @@ export function useStart(
         setAsk(undefined);
         release();
       }}
+      onGo={() => startsInHand.ask(id, false)}
       onAnswer={answered}
       notify={notify}
     />
   ) : null;
-  return { start, busy, sheet };
+  return { start, busy, starting: busy && !asks, sheet };
 }
 
 /** The Start button of a task (on a card of the board, in a task's window). */
@@ -167,7 +177,12 @@ export function StartButton(props: {
   class?: string;
   onDone?: (r: StartResultView) => void;
 }) {
-  const { start, busy, sheet } = useStart(props.taskKey, props.project, props.notify, props.onDone);
+  const { start, busy, starting, sheet } = useStart(
+    props.taskKey,
+    props.project,
+    props.notify,
+    props.onDone,
+  );
   return (
     <>
       <button
@@ -175,15 +190,15 @@ export function StartButton(props: {
         class={props.class ?? "ws-btn"}
         data-start={props.taskKey}
         disabled={busy}
-        aria-busy={busy}
-        title={busy ? "The node checks the start; it answers in a few seconds" : undefined}
+        aria-busy={starting}
+        title={starting ? "The node checks the start; it answers in a few seconds" : undefined}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
           start();
         }}
       >
-        {busy ? "Starting…" : (props.label ?? "Start")}
+        {starting ? "Starting…" : (props.label ?? "Start")}
       </button>
       {sheet}
     </>

@@ -213,6 +213,9 @@ ready tasks on its own is the node's (TASK-ZDXQ):
 2. **The pause of the node's queue**: every project's starts stop until a person resumes it.
 3. **The pause of a project's queue**: that project's starts stop.
 
+A project just added also has its own **Autostart** off (the switch of its Queue, `docs/serve.md`, "The Queue"): its
+ready tasks wait in the Backlog until a person starts one, puts it in the Queue or turns Autostart on.
+
 Which tasks start, and with which pipeline, are the rules of the project's `serve.start` (`docs/serve.md`); with no
 rule written, a project with one pipeline starts its ready tasks with it, and one with several starts nothing until you
 write the rules. `serve.enabled` of an older config is no longer read (the node says so once).

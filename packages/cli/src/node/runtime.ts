@@ -49,6 +49,7 @@ import { BUILD_TEXT } from "../build-info";
 import { liveHandSessions } from "../host-limits";
 import { handSessionOccupants } from "../manager-workspaces";
 import { openMonitorSource } from "../monitor-command";
+import { askedStarts } from "../start-asks";
 import type { WorkHandle } from "../tui/decide";
 import type { WebApi } from "../web/handler";
 import type { NodeWebProject } from "../web/node-web";
@@ -306,6 +307,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
         // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).
         queue: queuePort,
+        asked: () => askedStarts(root),
         record,
         log: input.log,
         version: input.version,

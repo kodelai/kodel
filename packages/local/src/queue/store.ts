@@ -92,8 +92,8 @@ export async function updateQueue(
 }
 
 /**
- * The settings of the project's Autostart; kodel's defaults (on, size 10, min 5) when it has none. Settings that cannot
- * be read throw: the caller treats Autostart as off then (fail closed).
+ * The settings of the project's Autostart; kodel's defaults (on, size 10, min 5) when it has none, as a project added
+ * by an older kodel has. Settings that cannot be read throw: the caller treats Autostart as off then (fail closed).
  */
 export async function readAutostartSettings(
   base: string,
@@ -115,6 +115,25 @@ export async function readAutostartSettings(
   const read = decodeAutostartSettings(raw);
   if (!read.ok) throw new KodelError("CONFIG_INVALID", `the Autostart settings: ${read.why}`);
   return read.settings;
+}
+
+/**
+ * A project just added to the node starts with its Autostart off: no task takes tokens before the person said so
+ * (G-08). The file names nobody (`changed_by`), which is how the window knows to offer it. A file there is stays.
+ */
+export async function startAutostartOff(base: string, project: string): Promise<void> {
+  const file = autostartSettingsFile(base, project);
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(
+    file,
+    encodeAutostartSettings({ ...DEFAULT_AUTOSTART_SETTINGS, enabled: false }),
+    {
+      flag: "wx",
+      mode: 0o600,
+    },
+  ).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "EEXIST") throw e;
+  });
 }
 
 /** A person's (or a manager's) change of the settings, merged into the file under its lock. */

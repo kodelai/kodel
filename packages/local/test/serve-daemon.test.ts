@@ -29,6 +29,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   type AutostartSettings,
+  addToQueue,
   applyQueueOp,
   DEFAULT_AUTOSTART_SETTINGS,
   emptyQueueRecord,
@@ -3118,6 +3119,30 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     ]);
     expect((await w.task(a)).runs).toHaveLength(1);
     expect((await w.task(c)).runs).toHaveLength(0);
+  });
+
+  test("t44_g08_a_task_a_window_asks_about_is_started_by_nobody_else", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 1", "  max_runs: 1", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    let asked: string[] = [];
+    const w = await world({ deps: { queue, asked: () => asked } });
+    const a = await w.make("Task A", { priority: "high" });
+    asked = [a];
+    await w.daemon.cycle();
+    // "Start?" is open for the only task: Autostart leaves it in the Backlog.
+    expect(queue.record().entries).toEqual([]);
+    expect((await w.task(a)).runs).toHaveLength(0);
+    // In the Queue already when the person asks: its turn waits for the answer too.
+    asked = [];
+    queue.set(addToQueue(queue.record(), [a], { by: "person", at: 1 }));
+    asked = [a];
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(0);
+    asked = [];
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(1);
   });
 
   /**

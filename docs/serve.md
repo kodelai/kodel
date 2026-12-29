@@ -206,7 +206,8 @@ serve`), see `docs/run-formats.md`.
 
 With a node (`kodel daemon`) a project has a **Queue** (TASK-NBWQ): the tasks given to the factory, which the node starts
 from the top, within the limits. A task the rules take but that is not in the Queue is not started by the node; it stays
-in the Backlog. A person still starts any task by hand (below).
+in the Backlog. A person still starts any task by hand (below); while a window asks them "Start?", the node does not start that task
+by itself (two minutes at most, when the question is left).
 
 **Its members.** A task is in the Queue while it has an entry there, it is open (`todo` or `progress`), and no run of it
 was made since it was put in. A run's start takes it out (it is in Running); so does closing it. The node reads the open
@@ -214,7 +215,9 @@ tasks of the project in one list at each cycle, without the rules' filter, and t
 
 **Who puts tasks in.**
 
-- **Autostart**, the node itself, by a window (`<state base>/trust/<project>/autostart/settings.json`, on by default):
+- **Autostart**, the node itself, by a window (`<state base>/trust/<project>/autostart/settings.json`):
+  off in a project just added to the node (the head of the Queue offers to turn it on, once), on in one added by an
+  older kodel, which wrote no such file. While it is on,
   when fewer than `min` members (5) can go, it puts in the ready tasks of the Backlog, in the Backlog's order, until
   `size` (10) can; the Queue holds at most `2 × size` members in all. A member that waits for a dependency, an approval
   or a rule, or is in `progress` outside kodel, does not count; one that waits only for a place or for a neighbour

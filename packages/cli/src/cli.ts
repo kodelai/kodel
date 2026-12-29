@@ -4753,7 +4753,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
       const registry = await readRegistry(base).catch(() => undefined);
       env.out(
-        `added ${plain(added.id)}: ${plain(added.path)}${registry !== undefined && !autostartOf(registry) ? " (autostart is off in projects.yaml: its tasks start by hand)" : " (the node starts its ready tasks by the serve.start rules; pause with kodel project pause)"}\n`,
+        `added ${plain(added.id)}: ${plain(added.path)}${registry !== undefined && !autostartOf(registry) ? " (autostart is off in projects.yaml: its tasks start by hand)" : " (its ready tasks start by hand until its Autostart is on: kodel queue autostart on)"}\n`,
       );
       env.out(`${configLine(added)}\n`);
       // D-14: a device or a token reaches every project of the node.

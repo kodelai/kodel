@@ -9,6 +9,7 @@ import { type ActingPorts, readManualTask } from "../manager-ports";
 import { type ManualRestartHost, restartRunAgent } from "../manual-restart";
 import { checkManualStart, type ManualStartDeps, startManual } from "../manual-start";
 import { stopRunAgent } from "../manual-stop";
+import { holdAsked, releaseAsked } from "../start-asks";
 import type { WebApi, WebVia } from "./handler";
 
 export function webActing(input: {
@@ -48,16 +49,32 @@ export function webActing(input: {
       ? {}
       : {
           startTask: {
-            check: async (key, via = "web") => checkManualStart(await depsOf(), { key, via }),
-            start: async ({ key, pipeline, engine, force, via = "web" }) =>
-              startManual(await depsOf(), {
-                key,
-                ...(pipeline === undefined ? {} : { pipeline }),
-                ...(engine === undefined ? {} : { engine }),
-                by: "person",
-                via,
-                force,
-              }),
+            // The window asks "Start?" next: Autostart does not take the task from under the question (G-08).
+            check: async (key, via = "web") => {
+              holdAsked(acting.root, key);
+              try {
+                const checked = await checkManualStart(await depsOf(), { key, via });
+                if (!checked.ok) releaseAsked(acting.root, key);
+                return checked;
+              } catch (error) {
+                releaseAsked(acting.root, key);
+                throw error;
+              }
+            },
+            start: async ({ key, pipeline, engine, force, via = "web" }) => {
+              try {
+                return await startManual(await depsOf(), {
+                  key,
+                  ...(pipeline === undefined ? {} : { pipeline }),
+                  ...(engine === undefined ? {} : { engine }),
+                  by: "person",
+                  via,
+                  force,
+                });
+              } finally {
+                releaseAsked(acting.root, key);
+              }
+            },
           },
         }),
     stopAgent: async (runId, via = "web") =>

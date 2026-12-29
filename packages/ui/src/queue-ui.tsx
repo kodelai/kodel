@@ -9,7 +9,7 @@ import type { AutostartView, QueueChangeInput, QueueView, WorkerView } from "@ko
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AnalyzerSection } from "./analyzer";
-import type { Card } from "./board-model";
+import { type Card, offersAutostart } from "./board-model";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Picker } from "./picker";
@@ -264,6 +264,43 @@ export function QueueLaneControls(props: {
   );
 }
 
+/** The offer of Autostart under the Queue's title in a project just added, where it starts off (G-08). */
+export function AutostartOffer(props: {
+  project: string;
+  view: QueueView;
+  onView: (view: QueueView) => void;
+  notify: (text: string, ok: boolean) => void;
+}) {
+  const { busy, change } = useChange(props.project, props.onView, props.notify);
+  if (!offersAutostart(props.view)) return null;
+  const answer = (enabled: boolean) => change("change Autostart", { autostart: { enabled } });
+  return (
+    <div class="ws-lane-offer" id="ws-autostart-offer">
+      <span>Start ready tasks automatically?</span>
+      <span class="ws-lane-offer-acts">
+        <button
+          type="button"
+          class="ws-btn"
+          id="ws-autostart-offer-on"
+          disabled={busy}
+          onClick={() => answer(true)}
+        >
+          Turn on
+        </button>
+        <button
+          type="button"
+          class="ws-lane-link"
+          id="ws-autostart-offer-no"
+          disabled={busy}
+          onClick={() => answer(false)}
+        >
+          Not now
+        </button>
+      </span>
+    </div>
+  );
+}
+
 /** The Dispatcher's state under the Queue's title: its error and Retry, or its calls of the day. */
 export function DispatcherLine(props: {
   project: string;
@@ -441,7 +478,7 @@ export function CardActions(props: {
   };
   return (
     <span class={`ws-cico${open ? " open" : ""}`}>
-      {starting.busy ? (
+      {starting.starting ? (
         <span
           class="ws-cstarting"
           data-starting={card.task.key}

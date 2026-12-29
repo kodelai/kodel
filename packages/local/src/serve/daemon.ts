@@ -408,6 +408,8 @@ export interface ServeDaemonDeps {
    * it each cycle; without it, every task the rules take is a candidate, as before.
    */
   queue?: ServeQueuePort;
+  /** The tasks a window asks a person about now ("Start?"): neither Autostart nor the Queue starts them meanwhile. */
+  asked?: () => readonly string[];
   /** The node's Dispatcher (TASK-NBWQ); without it Autostart takes the Backlog's order even when it is on. */
   dispatch?: ServeDispatchPort;
   /** The record to write after each cycle; `--status` has none. */
@@ -1243,6 +1245,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       quietFrom,
       ...(tasks === undefined ? {} : { tasks }),
       environment: env,
+      ...(deps.asked === undefined ? {} : { asked: deps.asked() }),
       ...(deps.admission === undefined ? {} : { admission: deps.admission }),
       ...(deps.tasks?.autostart === undefined ? {} : { autostart: deps.tasks.autostart() }),
     };
@@ -1341,7 +1344,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       // While the node may not start (a pause, the setting, dead agents) Autostart does not refill either.
       if (input.hold === undefined && settings.enabled && input.rules.start.length > 0) {
         const members = queueMembers(next, tasks.list, input.runs);
-        const candidates = autostartCandidates(next, context, places);
+        const asked = new Set(deps.asked?.() ?? []);
+        const candidates = autostartCandidates(next, context, places).filter(
+          (t) => !asked.has(t.key),
+        );
         const refill = refillByOrder(
           next,
           settings,

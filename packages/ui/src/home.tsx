@@ -62,6 +62,7 @@ import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
 import { type DropZone, dropRefused, dropZones, keyAct, ZONE_ACT, zoneWords } from "./queue-model";
 import {
+  AutostartOffer,
   BacklogHold,
   CardActions,
   cardAct,
@@ -660,12 +661,20 @@ function Board(props: {
         }
       >
         {c.id === "queue" && one !== undefined && queueView !== undefined ? (
-          <DispatcherLine
-            project={one}
-            view={queueView}
-            onView={setQueueView}
-            notify={data.notify}
-          />
+          <>
+            <AutostartOffer
+              project={one}
+              view={queueView}
+              onView={setQueueView}
+              notify={data.notify}
+            />
+            <DispatcherLine
+              project={one}
+              view={queueView}
+              onView={setQueueView}
+              notify={data.notify}
+            />
+          </>
         ) : null}
         {c.id === "running" ? head : null}
       </Lane>

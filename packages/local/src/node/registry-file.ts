@@ -6,7 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { type ConnectorGrant, KodelError } from "@kodel-ai/pipeline-core";
 import {
   type AutostartPause,
@@ -27,6 +27,7 @@ import { nodeProjectFolder, writeRoots } from "../node-roots";
 import { processIdentity } from "../process-table";
 import { ensureProjectIdentity } from "../project-identity";
 import { canonicalRoot, DATA_DIR } from "../project-locate";
+import { startAutostartOff } from "../queue/store";
 import { parseStorageLines } from "../storage-paths";
 import { type NodeProcessCheck, nodePlace, readNodeRecord } from "./record-file";
 
@@ -336,6 +337,8 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
     uuid: identity.uuid,
     path,
   };
+  // Before the registry names it: the node serves a project from the moment it is there.
+  await startAutostartOff(base, relative(base, folder).split("\\").join("/"));
   await updateRegistry(base, async (registry) => {
     checkFree(registry, path, chosen);
     const twin = registry.projects.find((other) => other.uuid === entry.uuid);
