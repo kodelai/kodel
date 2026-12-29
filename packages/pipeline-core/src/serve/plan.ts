@@ -155,6 +155,8 @@ export interface ServeRunView {
   canNote: boolean;
   taskKey?: string;
   waitsForPerson: boolean;
+  /** A step is open for the agent beside a wait of another branch (`ResumeRunView`). */
+  workBesideWait?: boolean;
   /** The run was made by another checkout of the project: it names its task, but is not this checkout's work. */
   foreign?: true;
   marks?: DecisionInfo;

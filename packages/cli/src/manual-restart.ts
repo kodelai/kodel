@@ -14,7 +14,7 @@ import {
   type NextStep,
   SessionError,
 } from "@kodel-ai/pipeline-core";
-import { agentExitedOf } from "./agent-exited";
+import { agentExitedOf, workBesideWait } from "./agent-exited";
 import type { WorkerLauncher } from "./worker-launcher";
 
 /** The part of a run a restart reads; `LocalRun` fits it. */
@@ -140,10 +140,10 @@ async function restartLocked(
     return refuse("alive", `${latest.name} is ${latest.label}`);
   }
   // The daemon's own rule: only an agent that ended outside a wait. One that ended at a wait is resumed after the
-  // person's decision. One the person stopped, or a manager with `stop_agent` stopped for them, stays stopped for the
-  // daemon, but this is the person asking: it starts again on the run's current step (F8 of the GitHub e2e: nothing
+  // person's decision, unless it left a step of another branch open: that step waits for no decision. One the person
+  // stopped, or a manager with `stop_agent` stopped for them, stays stopped for the daemon, but this is the person asking: it starts again on the run's current step (F8 of the GitHub e2e: nothing
   // else brought it back).
-  const gone = agentExitedOf(runId, await run.journal(), latest);
+  const gone = agentExitedOf(runId, await run.journal(), latest, undefined, workBesideWait(next));
   if (gone === undefined && latest.stopped !== true) {
     return refuse(
       "not_gone",

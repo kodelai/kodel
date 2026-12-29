@@ -1091,17 +1091,18 @@ export function agentStoppedWords(step: RunStep): string {
 const GONE = new Set(["exited", "killed", "lost"]);
 
 /**
- * The step whose agent is gone while the run still goes: the card the pinned "the agent stopped" refers to. Nothing
- * when a gate waits (the person decides there), when the run ended, or when no agent works the current step.
+ * The step whose agent is gone while the run still goes: the card the pinned "the agent stopped" refers to. In a
+ * fork that is the open step of any branch, also beside a gate of another one. Nothing when the run only waits for the
+ * person, when it ended, or when no step is open for an agent.
  */
 export function stoppedAgentStep(
   run: RunView,
   agent: { state: string } | undefined,
 ): RunStep | null {
   if (run.status !== "running" || agent === undefined || !GONE.has(agent.state)) return null;
+  const open = (s: RunStep | null) => s?.status === "running" && isAgentStep(s);
   const cur = currentStep(run);
-  if (cur?.status !== "running" || !isAgentStep(cur)) return null;
-  return cur;
+  return open(cur) ? cur : (run.steps.find(open) ?? null);
 }
 
 /**

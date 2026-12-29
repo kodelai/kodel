@@ -17,7 +17,7 @@ import {
   SAFE_SESSION_ID,
 } from "@kodel-ai/pipeline-core";
 import { agentStoppedAt, NOT_A_SIGN_OF_LIFE, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
-import { agentExitedOf, type RunAgents } from "../agent-exited";
+import { agentExitedOf, type RunAgents, workBesideWait } from "../agent-exited";
 import { type WorkerStatus, workerNotesOf } from "../worker-launcher";
 import type { PipeEntry } from "./pipelines";
 import { canReadPipelines, loadPipelines } from "./pipes-load";
@@ -351,7 +351,9 @@ async function buildSession(
   const ran = running(full, state, journal, "running" in next, now);
   const worker = exited?.workers.get(meta.runId);
   const dead =
-    worker === undefined ? undefined : agentExitedOf(meta.runId, journal, worker, decided);
+    worker === undefined
+      ? undefined
+      : agentExitedOf(meta.runId, journal, worker, decided, workBesideWait(next));
   const line =
     dead === undefined || worker === undefined
       ? undefined

@@ -5,7 +5,12 @@
  * last error the agent's log has (`[error] …`, as `kodel agent logs` prints it), redacted and cut short.
  */
 import type { AgentExited } from "@kodel-ai/node-client";
-import type { JournalRecord, SessionAdapter, SessionListEntry } from "@kodel-ai/pipeline-core";
+import type {
+  JournalRecord,
+  NextStep,
+  SessionAdapter,
+  SessionListEntry,
+} from "@kodel-ai/pipeline-core";
 import {
   type DecisionInfo,
   decisionOf,
@@ -33,16 +38,33 @@ const TAIL_BYTES = 16_384;
 const ERROR_PREFIX = "[error] ";
 
 /**
+ * Whether the run has a step open for its agent while another branch of a fork waits for the person (a gate beside
+ * the repair of CI). Not where the step itself is held for the person: a change of the pipeline that waits for them,
+ * or their intervention in it.
+ */
+export function workBesideWait(next: NextStep): boolean {
+  if (!("node" in next)) return false;
+  const { also_waiting, pipeline_change, intervention } = next.node;
+  return (
+    (also_waiting?.length ?? 0) > 0 &&
+    intervention === undefined &&
+    (pipeline_change === undefined || pipeline_change.refused !== undefined)
+  );
+}
+
+/**
  * Whether the latest agent of a run that is going ended outside a wait, by the daemon's rule: a print worker that
  * exited at a wait, a worker the person stopped, one whose process still runs, one that waits with the person: none
  * of them. Nor one whose run another agent took on since it ended (an engine call after its end), as the inbox reads
- * it (`monitor-agents.ts`).
+ * it (`monitor-agents.ts`). `beside` is `workBesideWait` of the run: the agent left an open step, so a wait of another
+ * branch does not explain its end.
  */
 export function agentExitedOf(
   runId: string,
   journal: readonly JournalRecord[],
   worker: WorkerStatus | undefined,
   marks: DecisionInfo = decisionOf(journal),
+  beside = false,
 ): Omit<AgentExited, "line"> | undefined {
   if (worker === undefined) return undefined;
   const lastAgentAt = lastAgentCallOf(journal);
@@ -54,6 +76,7 @@ export function agentExitedOf(
     status: "running",
     canNote: false,
     waitsForPerson: false,
+    workBesideWait: beside,
     marks,
     // A worker that stays alive at a wait reads `terminal` for the rule, as the TUI gives it (`worker-resume.ts`).
     worker: { ...worker, terminal: worker.staysAtWait === true || worker.terminal === true },
