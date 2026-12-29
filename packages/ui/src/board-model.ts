@@ -466,7 +466,8 @@ const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
 /** What happens to a task the person makes now, by the project's Autostart. Pure. */
 export function newTaskWords(a: AutostartView | undefined): string {
   if (a === undefined) return "Waits on the board.";
-  if (!a.setting || a.autostart?.enabled === false || a.autostart?.hold_new === true)
+  const auto = a.autostart;
+  if (!a.setting || auto?.enabled === false || auto?.hold_new === true || auto?.new_off === true)
     return "Starts when you start it.";
   // Something stops the starts for now (a pause, a limit, no pipeline): the board says what.
   return a.on ? "Starts automatically." : "Waits on the board.";

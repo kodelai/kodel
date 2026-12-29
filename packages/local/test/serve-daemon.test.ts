@@ -3196,6 +3196,7 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
       comment: real.comment.bind(real),
       priorities: real.priorities.bind(real),
       autostart: () => autostart,
+      defaultSource: () => "github",
     };
     return port;
   };
@@ -3222,6 +3223,8 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     const view = result.kind === "active" ? result.queue : undefined;
     expect(view?.why).toBeUndefined();
     expect(view?.why_not?.[other]).toBe("source off");
+    // A new task goes there with no label, so the window promises no start (G-09).
+    expect(view?.autostart?.new_off).toBe(true);
   });
 
   test("t44_ghpol_an_empty_serve_start_says_why_the_labelled_issue_does_not_start", async () => {

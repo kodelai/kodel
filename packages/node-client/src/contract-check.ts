@@ -112,7 +112,13 @@ const projectSchema = z.object({
       places: z.record(z.number()).optional(),
       counts: countsSchema.optional(),
       autostart: z
-        .object({ enabled: z.boolean(), size: z.number(), min: z.number(), hold_new: z.boolean() })
+        .object({
+          enabled: z.boolean(),
+          size: z.number(),
+          min: z.number(),
+          hold_new: z.boolean(),
+          new_off: z.literal(true).optional(),
+        })
         .optional(),
     })
     .optional(),

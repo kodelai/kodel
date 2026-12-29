@@ -259,6 +259,8 @@ export interface ServeTasksPort {
   priorities(): Promise<PriorityLadder>;
   /** The `autostart` of each source by its name, as the node keeps it; every task of every source when absent. */
   autostart?(): Record<string, SourceAutostart>;
+  /** The source a new task goes to when it names none. */
+  defaultSource?(): string;
 }
 
 /** The priorities of every source in one ladder, most urgent first (`ServeTasksPort.priorities`). */
@@ -281,6 +283,7 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
     autostart() {
       return Object.fromEntries(service.sourceInfo().map((s) => [s.name, s.autostart]));
     },
+    defaultSource: () => service.defaultCreate,
     async list(filter) {
       const answer = await service.list(filter);
       if (!answer.ok) throw failed(answer);
@@ -521,7 +524,14 @@ export interface ServeQueueView {
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
   counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** With a Queue: whether Autostart refills it, and its window. */
-  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
+  autostart?: {
+    enabled: boolean;
+    size: number;
+    min: number;
+    hold_new: boolean;
+    /** The source a new task goes to has its autostart off, or by labels a new task has none of. */
+    new_off?: true;
+  };
   /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
   why?: string;
   /** The tasks that wait for a place: the limits of the project or of the executor are reached. */
@@ -2264,6 +2274,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           why.why === "no_rule" && rulesNone !== undefined ? rulesNone : whyNotWords(why);
       }
     }
+    const source = deps.tasks?.defaultSource?.();
+    const newOff =
+      source !== undefined && (autostartOf(q.context.autostart, { source }) ?? "all") !== "all";
     return {
       members,
       why_not: whyNotOf,
@@ -2274,6 +2287,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         size: q.settings.size,
         min: q.settings.min,
         hold_new: q.record.hold_new,
+        ...(newOff ? { new_off: true as const } : {}),
       },
     };
   };

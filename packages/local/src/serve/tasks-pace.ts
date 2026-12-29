@@ -56,6 +56,7 @@ export function pacedServeTasks(
       ? {}
       : { capabilitiesOf: (source: string) => port.capabilitiesOf?.(source) }),
     ...(port.autostart === undefined ? {} : { autostart: () => port.autostart?.() ?? {} }),
+    ...(port.defaultSource === undefined ? {} : { defaultSource: port.defaultSource }),
     list(filter) {
       if (!options.remote()) return port.list(filter);
       current(filter.cursor === undefined);
