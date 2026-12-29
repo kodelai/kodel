@@ -23,6 +23,7 @@ import {
   type BoardProject,
   boardIsEmpty,
   boardOf,
+  boardProject,
   type Card,
   COLUMNS,
   type Column,
@@ -178,11 +179,10 @@ export function useTasks(
  */
 function useEmptyBoard(
   data: NodeData,
-  filter: ProjectFilter,
+  project: string | undefined,
   tasks: ReadonlyMap<string, TaskRow[] | undefined>,
 ): boolean {
   const api = useClient();
-  const project = filter.all ? undefined : filter.project;
   const rows = project === undefined ? undefined : tasks.get(project);
   const sessions = project === undefined ? 0 : (data.runs.get(project)?.sessions.length ?? 0);
   const maybe = project !== undefined && rows !== undefined && rows.length === 0 && sessions === 0;
@@ -199,7 +199,7 @@ function useEmptyBoard(
     };
   }, [maybe, project]);
   return boardIsEmpty({
-    all: filter.all,
+    all: project === undefined,
     tasks: rows,
     sessions,
     sources: sources !== undefined && sources.project === project ? sources.kinds : undefined,
@@ -1438,7 +1438,8 @@ export function Home(props: {
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
   const [tasks, , refreshing] = useTasks(data, projects);
-  const startsEmpty = useEmptyBoard(data, filter, tasks);
+  const one = boardProject(filter, projects);
+  const startsEmpty = useEmptyBoard(data, one, tasks);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
   const canCreate = data.me?.canCreateTask === true && target !== undefined;
@@ -1508,8 +1509,8 @@ export function Home(props: {
       </header>
       <div class="ws-homebody">
         <PluginBanners projects={projects} />
-        {startsEmpty && !filter.all ? (
-          <BoardStart project={filter.project} />
+        {startsEmpty && one !== undefined ? (
+          <BoardStart key={one} project={one} />
         ) : (
           <Board
             data={data}

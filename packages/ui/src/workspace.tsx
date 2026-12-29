@@ -688,6 +688,7 @@ function Center(props: {
   data: NodeData & { me: Me };
   route: WsRoute;
   filter: ProjectFilter;
+  onFilter: (f: ProjectFilter) => void;
   /** The run's window of the task screen in the centre, and its toggle. */
   runWindow: RunWindowToggle;
 }) {
@@ -840,7 +841,12 @@ function Center(props: {
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>
-          <AddProject />
+          <AddProject
+            onAdded={(id) => {
+              props.onFilter({ all: false, project: id });
+              location.hash = "#/";
+            }}
+          />
         </div>
       );
     case "usage":
@@ -1693,7 +1699,14 @@ export function Workspace(props: {
             <BrokenProject project={brokenOpen} onRemoved={() => setFilter({ all: true })} />
           </div>
         ) : data ? (
-          <Center key={nodeKey} data={data} route={route} filter={filter} runWindow={runWindow} />
+          <Center
+            key={nodeKey}
+            data={data}
+            route={route}
+            filter={filter}
+            onFilter={setFilter}
+            runWindow={runWindow}
+          />
         ) : route.kind === "node-add" ? (
           <div class="ws-view ws-ap-place" id="ws-node-add">
             {platform.pairNode ?? null}

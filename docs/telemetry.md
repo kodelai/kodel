@@ -270,7 +270,7 @@ In their order.
 
 Controls that change nothing on the node.
 
-`project_switch`, `node_switch`, `sessions_fold`, `menu_open`, `theme_switch`, `copy`, `panel_close`, `panel_back`, `tab_switch`, `filter_change`, `external_link`, `usage_details`, `usage_settings`, `tracker_connect`, `first_task`
+`project_switch`, `node_switch`, `sessions_fold`, `menu_open`, `theme_switch`, `copy`, `panel_close`, `panel_back`, `tab_switch`, `filter_change`, `external_link`, `usage_details`, `usage_settings`, `tracker_connect`, `first_task`, `pulls_setup`, `step_add`, `step_push`
 
 ### Actions
 

@@ -3,30 +3,17 @@
  * The board of a project with no task yet (TASK-NXKZ): where the tasks come from, a tracker or a first task of kodel's
  * own. Picking a tracker opens the form of a new source in the project's settings, with the tracker chosen.
  */
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
-import { useClient } from "./context";
+import { ConnectGithub, signedInTo, useGithub, useGithubRepo } from "./github-connect";
 import { TrackerPicker } from "./plugins";
-import { githubRepoOf } from "./source-form-model";
 import { usage } from "./usage";
 import { settingsHash } from "./workspace-model";
 
 export function BoardStart(props: { project: string }) {
-  const api = useClient();
   const [step, setStep] = useState<"choose" | "trackers">("choose");
-  const [repo, setRepo] = useState<string | undefined>(undefined);
-  const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
-  useEffect(() => {
-    if (step !== "trackers") return;
-    api.repositories(props.project).then(
-      (r) => setRepo(githubRepoOf(r)),
-      () => setRepo(undefined),
-    );
-    api.github().then(
-      (g) => setSignedIn(g.connected),
-      () => setSignedIn(undefined),
-    );
-  }, [step, props.project]);
+  const repo = useGithubRepo(props.project) ?? undefined;
+  const [github, setGithub] = useGithub(true);
 
   const toSettings = (kind: "github" | "git" | "folder") => {
     try {
@@ -41,6 +28,43 @@ export function BoardStart(props: { project: string }) {
     <section class="ws-boardstart" id="ws-board-start" data-project={props.project}>
       {step === "choose" ? (
         <>
+          {repo !== undefined && github !== undefined ? (
+            <div class="ws-bs-github" id="ws-board-github" data-signed-in={signedInTo(github)}>
+              <h2>
+                Repository on GitHub <span class="ws-faint ws-mono">{repo}</span>
+              </h2>
+              {signedInTo(github) ? (
+                <div class="ws-bs-acts">
+                  <button
+                    type="button"
+                    class="ws-btn primary"
+                    id="ws-board-github-issues"
+                    data-track="tracker_connect"
+                    onClick={() => {
+                      usage.step("tasks_from", "tracker");
+                      toSettings("github");
+                    }}
+                  >
+                    Read issues
+                  </button>
+                  <a
+                    class="ws-btn"
+                    id="ws-board-github-pulls"
+                    data-track="pulls_setup"
+                    href={`#/pipeline-new/${encodeURIComponent(props.project)}`}
+                  >
+                    Set up pull requests
+                  </a>
+                </div>
+              ) : (
+                <ConnectGithub
+                  github={github}
+                  onChange={setGithub}
+                  intro="Connect to read issues and open pull requests."
+                />
+              )}
+            </div>
+          ) : null}
           <h2>Where do your tasks come from?</h2>
           <p class="ws-src-help">
             The factory works on tasks. Bring them from your tracker, or start with one here.
@@ -79,7 +103,7 @@ export function BoardStart(props: { project: string }) {
           </p>
           <TrackerPicker
             repo={repo}
-            signedIn={signedIn}
+            signedIn={github?.connected}
             hasGithub={false}
             onPick={toSettings}
             onBack={() => setStep("choose")}

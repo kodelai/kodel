@@ -12689,6 +12689,24 @@ body:has(.ws.phone) {
   color: var(--ws-ink);
 }
 
+.ws-bs-github {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 18px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--ws-line-2);
+}
+.ws-bs-github h2 .ws-mono {
+  font-size: 13px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.ws-bs-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* The analyzer of a project (TASK-JVAR): its line under the Backlog's title and its word on a card. */
 .ws-ahead-stop {
   margin: 4px 2px;
