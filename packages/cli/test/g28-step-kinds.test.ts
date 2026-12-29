@@ -1,6 +1,6 @@
 /**
- * G-28: a pipeline with a pull request step is made in the form, without YAML: the kinds the form offers, the
- * step it adds (which the engine reads at once), and the settings of its kind.
+ * G-28 and G-29: a pipeline with a pull request step is made in the form, without YAML: the kinds the form offers, the
+ * step it adds (which the engine reads at once), the settings of its kind, and the warning about `push: true`.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -17,6 +17,7 @@ import {
   addProblem,
   kindGroups,
   kindOn,
+  pushWarning,
   settingOf,
   settingValues,
   TEMPLATES,
@@ -123,5 +124,26 @@ describe("G-28: the form adds every kind of step", () => {
     expect(settingOf({ type: "string" }, "  ")).toBeUndefined();
     expect(settingOf({ type: "integer" }, "4")).toBe(4);
     expect(settingOf({ type: "integer" }, "many")).toBe("many");
+  });
+});
+
+describe("G-29: push is asked for, never turned on by itself", () => {
+  test("g29_a_step_that_pushes_says_it_cannot_until_the_person_allows_it", () => {
+    const text = change(feature, [add("final-approval", "open", "github.pr")]);
+    expect(text).not.toContain("push:");
+    const before = specView(parsePipeline(text, { registry }), host()).nodes[6];
+    expect(before).toMatchObject({ push_missing: true });
+    expect(pushWarning("github.pr")).toContain("push: true");
+
+    const allowed = change(text, [{ op: "set", path: ["nodes", 6, "push"], value: true }]);
+    const after = specView(parsePipeline(allowed, { registry }), host()).nodes[6];
+    expect(after?.push).toBe(true);
+    expect(after?.push_missing).toBeUndefined();
+  });
+
+  test("g29_no_warning_for_a_step_kodel_pushes_for_itself", () => {
+    const text = change(feature, [add("final-approval", "open", "pr")]);
+    const view = specView(parsePipeline(text, { registry }), host());
+    expect(view.nodes.some((n) => n.push_missing)).toBe(false);
   });
 });

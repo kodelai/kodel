@@ -4,6 +4,7 @@
  * project's plugins), the settings a kind takes, and whether the step may push (`push: true`).
  */
 import type {
+  PipelineEdit,
   PipelineNodeSpec,
   PipelineSpecView,
   PipelineStepKindView,
@@ -13,7 +14,14 @@ import { useClient } from "./context";
 import { INSTALLED_CHANGED_EVENT } from "./installed";
 import { ownSettingsText, switchGithub } from "./installed-model";
 import { waitForGithubStep } from "./pipeline-session";
-import { addProblem, kindGroups, PIPELINE_NAME, settingOf, settingValues } from "./pipelines-model";
+import {
+  addProblem,
+  kindGroups,
+  PIPELINE_NAME,
+  pushWarning,
+  settingOf,
+  settingValues,
+} from "./pipelines-model";
 import { openNodePluginSettings } from "./plugin-screen";
 import { fieldLabel, GITHUB_CONNECTOR } from "./plugin-screen-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -208,7 +216,7 @@ export function StepSettings(props: {
   const kinds = useStepKinds(props.project);
   const kind = kinds?.find((k) => k.kind === node.kind);
   const fields = Object.entries(kind?.settings?.properties ?? {});
-  const pushes = kind?.push === true || node.push === true;
+  const pushes = kind?.push === true || node.push === true || node.push_missing === true;
   if (fields.length === 0 && !pushes) return null;
   const values = settingValues(node, kind);
   const at = (name: string) =>
@@ -315,5 +323,44 @@ function SettingLine(props: {
         if (e.key === "Enter") commit();
       }}
     />
+  );
+}
+
+/** The steps that cannot do their work without `push: true`, each with the button that allows it (G-29). */
+export function PushWarnings(props: {
+  spec: PipelineSpecView | undefined;
+  /** Only this step's. */
+  only?: string;
+  onAllow?: (edits: PipelineEdit[]) => void;
+}) {
+  const steps = (props.spec?.nodes ?? []).flatMap((node, i) =>
+    node.push_missing === true && (props.only === undefined || props.only === node.slug)
+      ? [{ node, i }]
+      : [],
+  );
+  if (steps.length === 0) return null;
+  const allow = props.onAllow;
+  return (
+    <div class="pl-warns">
+      {steps.map(({ node, i }) => (
+        <div class="pl-warn" key={node.slug} data-push-missing={node.slug}>
+          <span class="tf-st waiting">!</span>
+          <span>
+            {props.only === undefined ? <b>{node.slug} · </b> : null}
+            {pushWarning(node.kind)}
+          </span>
+          {allow === undefined ? null : (
+            <button
+              type="button"
+              class="ws-btn"
+              data-track="step_push"
+              onClick={() => allow([{ op: "set", path: ["nodes", i, "push"], value: true }])}
+            >
+              Allow push on this step
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }

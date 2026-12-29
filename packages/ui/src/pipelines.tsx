@@ -36,7 +36,7 @@ import {
   updateSession,
   usePipelineSession,
 } from "./pipeline-session";
-import { AddStep, StepSettings } from "./pipeline-step-form";
+import { AddStep, PushWarnings, StepSettings } from "./pipeline-step-form";
 import {
   askToChange,
   askToDesign,
@@ -616,6 +616,11 @@ export function PipelineScreen(props: {
     startDraft(project, name, draftOf(s.view));
     void changeDraft(api, project, name, s.view.yaml);
   };
+  /** A change of the draft made from a warning about it. */
+  const amend = (edits: PipelineEdit[]) => {
+    const text = s.draft?.text;
+    if (text !== undefined && !s.checking) void changeDraft(api, project, name, text, edits);
+  };
   const discard = () => {
     dropDraft(project, name);
     setView("steps");
@@ -761,6 +766,7 @@ export function PipelineScreen(props: {
             data={data}
             fresh={fresh}
             onBack={() => setView("steps")}
+            onEdit={amend}
           />
         )}
       </div>
@@ -773,6 +779,7 @@ export function PipelineScreen(props: {
           fresh={fresh}
           onDiscard={discard}
           onReview={() => setView("review")}
+          onEdit={amend}
         />
       )}
     </div>
@@ -788,6 +795,7 @@ function Dock(props: {
   fresh: boolean;
   onDiscard: () => void;
   onReview: () => void;
+  onEdit: (edits: PipelineEdit[]) => void;
 }) {
   const { s } = props;
   const editing = s.draft !== undefined;
@@ -830,6 +838,7 @@ function Dock(props: {
                 </button>
               </span>
             </div>
+            {problems ? null : <PushWarnings spec={s.spec} onAllow={props.onEdit} />}
           </div>
         ) : null}
         {props.fresh ? null : (
@@ -1136,6 +1145,7 @@ function ReviewView(props: {
   data: Data;
   fresh: boolean;
   onBack: () => void;
+  onEdit: (edits: PipelineEdit[]) => void;
 }) {
   const api = useClient();
   const { project, name, s, data } = props;
@@ -1199,6 +1209,7 @@ function ReviewView(props: {
           </span>
         </div>
       ) : null}
+      <PushWarnings spec={s.spec} onAllow={props.onEdit} />
       <h2 class="pl-h">
         YAML{" "}
         <span class="ws-faint">
@@ -1753,6 +1764,7 @@ function StepBody(props: {
           ))}
         </div>
       ) : null}
+      <PushWarnings spec={spec} only={node.slug} {...(s.view?.redacted ? {} : { onAllow: edit })} />
       <StageRow spec={spec} node={node} editing={editing} set={set} />
       {work ? (
         <section class="tf-sec">

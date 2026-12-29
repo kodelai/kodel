@@ -2849,6 +2849,8 @@ export interface PipelineNodeSpec {
   owner?: string[];
   /** The step may push the run's branch (`push: true`). */
   push?: true;
+  /** The step's kind pushes through its plugin, and the step does not allow it yet: it cannot do its work (G-29). */
+  push_missing?: true;
 }
 
 /** A kind of step the form can add (G-28), with the settings it takes. */

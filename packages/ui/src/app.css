@@ -8300,6 +8300,19 @@ select.pl-select.sm {
 .pl-sets .pl-rval {
   min-height: 28px;
 }
+.pl-warn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 8px 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.pl-warn > span:nth-child(2) {
+  flex: 1 1 220px;
+  min-width: 0;
+}
 /* YAML, being edited */
 .pl-yedit {
   display: flex;

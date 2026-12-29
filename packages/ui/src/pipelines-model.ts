@@ -435,6 +435,12 @@ export function settingOf(prop: { type: string }, text: string): unknown {
   return Number.isNaN(Number(value)) ? value : Number(value);
 }
 
+/** Why a step of this kind does nothing without `push: true`. */
+export const pushWarning = (kind: string): string =>
+  kind === "github.pr"
+    ? "github.pr cannot open a pull request without push: true"
+    : `${kind} cannot push without push: true`;
+
 // ── templates ────────────────────────────────────────────────────────────────
 
 /** The pipelines a new one may start from, as text the person changes before saving. */

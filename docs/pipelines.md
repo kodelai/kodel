@@ -70,6 +70,8 @@ replaces (`before`). The versions are under the project's folder of the state ba
   `ci` and `merge` (`docs/code-host.md`) and the kinds of its plugins (`github.pr`). A plugin that is off is listed too,
   with **Turn on GitHub** (or the way to its settings). A failure of the new step goes back to the agent that made the
   change. **Settings** of a step come from its kind (a plugin's from its manifest); **Allow push** is `push: true`.
+  A step whose plugin pushes and that has no `push: true` is named in the draft and before Save, with **Allow push on
+  this step**: the permission is never given by itself.
   The kinds are `step_kinds` of `GET /v1/projects/<project>/pipelines`.
 - **A proposal** of the agent: its summary, what changes per step, the commands it would run that are new, and the
   diff; **Accept** writes it as shown, **Discard** drops it, **Edit first** opens it as the person's draft.

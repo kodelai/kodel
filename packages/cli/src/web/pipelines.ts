@@ -167,6 +167,9 @@ export function stepKindsOf(host: KindsHost): PipelineStepKindView[] {
 
 /** The steps and ways of a pipeline, with the labels each step can end with. */
 export function specView(spec: PipelineSpec, host: KindsHost): PipelineSpecView {
+  const pushing = new Set(
+    (host.pluginStepKinds?.() ?? []).filter((k) => k.push).map((k) => k.kind),
+  );
   return {
     name: spec.name,
     ...(spec.description === undefined ? {} : { description: spec.description }),
@@ -192,7 +195,11 @@ export function specView(spec: PipelineSpec, host: KindsHost): PipelineSpecView 
         emits: { success: [...new Set(labels.success)], failure: [...new Set(labels.failure)] },
         ...(node.stage === undefined ? {} : { stage: node.stage }),
         ...(node.owner === undefined ? {} : { owner: node.owner }),
-        ...(node.push === true ? { push: true as const } : {}),
+        ...(node.push === true
+          ? { push: true as const }
+          : pushing.has(node.kind)
+            ? { push_missing: true as const }
+            : {}),
       };
     }),
     edges: spec.edges.map((e) => ({ from: e.from, to: e.to, when: e.when })),
