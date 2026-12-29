@@ -222,9 +222,11 @@ export async function draftPullRequestStep(
   const taken = new Set(spec.nodes.map((n) => n.slug));
   let slug = "pull-request";
   for (let n = 2; taken.has(slug); n++) slug = `pull-request-${n}`;
-  await changeDraft(api, project, pipeline, text, [
+  const added = await changeDraft(api, project, pipeline, text, [
     { op: "add_step", after: lastStep(spec), slug, kind: "github.pr" },
   ]);
+  if (added?.spec?.nodes.some((n) => n.slug === slug) !== true)
+    throw new Error(`The step was not added to ${pipeline}`);
   selectStep(project, pipeline, slug);
   return slug;
 }

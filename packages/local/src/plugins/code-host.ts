@@ -399,6 +399,8 @@ export async function codeHostNeed(o: {
   remoteUrl: string;
   env?: Record<string, string | undefined>;
   now?: () => number;
+  /** Only the node's sign-in: the steps are the plugin's own, whose part is asked for with its tools. */
+  signInOnly?: boolean;
 }): Promise<ConnectorAccess | undefined> {
   const remote = parseRemoteUrl(o.remoteUrl);
   if (!remote) return undefined;
@@ -409,9 +411,13 @@ export async function codeHostNeed(o: {
     status,
     tools: [],
   });
-  const store = new PluginStore(o.base);
-  const home = await projectHome(o.projectRoot, o.env ?? process.env);
-  for (const view of await pluginPartsOf(o.base, home, { store })) {
+  const views =
+    o.signInOnly === true
+      ? []
+      : await pluginPartsOf(o.base, await projectHome(o.projectRoot, o.env ?? process.env), {
+          store: new PluginStore(o.base),
+        });
+  for (const view of views) {
     if (view.part !== "code" || !view.codeHosts.includes(remote.host)) continue;
     if (view.problem !== undefined) return undefined;
     if (!view.state.on && !view.fromLine) return need(view.plugin, "plugin_off");

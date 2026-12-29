@@ -463,6 +463,8 @@ const DECISION_EVENTS: readonly string[] = [
   "rerun_finished",
   // TASK-S8RK: a step a person skipped at a pause; the run goes on.
   "node_skipped",
+  // G-30: a change of the pipeline a person dropped; one its agent took back is no decision (`isDecisionRecord`).
+  "pipeline_change_proposed",
 ];
 
 /**
@@ -474,6 +476,7 @@ const isDecisionRecord = (r: JournalRecord) =>
   DECISION_EVENTS.includes(r.event) &&
   !(r.event === "check_overridden" && r.at === "gate") &&
   !(r.event === "node_skipped" && r.when === "marked") &&
+  !(r.event === "pipeline_change_proposed" && r.by_person !== true) &&
   !(r.event === "intervention_ended" && r.why !== undefined);
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
@@ -492,6 +495,7 @@ function decisionWords(record: JournalRecord): string {
   if (record.event === "rerun_finished")
     return `checks ran again at "${plain(String(record.gate ?? ""))}"`;
   if (record.event === "node_skipped") return `skipped "${node}"`;
+  if (record.event === "pipeline_change_proposed") return "change dropped";
   return record.event === "run_resumed" ? "resumed" : "change accepted";
 }
 

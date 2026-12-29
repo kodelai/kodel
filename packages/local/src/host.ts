@@ -2710,9 +2710,20 @@ export class LocalRun {
     }
     const text = await this.host.store.readSpec(this.runId, target);
     if (text === undefined) throw new KodelError("UNKNOWN_RUN", `no kept version ${target}`);
+    const dropped = target === state.specHash ? await this.pendingChange(state, "file") : undefined;
     await this.host.withPipelineFileLock(spec.name, () =>
       this.host.store.replaceFile(where.path, text),
     );
+    // The person's answer to a change that waited, like a dropped proposal: the agent goes on (G-30).
+    if (dropped !== undefined) {
+      await this.apply({
+        type: "change_proposed",
+        hash: dropped.hash,
+        summary: "dropped by a person",
+        withdrawn: true,
+        byPerson: true,
+      });
+    }
     return { path: where.relative, hash: target };
   }
 

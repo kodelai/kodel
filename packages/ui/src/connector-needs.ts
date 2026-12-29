@@ -30,6 +30,13 @@ const OF_PLUGINS = new Set(["plugin_off", "plugin_untrusted"]);
 export const isGithubSignIn = (n: ConnectorNeed): boolean =>
   n.name === "github" && n.status === "needs_auth";
 
+export const GITHUB_SIGN_IN: ConnectorNeed = { name: "github", status: "needs_auth" };
+
+/** What a refused start mends on its own sheet: the sign-in, or the project's switch; nothing else is mended by them. */
+export const githubFixedHere = (needs: readonly ConnectorNeed[]): boolean =>
+  needs.length > 0 &&
+  needs.every((n) => isGithubSignIn(n) || (n.name === "github" && n.status === "plugin_off"));
+
 export const needWords = (n: ConnectorNeed): string =>
   isGithubSignIn(n)
     ? "GitHub is not connected"

@@ -1308,23 +1308,42 @@ export class LocalPipelineHost implements PipelineHost {
     );
   }
 
-  /** Whether a step of the pipeline works on the code host: the engine's own, or GitHub's plugin's. */
+  /**
+   * Which steps of the pipeline work on the code host: the engine's own, and those of GitHub's plugin, which need its
+   * sign-in and not the project's code host. A host given its own way to the code host has nothing to ask here.
+   */
+  private codeHostSteps(spec: PipelineSpec): { engine: boolean; plugin: boolean } {
+    const plugin = (kind: string) => kind.startsWith("github.");
+    return {
+      engine:
+        this.codeRunner !== undefined &&
+        spec.nodes.some((n) => !plugin(n.kind) && this.registry.node(n.kind)?.feature === "code"),
+      plugin: spec.nodes.some((n) => plugin(n.kind)),
+    };
+  }
+
   private usesCodeHost(spec: PipelineSpec): boolean {
-    return spec.nodes.some(
-      (n) => this.registry.node(n.kind)?.feature === "code" || n.kind.startsWith("github."),
-    );
+    const { engine, plugin } = this.codeHostSteps(spec);
+    return engine || plugin;
   }
 
   /** What the steps of the code host lack (`codeHostNeed`); a check that cannot be made is not a refusal. */
   private async codeHostBlock(spec: PipelineSpec): Promise<ConnectorAccess[]> {
-    if (!this.usesCodeHost(spec)) return [];
+    const steps = this.codeHostSteps(spec);
+    if (!steps.engine && !steps.plugin) return [];
     const env = this.options.environment ?? process.env;
     const { root } = this.options;
     const need = async () => {
       const remoteUrl = await projectRemote(root, env);
       return remoteUrl === undefined
         ? undefined
-        : codeHostNeed({ base: resolveBase(env), projectRoot: root, remoteUrl, env });
+        : codeHostNeed({
+            base: resolveBase(env),
+            projectRoot: root,
+            remoteUrl,
+            env,
+            signInOnly: !steps.engine,
+          });
     };
     const found = await need().catch(() => undefined);
     return found === undefined ? [] : [found];

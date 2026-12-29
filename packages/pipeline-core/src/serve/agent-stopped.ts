@@ -50,7 +50,7 @@ export function changeDecidedAt(journal: readonly JournalRecord[]): number | und
   for (let i = journal.length - 1; i >= 0; i--) {
     const record = journal[i] as JournalRecord;
     if (record.event === "pipeline_accepted") return record.ts;
-    if (record.event === "pipeline_change_proposed" && record.withdrawn === true) return record.ts;
+    if (record.event === "pipeline_change_proposed" && record.by_person === true) return record.ts;
   }
   return undefined;
 }

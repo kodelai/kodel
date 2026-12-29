@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
@@ -67,5 +67,22 @@ test("g30_the_holder_wakes_on_a_decision_about_a_change_beside_the_open_step", a
   expect(out).toBe("");
   expect(await run.discardProposal()).toBe(true);
   expect(await waited).toBe(0);
-  expect(out).not.toBe("");
+  // The holder tells its agent only of a decision it is given: the drop has to be one.
+  expect(JSON.parse(out).last_decision.what).toBe("change dropped");
+});
+
+test("g30_a_change_of_the_file_a_person_drops_gives_the_step_back_too", async () => {
+  const host = new LocalPipelineHost({ root: dir, heartbeatMs: 0 });
+  const run = (await host.start({ pipeline: "p", task: "t", restart: false })).run as LocalRun;
+  const file = join(dir, ".kodel", "pipelines", "p.yaml");
+  await writeFile(file, PIPELINE.replace("do it }", "do it, push: true }"));
+  const found = await run.pendingChange(await run.state(), "file");
+  if (found === undefined) throw new Error("the change is seen");
+  const done = await run.decideChange({ action: "discard", source: "file", hash: found.hash });
+  expect(done.ok).toBe(true);
+  expect(await readFile(file, "utf8")).toBe(PIPELINE);
+  expect((await run.state()).active[0]?.changes_decided).toBe(1);
+  // Written back with nothing to drop, it decides nothing.
+  await run.restoreFile();
+  expect((await run.state()).active[0]?.changes_decided).toBe(1);
 });

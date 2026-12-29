@@ -17,7 +17,7 @@ import {
   writeGitHubCredential,
 } from "@kodel-ai/local";
 import { type KodelError, parsePipeline } from "@kodel-ai/pipeline-core";
-import { needsLink, needsShort } from "../../ui/src/connector-needs";
+import { githubFixedHere, needsLink, needsShort } from "../../ui/src/connector-needs";
 import { TEMPLATES, templatesFor } from "../../ui/src/pipelines-model";
 
 const template = TEMPLATES.find((t) => t.github === true);
@@ -123,6 +123,10 @@ describe("G-01: a start without GitHub", () => {
     // In the window's words, with the way to the sign-in.
     expect(needsShort(needs)).toBe("GitHub is not connected");
     expect(needsLink(needs, "p")).toEqual({ href: "#/node/github", label: "Connect GitHub" });
+    // Mended on the sheet; what a sign-in does not mend keeps its own words and way.
+    expect(githubFixedHere(needs)).toBe(true);
+    expect(githubFixedHere([{ name: "github", status: "plugin_off" }])).toBe(true);
+    expect(githubFixedHere([{ name: "github", status: "not_granted" }])).toBe(false);
 
     const sign = { token: "t", login: "gleb", scope: "repo", set_by: "local", set_at: 1 };
     await writeGitHubCredential(state, { ...sign, refused_at: 2, refused: "token" });

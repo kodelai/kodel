@@ -21,6 +21,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { agentChanged } from "./agent-events";
 import {
   type ConnectorNeed,
+  GITHUB_SIGN_IN,
+  githubFixedHere,
   isGithubSignIn,
   needsLink,
   needsLong,
@@ -135,7 +137,7 @@ export function useStart(
       });
   };
   const link = needs === undefined ? undefined : needsLink(needs, project);
-  const fixHere = project !== undefined && needs?.every((n) => n.name === "github") === true;
+  const fixHere = project !== undefined && needs !== undefined && githubFixedHere(needs);
   const sheet = needs ? (
     <Modal
       usage="task_start_blocked"
@@ -195,7 +197,12 @@ function FixGithub(props: { project: string; signIn: boolean; onFixed: () => voi
   const [github, setGithub] = useGithub(props.signIn);
   if (!props.signIn)
     return <TurnOnGithub project={props.project} id="ws-start-github-on" onDone={props.onFixed} />;
-  return github === undefined ? null : (
+  // Not read yet, or not to be read: the way to where it is connected.
+  return github === undefined ? (
+    <a class="ws-btn primary" href={needsLink([GITHUB_SIGN_IN], props.project).href}>
+      Connect GitHub
+    </a>
+  ) : (
     <ConnectGithub
       github={github}
       onChange={(g) => {

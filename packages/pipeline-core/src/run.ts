@@ -3430,6 +3430,7 @@ class Machine {
         summary: event.summary,
         from: this.s.specHash,
         ...(event.withdrawn === true ? { withdrawn: true } : {}),
+        ...(event.withdrawn === true && event.byPerson === true ? { by_person: true } : {}),
       });
       return;
     }

@@ -74,6 +74,17 @@ describe("G-30: the agent goes on after a decision about the pipeline", () => {
     // Once for each decision: the agent never gets turns without end.
     given.set(turn.key, 1);
     expect(plan(after, PUSH)).toEqual({ kind: "none", why: "given" });
+
+    // Nor again after an answered question: that turn has its own words.
+    const asked = nextStep(PUSH, after, 6_000);
+    if (!("node" in asked)) throw new Error("a node");
+    const answered = planHostTurn({
+      runId: "r_1",
+      step: { node: { ...asked.node, answered_question: "q1" } },
+      agent,
+      given: (key) => given.get(key) ?? 0,
+    });
+    expect(answered).toMatchObject({ kind: "turn", key: turnKey("r_1", "pr", 1, "q1") });
   });
 
   test("g30_two_agents_cannot_renew_each_others_turns", () => {

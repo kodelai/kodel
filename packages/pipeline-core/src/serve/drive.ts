@@ -152,11 +152,12 @@ export function planHostTurn(input: DriveInput): DriveAction {
     };
   }
   // So does a decision about a change of the pipeline (G-30): the agent stopped to wait for it, often with the
-  // attempt's own turns used up.
-  if (decided !== undefined && input.given(`${base}!c${decided}`) === 0) {
+  // attempt's own turns used up. Its key leaves an answered question out, or each answer would give it again.
+  const decidedKey = `${turnKey(runId, slug, attempt)}!c${decided}`;
+  if (decided !== undefined && input.given(decidedKey) === 0) {
     return {
       kind: "turn",
-      key: `${base}!c${decided}`,
+      key: decidedKey,
       node: slug,
       attempt,
       text:
