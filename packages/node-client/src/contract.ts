@@ -584,6 +584,20 @@ export interface GateDetail {
    * when none was.
    */
   overrides?: GateOverride[];
+  /** For a gate whose approval is the person's last word in the run: what it leads to. */
+  ends?: GateEnds;
+}
+
+/** What a run's last decision leads to (G-04): the steps after it, and where the run's work is left. */
+export interface GateEnds {
+  /** The steps that follow the approval, in order; empty when it ends the run. */
+  next: { slug: string; kind: string }[];
+  /** The run's own branch; absent for a run that works in the project's folder. */
+  branch?: string;
+  /** How many files are not in the commit the run is at; absent when it cannot be told. */
+  uncommitted?: number;
+  /** The open pull request a plugin's step made; the engine's own is in `code`. */
+  pull_request?: { number: number; url: string };
 }
 
 /** A check a person overrode (`check_overridden`), as a gate lists it. */

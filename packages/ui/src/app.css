@@ -8097,6 +8097,13 @@ button.tf-art:hover {
 .pl-tpl:hover {
   background: var(--ws-sunk);
 }
+.pl-ends {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+}
+.uc-ends {
+  margin: 8px 0 0;
+}
 .pl-tplbox {
   display: flex;
   flex-direction: column;

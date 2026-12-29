@@ -87,6 +87,10 @@ the pull request (a link, draft, conflicts), a line about the checks (`ci`'s out
 the reruns), every check with its state and a `required` mark, red first, and a line when the commit being approved
 is not the one the pull request is at. The fields are `GateDetail.code` (`docs/web.md`).
 
+At the gate that is the person's last word in the run the window says what Approve leads to: the branch, how many files
+are not committed, and whether there is a pull request (`GateDetail.ends`, read from the pipeline, the run's worktree and
+its journal).
+
 ## The agent's tools
 
 On a host whose runs reach a code host (the local one), a worker's server serves two more tools

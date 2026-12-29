@@ -53,6 +53,7 @@ import {
   lineDiff,
   PIPELINE_NAME,
   type PipelineTemplate,
+  pipelineEnds,
   placeText,
   renamed,
   shortDuration,
@@ -749,6 +750,9 @@ export function PipelineScreen(props: {
                   bad={bad}
                   onSelect={select}
                 />
+                <p class="ws-faint pl-ends" id="pl-ends">
+                  {pipelineEnds(spec)}
+                </p>
               </div>
             ) : (
               <p class="ws-faint ws-pad">

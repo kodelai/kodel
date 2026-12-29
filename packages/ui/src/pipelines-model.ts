@@ -399,6 +399,15 @@ export const kindOn = (kinds: readonly PipelineStepKindView[] | undefined, kind:
 export const hasPullRequest = (strip: PipelineSummaryView["strip"]): boolean =>
   strip.flat().some((k) => k === "pr" || k === GITHUB_PR_OFF.kind);
 
+/** How a run of a pipeline ends, said after its last step (G-04). */
+export function pipelineEnds(spec: PipelineSpecView): string {
+  const kinds = spec.nodes.map((n) => n.kind);
+  if (kinds.includes("merge")) return "Ends with a merged pull request";
+  return hasPullRequest(kinds)
+    ? "Ends with an open pull request, not merged"
+    : "Ends with changes in a branch, no pull request";
+}
+
 /** The step a run that goes well ends at. */
 export function lastStep(spec: PipelineSpecView): string {
   const seen = new Set<string>();
