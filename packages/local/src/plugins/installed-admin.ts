@@ -682,7 +682,21 @@ export async function enableInstalled(
       { plugin: id },
     );
   }
-  if (input.parts.includes("tools")) await checkConnectorName(base, record);
+  const toolsName = input.parts.includes("tools") ? await nameForTools(base, record) : undefined;
+  if (
+    toolsName !== undefined &&
+    toolsName !== id &&
+    read.from.kind === "builtin" &&
+    input.parts.includes("steps")
+  ) {
+    // Its steps ask for its tools under its own name: under another one they would find none.
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `another connector is named "${id}": remove or rename it (Connectors)`,
+      undefined,
+      { plugin: id },
+    );
+  }
   if (input.parts.includes("tasks")) {
     await addSourceLine(place, id, read.from, { by: input.by, now: input.now ?? new Date() });
   }
@@ -703,9 +717,9 @@ export async function enableInstalled(
     const { options: _o, config: _c, ...rest } = here;
     return {
       ...r,
-      ...(r.connector === undefined && input.parts.includes("tools")
-        ? { connector: { name: r.plugin } }
-        : {}),
+      ...(toolsName === undefined || r.connector?.name === toolsName
+        ? {}
+        : { connector: { ...(r.connector ?? {}), name: toolsName } }),
       projects: {
         ...r.projects,
         [project]: {
@@ -728,6 +742,38 @@ export async function enableInstalled(
     parts: [...input.parts],
   });
   return oneInstalled(base, id);
+}
+
+/**
+ * The name the record's tools are served under, once turned on. A connector of the catalog that is this same plugin of
+ * kodel's, added and never approved, held the name (`github`, the record then `github-plugin`): it serves nothing, so
+ * it goes and the plugin takes its own name (G-26). Any other connector's name is refused.
+ */
+async function nameForTools(base: string, record: PluginRecord): Promise<string> {
+  const store = new ConnectorStore(base);
+  const serving = Object.values(record.projects).some((p) => p.parts.tools?.on === true);
+  const stood = record.connector?.name ?? record.plugin;
+  let name = stood;
+  if (!serving && (stood === record.plugin || stood === `${record.plugin}-plugin`)) {
+    const held = (await store.readCatalog()).connectors[record.plugin];
+    const own =
+      held?.transport.kind === "plugin" &&
+      record.source.from.startsWith("builtin:") &&
+      held.transport.from === record.source.from;
+    if (own) await store.remove(record.plugin);
+    if (own || held === undefined) {
+      const others = await new InstalledPlugins(base).list();
+      const free = !others.some(
+        (o) => o.plugin !== record.plugin && o.connector?.name === record.plugin,
+      );
+      if (free) name = record.plugin;
+    }
+  }
+  await checkConnectorName(base, {
+    ...record,
+    connector: { ...(record.connector ?? {}), name },
+  });
+  return name;
 }
 
 /** Refused when the name the record's tools are served under is a connector of the catalog's or another record's. */

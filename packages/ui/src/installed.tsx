@@ -130,9 +130,9 @@ export function PartsRow(props: {
     );
   const toggle = (cell: PartCell) => {
     if (cell.state === "on")
-      void run(() => api.disableInstalled(v.plugin, props.project, [cell.part]));
-    else if (row.ownNetwork) setAsk([cell.part]);
-    else turnOn([cell.part]);
+      void run(() => api.disableInstalled(v.plugin, props.project, cell.parts));
+    else if (row.ownNetwork) setAsk(cell.parts);
+    else turnOn(cell.parts);
   };
   const may = mayTurnOn(v);
   return (
@@ -143,30 +143,32 @@ export function PartsRow(props: {
     >
       <span class="ip-name">{props.title ?? v.title ?? v.plugin}</span>
       <span class="ip-parts">
-        {row.cells.map((cell) => (
-          <label class={`ip-part is-${cell.state}`} key={cell.part} title={cell.reason}>
-            <input
-              type="checkbox"
-              data-part={cell.part}
-              checked={cell.state === "on"}
-              disabled={busy || (!may && cell.state !== "on")}
-              onChange={() => toggle(cell)}
-            />
-            {cell.label}
-          </label>
-        ))}
+        {row.cells
+          .filter((cell) => cell.elsewhere !== true)
+          .map((cell) => (
+            <label class={`ip-part is-${cell.state}`} key={cell.part} title={cell.reason}>
+              <input
+                type="checkbox"
+                data-part={cell.part}
+                checked={cell.state === "on"}
+                disabled={busy || (!may && cell.state !== "on")}
+                onChange={() => toggle(cell)}
+              />
+              {cell.label}
+            </label>
+          ))}
       </span>
       <span class="ip-word" data-word={row.word}>
         {row.word}
       </span>
       {!may ? <div class="ip-why">Not trusted: nothing of it runs. {props.trustLink}</div> : null}
-      {may && row.cells.some((c) => c.state === "off") ? (
+      {may && row.cells.some((c) => c.state === "off" || c.state === "partly") ? (
         <div class="ip-why">
           {row.cells
-            .filter((c) => c.state === "off")
+            .filter((c) => c.state === "off" || c.state === "partly")
             .map((c) => (
               <span key={c.part}>
-                {c.label}: {c.reason ?? "off"}{" "}
+                {c.label}: {c.reason ?? (c.state === "partly" ? "partly on" : "off")}{" "}
                 <button type="button" class="pp-link" disabled={busy} onClick={() => toggle(c)}>
                   Turn on
                 </button>
@@ -268,7 +270,7 @@ function useInstalled(plugin: string) {
 /** Where a project's parts show: its Task sources, its Connectors, its Pipelines (decision 12 of the plan). */
 function whereLinks(row: ProjectRow): [string, string][] {
   if (row.id === undefined) return [];
-  const on = new Set(row.cells.filter((c) => c.state === "on").map((c) => c.part));
+  const on = new Set(row.cells.filter((c) => c.state === "on").flatMap((c) => c.parts));
   const out: [string, string][] = [];
   if (on.has("tasks")) out.push(["Task sources →", settingsHash(row.id, "sources")]);
   if (on.has("tools")) out.push(["Connectors →", settingsHash(row.id, "connectors")]);

@@ -172,7 +172,7 @@ export type ManualStartResult =
       /** The lock is held by another start: try again. */
       retry?: true;
       /** `connectors`: the connectors the pipeline needs and cannot have, and why each (F33 of the GitHub e2e). */
-      connectors?: { name: string; status: ConnectorStatus }[];
+      connectors?: { name: string; status: ConnectorStatus | "plugin_off" }[];
     };
 
 const messageOf = (error: unknown): string =>
@@ -531,6 +531,15 @@ async function startLocked(
     }
     if (error instanceof KodelError && error.code === "CONNECTOR_UNAVAILABLE") {
       return connectorsRefusal(connectorsOfError(error), error.message);
+    }
+    if (error instanceof KodelError && error.code === "PLUGIN_UNTRUSTED") {
+      // A step of a plugin that is off in the project: the window leads to where it is turned on (G-26).
+      const plugin = error.details?.plugin;
+      return refuse(
+        "not_ready",
+        error.message,
+        typeof plugin === "string" ? { connectors: [{ name: plugin, status: "plugin_off" }] } : {},
+      );
     }
     if (error instanceof ChoiceNeeded) {
       return refuse(

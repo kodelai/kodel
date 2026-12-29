@@ -94,11 +94,13 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   node lists it among its GitHub hosts.
 - Added as a task source like any plugin, with `builtin:github` for its place: `kodel plugin add builtin:github
   --prefix GH`, or the folder `builtin:github` in the window's add form.
-- **The pull request of a run** (tools and the step `github.pr`): the same plugin served as a connector of the node,
-  `kodel connector add github --plugin builtin:github`, approved (`kodel connector approve github`) and granted to the
-  project (`kodel connector grant github`): the person's commands, or one action in the window (*Where it works* on
-  GitHub's panel, `docs/connectors.md`). Its id is kodel's own: only the folder kodel ships may take it. Then a
-  pipeline names the step:
+- **The pull request of a run** (tools and the step `github.pr`): one switch per project in the window, **Pull
+  requests** (*Where it works* on GitHub's panel, or its row in the project's settings, **Plugins**). It turns the
+  plugin's Tools, Steps and Code on and off together, so it says On only when the step would start; there is nothing
+  to approve, since the plugin comes with kodel. At a terminal: `kodel plugin enable github --parts
+  tools,steps,code`. A connector `github` added by the older way (`kodel connector add github --plugin builtin:github`,
+  approved and granted) goes into the same record, and its grant turns on the tools and the steps. Its id is kodel's
+  own: only the folder kodel ships may take it. Then a pipeline names the step:
 
   ```yaml
   - slug: pr
@@ -532,7 +534,8 @@ to the bundled GitHub plugin.
   permission turned off at the terminal shows as off) and its Version. Its header leads to where it is set up:
   **Settings** opens the node's settings, **Plugins**, at it (trust, the node's options, secrets and sign-ins), and
   **Project settings** lists the node's projects and opens the chosen project's settings, **Plugins**, at its row: a
-  box per part, the reason of a part that is off, and Turn on. A part turns on only as its settings were shown: where a
+  box per part (the bundled GitHub has one box, **Pull requests**, over its Tools, Steps and Code; its issues are a
+  task source), the reason of a part that is off, and Turn on. A part turns on only as its settings were shown: where a
   project's settings link a host other than the node's, the row shows them first. A plugin that is not trusted turns
   nothing on. **Remove** (red, in the header) removes it from the node; the bundled GitHub has none. Plugins →
   Installed lists the records ("The plugin catalog", above); a record's panel has the same header, the update the node

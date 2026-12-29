@@ -13412,6 +13412,7 @@ body:has(.ws.phone) {
   gap: 4px 12px;
 }
 .ip-part {
+  white-space: nowrap;
   display: inline-flex;
   gap: 4px;
   align-items: center;

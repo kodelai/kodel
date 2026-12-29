@@ -17,6 +17,7 @@ const WORDS: Record<string, string> = {
   not_configured: "is not on this node",
   unavailable: "does not answer",
   no_tools_match: "serves no tool the pipeline needs",
+  plugin_off: "is off in this project",
 };
 
 export const needWords = (n: ConnectorNeed): string =>
@@ -47,6 +48,9 @@ export function needsLink(
   needs: readonly ConnectorNeed[],
   project: string | undefined,
 ): { href: string; label: string } {
+  if (project !== undefined && needs.length > 0 && needs.every((n) => n.status === "plugin_off")) {
+    return { href: hashOf({ kind: "settings", project, section: "plugins" }), label: "Plugins" };
+  }
   if (project !== undefined && needs.length > 0 && needs.every((n) => n.status === "not_granted")) {
     return {
       href: hashOf({ kind: "settings", project, section: "connectors" }),

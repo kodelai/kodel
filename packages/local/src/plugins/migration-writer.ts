@@ -6,7 +6,8 @@
  * again when one changed. What it writes:
  *
  * - the record of each plugin that has none; for a plugin that has one, only the projects whose old line appeared
- *   since (an older kodel wrote it), each part on only where the old trust is of the record's code;
+ *   since (an older kodel wrote it), each part on only where the old trust is of the record's code, and the connector
+ *   of its code the person approved since, while the record serves no tools (G-26);
  * - the catalog without the connectors the records took in, as version 2;
  * - the settings of the projects it took something out of, as version 4.
  *
@@ -228,7 +229,13 @@ async function planOf(
     }
     for (const project of Object.keys(m.lines)) projects.add(project);
     const joined = joinedProjects(record, m, seen);
-    if (joined !== undefined && pluginRecordSchema.safeParse(joined).success) records.push(joined);
+    const withTools = takenConnector(joined ?? record, m, kept, new Set(inCatalog.keys()));
+    if (withTools !== undefined && pluginRecordSchema.safeParse(withTools).success) {
+      records.push(withTools);
+      dropGrants(m.connector as string);
+    } else if (joined !== undefined && pluginRecordSchema.safeParse(joined).success) {
+      records.push(joined);
+    }
   }
   // A record written before its connector left the catalog (a write cut short): the connector leaves it now.
   for (const record of kept.values()) {
@@ -348,6 +355,59 @@ function joinedProjects(
   return {
     ...record,
     projects: Object.fromEntries(Object.entries(all).sort(([a], [b]) => (a < b ? -1 : 1))),
+  };
+}
+
+/**
+ * A record that serves no tools, given the approved connector of its own code: a connector approved after the record
+ * was made stayed in the catalog, so the window said On and a run said "not turned on" (G-26). Its grants turn on the
+ * tools (and the steps) of their projects; a part the person turned off stays off. Undefined when nothing is taken.
+ */
+function takenConnector(
+  record: PluginRecord,
+  m: MigratedPlugin,
+  kept: ReadonlyMap<string, PluginRecord>,
+  catalog: ReadonlySet<string>,
+): PluginRecord | undefined {
+  const id = m.connector;
+  if (id === undefined || !catalog.has(id)) return undefined;
+  if (Object.values(record.projects).some((p) => p.parts.tools !== undefined)) return undefined;
+  if (record.source.from !== m.record.source.from) return undefined;
+  if (
+    !record.source.from.startsWith("builtin:") &&
+    (record.trust?.hashes.tree !== m.record.trust?.hashes.tree ||
+      record.trust?.hashes.manifest !== m.record.trust?.hashes.manifest)
+  ) {
+    return undefined;
+  }
+  // The tools run with the options the connector was approved with: other ones are the person's to choose.
+  if (stableJson(record.options ?? {}) !== stableJson(m.record.options ?? {})) return undefined;
+  for (const other of kept.values()) {
+    if (other.plugin !== record.plugin && recordConnectorName(other) === id) return undefined;
+  }
+  const projects: Record<string, PluginRecordProject> = { ...record.projects };
+  for (const [project, given] of Object.entries(m.record.projects)) {
+    const { tools, steps } = given.parts;
+    if (tools === undefined) continue;
+    const here = projects[project] ?? { parts: {} };
+    projects[project] = {
+      ...here,
+      parts: {
+        ...here.parts,
+        tools,
+        ...(steps === undefined || here.parts.steps !== undefined ? {} : { steps }),
+      },
+      ...(here.config === undefined && given.config !== undefined ? { config: given.config } : {}),
+    };
+  }
+  return {
+    ...record,
+    connector: { ...(m.record.connector ?? {}), name: id },
+    projects: Object.fromEntries(Object.entries(projects).sort(([a], [b]) => (a < b ? -1 : 1))),
+    migrated: {
+      ...(record.migrated ?? { at: m.record.migrated?.at ?? new Date(0).toISOString() }),
+      from: clipMigratedFrom([...new Set([...(record.migrated?.from ?? []), `connector:${id}`])]),
+    },
   };
 }
 

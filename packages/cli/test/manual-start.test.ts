@@ -166,6 +166,22 @@ const startedEvent = (runId: string) => {
 };
 
 describe("mstart the start under the lock", () => {
+  test("g26_a_step_of_a_plugin_that_is_off_names_the_plugin", async () => {
+    const key = await seed();
+    const h = Object.assign(host(), {
+      start: async () => {
+        throw new KodelError("PLUGIN_UNTRUSTED", "github.pr is not given", undefined, {
+          plugin: "github",
+        });
+      },
+    });
+    const result = await startManual(deps(asManual(h), new FakeLauncher()), manager(key));
+    expect(result).toMatchObject({
+      status: "refused",
+      connectors: [{ name: "github", status: "plugin_off" }],
+    });
+  });
+
   test("mstart_start_needs_no_daemon", async () => {
     const key = await seed();
     const launcher = new FakeLauncher();

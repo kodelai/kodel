@@ -13,6 +13,7 @@ import {
   KodelError,
 } from "@kodel-ai/pipeline-core";
 import { readRegistry } from "../node/registry-file";
+import { InstalledPlugins } from "../plugins/installed-store";
 import type { PluginRunResolver } from "../plugins/run-context";
 import type { SidecarSession } from "../plugins/sidecar";
 import { PluginStore } from "../plugins/store";
@@ -101,7 +102,20 @@ export async function grantConnector(
   const problem = connectorIdProblem(id);
   if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
   // A plugin's tools are turned on in a project by its record's `tools` part (TASK-Y5R7): a grant of its name is that.
-  const record = await recordNamed(place.store.base, id);
+  let record = await recordNamed(place.store.base, id);
+  if (record === undefined) {
+    // An approved connector of a plugin that has its record already goes into it first: a run reads the record (G-26).
+    const entry = (await place.store.readCatalog()).connectors[id];
+    const from = entry?.transport.kind === "plugin" ? entry.transport.from : undefined;
+    const recorded =
+      from !== undefined &&
+      (await new InstalledPlugins(place.store.base).list()).some((r) => r.source.from === from);
+    if (recorded) {
+      const { writeMigration } = await import("../plugins/migration-writer");
+      await writeMigration(place.store.base, { by });
+      record = await recordNamed(place.store.base, id);
+    }
+  }
   if (record !== undefined) {
     const { grantRecordTools } = await import("../plugins/installed-admin");
     await grantRecordTools(place.base, record.plugin, pluginPlaceOf(place), grant.tools, by);

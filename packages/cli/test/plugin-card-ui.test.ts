@@ -117,11 +117,11 @@ describe("y5r7 the plugin's card", () => {
   test("y5r7_card_project_settings_menu_lists_the_nodes_projects", () => {
     expect(projectMenu(record(), "kodel")).toEqual([
       { id: "app", name: "app", on: "off" },
-      { id: "kodel", name: "kodel", on: "Tasks, Code" },
+      { id: "kodel", name: "kodel", on: "Tasks" },
     ]);
     // An older node keeps no record: the menu has the project at hand only.
     expect(projectMenu(null, "kodel")).toEqual([{ id: "kodel", name: "kodel", on: "" }]);
-    expect(projectRowOf(record(), "app")?.word).toBe("Not used");
+    expect(projectRowOf(record(), "app")?.word).toBe("Off");
     expect(projectRowOf(record(), "nope")).toBeUndefined();
   });
 
