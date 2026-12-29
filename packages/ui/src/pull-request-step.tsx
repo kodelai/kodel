@@ -35,13 +35,16 @@ export function PullRequestStep(props: { project: string }) {
   if (having.length > 0) {
     return (
       <p class="pp-prstep" id="pp-pr-step">
-        In{" "}
-        {having.map((p, i) => (
-          <span key={p.name}>
-            {i > 0 ? ", " : ""}
-            <a href={pipelineHash(project, p.name)}>{p.name}</a>
-          </span>
-        ))}
+        {/* One item of the flex row: its gap stays out of the list. */}
+        <span>
+          In{" "}
+          {having.map((p, i) => (
+            <span key={p.name}>
+              {i > 0 ? ", " : ""}
+              <a href={pipelineHash(project, p.name)}>{p.name}</a>
+            </span>
+          ))}
+        </span>
       </p>
     );
   }

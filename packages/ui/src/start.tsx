@@ -135,6 +135,7 @@ export function useStart(
       });
   };
   const link = needs === undefined ? undefined : needsLink(needs, project);
+  const fixHere = project !== undefined && needs?.every((n) => n.name === "github") === true;
   const sheet = needs ? (
     <Modal
       usage="task_start_blocked"
@@ -145,18 +146,21 @@ export function useStart(
           <button type="button" class="btn" onClick={() => setNeeds(undefined)}>
             Close
           </button>
-          <a
-            class="btn primary"
-            id="ws-start-connectors"
-            href={link?.href}
-            onClick={() => setNeeds(undefined)}
-          >
-            {link?.label}
-          </a>
+          {/* What is fixed in the sheet itself needs no way to another screen. */}
+          {fixHere ? null : (
+            <a
+              class="btn primary"
+              id="ws-start-connectors"
+              href={link?.href}
+              onClick={() => setNeeds(undefined)}
+            >
+              {link?.label}
+            </a>
+          )}
         </>
       }
     >
-      {project !== undefined && needs.every((n) => n.name === "github") ? (
+      {fixHere && project !== undefined ? (
         <FixGithub
           project={project}
           signIn={needs.some(isGithubSignIn)}

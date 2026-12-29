@@ -4928,6 +4928,9 @@ body:has(.ws) {
 .ws-gh-sign p {
   margin: 0;
 }
+.ws-gh-sign > .ws-faint {
+  color: var(--ws-muted);
+}
 .ws-gh-coderow {
   display: flex;
   flex-wrap: wrap;
@@ -8098,22 +8101,38 @@ button.tf-art:hover {
   background: var(--ws-sunk);
 }
 .pl-ends {
-  margin: 10px 0 0;
-  font-size: 12.5px;
+  margin: -10px 24px 16px;
+  color: var(--ws-muted);
 }
 .uc-ends {
   margin: 8px 0 0;
 }
+/* What the decision leads to is read before it: not a faint note. */
+.uc-ends,
+#tf-gate-ends {
+  color: var(--ws-ink);
+}
+/* The template and its sign-in are one card: the button is its upper part. */
 .pl-tplbox {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  overflow: clip;
 }
 .pl-tplbox .pl-tpl {
   flex: 1;
+  border: 0;
+  border-radius: 9px;
+}
+.pl-tplbox .pl-tpl:focus-visible {
+  outline-offset: -2px;
 }
 .pl-tplbox .ws-gh-sign {
-  padding: 0 12px 4px;
+  padding: 0 12px 12px;
+}
+.pl-tplbox .ws-gh-sign > .ws-faint {
+  font-size: 12.5px;
 }
 .pl-tends {
   font-size: 12.5px;

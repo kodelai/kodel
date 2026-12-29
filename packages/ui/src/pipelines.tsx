@@ -750,7 +750,7 @@ export function PipelineScreen(props: {
                   bad={bad}
                   onSelect={select}
                 />
-                <p class="ws-faint pl-ends" id="pl-ends">
+                <p class="pl-ends" id="pl-ends">
                   {pipelineEnds(spec)}
                 </p>
               </div>
