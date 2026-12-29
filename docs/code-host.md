@@ -8,6 +8,13 @@ plugin bundled with kodel, with the node's GitHub sign-in (`docs/daemon.md`, "Co
 
 `examples/pipelines/github.yaml` is a whole pipeline; `pipeline_docs` (topic `code-host`) is what an agent reads.
 
+In the window a new pipeline starts from the template **pull-request** (first where the repository is on GitHub): plan,
+your approval, implement, test, review, `pr`, `ci`, your final look. It ends at the open pull request and merges nothing.
+
+A start of a pipeline with such a step is refused before a run is made while the node is not signed in to GitHub, or the
+project's code host is off (`CONNECTOR_UNAVAILABLE`, `needs_auth` or `plugin_off`); the window offers the sign-in there,
+and the daemon starts none of its tasks until then.
+
 ## Which repository, which host
 
 A step works on the `origin` remote of the run's worktree. The node asks `git remote get-url origin` at each step,

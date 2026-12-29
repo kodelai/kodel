@@ -26,8 +26,14 @@ const UNTRUSTED = new Set(["untrusted", "plugin_untrusted"]);
 /** What a plugin's one record says: mended in the project's Plugins. */
 const OF_PLUGINS = new Set(["plugin_off", "plugin_untrusted"]);
 
+/** GitHub's own sign-in of the node, which a person connects in place (G-01). */
+export const isGithubSignIn = (n: ConnectorNeed): boolean =>
+  n.name === "github" && n.status === "needs_auth";
+
 export const needWords = (n: ConnectorNeed): string =>
-  `${n.name} ${WORDS[n.status] ?? "is not available"}`;
+  isGithubSignIn(n)
+    ? "GitHub is not connected"
+    : `${n.name} ${WORDS[n.status] ?? "is not available"}`;
 
 /** One line for a lane or a title: the one connector, or how many. */
 export function needsShort(needs: readonly ConnectorNeed[]): string {
@@ -54,6 +60,9 @@ export function needsLink(
   needs: readonly ConnectorNeed[],
   project: string | undefined,
 ): { href: string; label: string } {
+  if (needs.length > 0 && needs.every(isGithubSignIn)) {
+    return { href: hashOf({ kind: "readiness", section: "github" }), label: "Connect GitHub" };
+  }
   if (project !== undefined && needs.length > 0 && needs.every((n) => OF_PLUGINS.has(n.status))) {
     return {
       href: hashOf({ kind: "settings", project, section: "plugins" }),

@@ -20,6 +20,7 @@ import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
+import { ConnectGithub, signedInTo, useGithub, useGithubRepo } from "./github-connect";
 import type { NodeData } from "./node-data";
 import { ChangesList, DiffBox, plural } from "./pipeline-parts";
 import {
@@ -51,11 +52,12 @@ import {
   layoutPipeline,
   lineDiff,
   PIPELINE_NAME,
+  type PipelineTemplate,
   placeText,
   renamed,
   shortDuration,
   stageBands,
-  TEMPLATES,
+  templatesFor,
   workOf,
 } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -1456,6 +1458,7 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
   const [project, setProject] = useState(props.project ?? data.project ?? projects[0] ?? "");
   const [list, setList] = useState<PipelineListView | undefined>();
   const [name, setName] = useState("");
+  const repo = useGithubRepo(project);
   useEffect(() => {
     if (project === "") return;
     let live = true;
@@ -1581,18 +1584,14 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
           </div>
           <h2 class="pl-h">Or start from a template</h2>
           <div class="pl-tpls">
-            {TEMPLATES.map((t) => (
-              <button
+            {templatesFor(typeof repo === "string").map((t) => (
+              <TemplateCard
                 key={t.name}
-                type="button"
-                class="pl-tpl"
-                data-template={t.name}
+                template={t}
+                onGithub={repo}
                 disabled={problem !== undefined}
-                onClick={() => begin(t.yaml, t.name)}
-              >
-                <span class="pl-tname">{t.title}</span>
-                <span class="pl-tdesc ws-faint">{t.text}</span>
-              </button>
+                onPick={() => begin(t.yaml, t.name)}
+              />
             ))}
           </div>
           {(list?.pipelines ?? []).length > 0 ? (
@@ -1622,6 +1621,39 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** A template: what it does, how it ends, and for one that opens a pull request the sign-in it needs (G-01). */
+function TemplateCard(props: {
+  template: PipelineTemplate;
+  /** The project's repository on GitHub; `null` when it has none, undefined until the node has said. */
+  onGithub: string | null | undefined;
+  disabled: boolean;
+  onPick: () => void;
+}) {
+  const { template: t, onGithub } = props;
+  const [github, setGithub] = useGithub(t.github === true && typeof onGithub === "string");
+  return (
+    <div class="pl-tplbox">
+      <button
+        type="button"
+        class="pl-tpl"
+        data-template={t.name}
+        disabled={props.disabled}
+        onClick={props.onPick}
+      >
+        <span class="pl-tname">{t.title}</span>
+        <span class="pl-tdesc ws-faint">{t.text}</span>
+        <span class="pl-tends">{t.ends}</span>
+        {t.github === true && onGithub === null ? (
+          <span class="pl-tdesc ws-faint">Needs a repository on GitHub</span>
+        ) : null}
+      </button>
+      {github !== undefined && !signedInTo(github) ? (
+        <ConnectGithub github={github} onChange={setGithub} intro="GitHub is not connected." />
+      ) : null}
     </div>
   );
 }

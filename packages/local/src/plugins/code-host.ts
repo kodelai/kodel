@@ -11,6 +11,7 @@ import {
   type CallOptions,
   CODE_CONTRACT,
   type CodeHost,
+  type ConnectorAccess,
   KodelError,
   type MergeMethod,
   type MergeResult,
@@ -37,6 +38,7 @@ import {
   parseFrom,
   parseManifest,
 } from "@kodel-ai/pipeline-core/plugins";
+import { githubSignInState, readGitHubCredential } from "../github-credential";
 import { projectBoundRepos } from "../project-remote";
 import { projectHome, readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
@@ -384,4 +386,41 @@ export async function openCodeHost(o: OpenCodeHostOptions): Promise<OpenedCodeHo
     return pluginCodeHost({ ...common, id: "github", entry: BUNDLED_GITHUB_ENTRY });
   }
   return undefined;
+}
+
+/**
+ * Why the steps of the code host (`pr`, `ci`, `merge`) could not do their work in this project now, as a start asks
+ * before a run is made (G-01): the plugin that serves the remote is off here, or the node is not signed in to GitHub.
+ * Undefined when they could, and when it cannot be told: a remote nothing serves is the step's own refusal.
+ */
+export async function codeHostNeed(o: {
+  base: string;
+  projectRoot: string;
+  remoteUrl: string;
+  env?: Record<string, string | undefined>;
+  now?: () => number;
+}): Promise<ConnectorAccess | undefined> {
+  const remote = parseRemoteUrl(o.remoteUrl);
+  if (!remote) return undefined;
+  const need = (name: string, status: ConnectorAccess["status"]): ConnectorAccess => ({
+    name,
+    kind: "plugin",
+    required: true,
+    status,
+    tools: [],
+  });
+  const store = new PluginStore(o.base);
+  const home = await projectHome(o.projectRoot, o.env ?? process.env);
+  for (const view of await pluginPartsOf(o.base, home, { store })) {
+    if (view.part !== "code" || !view.codeHosts.includes(remote.host)) continue;
+    if (view.problem !== undefined) return undefined;
+    if (!view.state.on && !view.fromLine) return need(view.plugin, "plugin_off");
+    // Another plugin than the bundled one keeps its own sign-in.
+    if (view.entry.from !== BUNDLED_CODE_HOST) return undefined;
+    break;
+  }
+  if (remote.host !== "github.com") return undefined;
+  const kept = await readGitHubCredential(o.base).catch(() => undefined);
+  const signedIn = kept !== undefined && githubSignInState(kept, (o.now ?? Date.now)()) === "ok";
+  return signedIn ? undefined : need("github", "needs_auth");
 }

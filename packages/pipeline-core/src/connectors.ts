@@ -86,6 +86,7 @@ export const CONNECTOR_STATUSES = [
   "needs_auth",
   "unavailable",
   "no_tools_match",
+  "plugin_off",
 ] as const;
 export type ConnectorStatus = (typeof CONNECTOR_STATUSES)[number];
 
@@ -129,6 +130,7 @@ const STATUS_WORDS: Record<Exclude<ConnectorStatus, "available">, string> = {
   needs_auth: "needs a sign-in",
   unavailable: "does not answer",
   no_tools_match: "has no approved and granted tool that the pipeline's tools match",
+  plugin_off: "is off in this project",
 };
 
 /** One line for the person or the agent: `github is not granted to this project (…)`. */

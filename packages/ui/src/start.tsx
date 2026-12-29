@@ -19,8 +19,16 @@ import type {
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agentChanged } from "./agent-events";
-import { type ConnectorNeed, needsLink, needsLong, needsShort } from "./connector-needs";
+import {
+  type ConnectorNeed,
+  isGithubSignIn,
+  needsLink,
+  needsLong,
+  needsShort,
+} from "./connector-needs";
 import { useClient } from "./context";
+import { ConnectGithub, signedInTo, useGithub } from "./github-connect";
+import { TurnOnGithub } from "./pipeline-step-form";
 import { startId, startsInHand } from "./start-model";
 import { type StartAsk, StartSheet } from "./tasks";
 import { Modal } from "./ui";
@@ -148,7 +156,18 @@ export function useStart(
         </>
       }
     >
-      <p>{needsLong(needs)}</p>
+      {project !== undefined && needs.every((n) => n.name === "github") ? (
+        <FixGithub
+          project={project}
+          signIn={needs.some(isGithubSignIn)}
+          onFixed={() => {
+            setNeeds(undefined);
+            start();
+          }}
+        />
+      ) : (
+        <p>{needsLong(needs)}</p>
+      )}
     </Modal>
   ) : ask ? (
     <StartSheet
@@ -165,6 +184,23 @@ export function useStart(
     />
   ) : null;
   return { start, busy, starting: busy && !asks, sheet };
+}
+
+/** What a pipeline that opens a pull request lacks of GitHub, fixed where the start was refused; then it starts. */
+function FixGithub(props: { project: string; signIn: boolean; onFixed: () => void }) {
+  const [github, setGithub] = useGithub(props.signIn);
+  if (!props.signIn)
+    return <TurnOnGithub project={props.project} id="ws-start-github-on" onDone={props.onFixed} />;
+  return github === undefined ? null : (
+    <ConnectGithub
+      github={github}
+      onChange={(g) => {
+        setGithub(g);
+        if (signedInTo(g)) props.onFixed();
+      }}
+      intro="Its pipeline opens a pull request."
+    />
+  );
 }
 
 /** The Start button of a task (on a card of the board, in a task's window). */
