@@ -17,6 +17,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:net";
@@ -983,6 +984,44 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
     } finally {
       spawnSync("launchctl", ["remove", label], { stdio: "ignore" });
     }
+  });
+
+  real("g02_npm_test_finds_its_shell_behind_a_linked_folder_of_path", () => {
+    // As sdkman lays its tools out: `PATH` starts with `…/java/current/bin`, and `current` is a link in the home.
+    const java = join(w.home, "sdk", "java");
+    mkdirSync(join(java, "21", "bin"), { recursive: true });
+    writeFileSync(join(java, "secret.txt"), w.canary.other);
+    symlinkSync("21", join(java, "current"));
+    writeFileSync(
+      join(w.ws, "package.json"),
+      JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "echo TEST_RAN" } }),
+    );
+    const env = { PATH: `${join(java, "current", "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+    if (!backend.ok) throw new Error("unreachable");
+    const sandbox = new DiskSandbox({
+      stateBase: w.state,
+      homeDir: w.home,
+      backend,
+      pathEnv: env.PATH,
+    });
+    const run = (script: string) => {
+      const s = sandbox.wrap({ argv: ["/bin/sh", "-c", script], cwd: w.ws, env, area: w.ws });
+      return spawnSync(s.argv[0] as string, s.argv.slice(1), {
+        cwd: s.cwd,
+        env: s.env,
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+    };
+    const r = run("npm test");
+    expect({ status: r.status, ran: r.stdout.includes("TEST_RAN") }).toEqual({
+      status: 0,
+      ran: true,
+    });
+    // Passing the link opens nothing beside it.
+    expect(run(`cat '${java}/current/../secret.txt' '${java}/secret.txt'`).stdout).toBe("");
+    // (On Linux the mounts show the names of the opened folders, never their neighbours.)
+    expect(run(`ls '${java}'`).stdout).not.toContain("secret.txt");
   });
 
   real("m4ca_home_is_private_and_the_env_says_so", () => {

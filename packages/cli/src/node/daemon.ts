@@ -140,7 +140,14 @@ export interface NodeAutostartView {
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
   counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
-  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
+  autostart?: {
+    enabled: boolean;
+    size: number;
+    min: number;
+    hold_new: boolean;
+    /** The source a new task goes to has its autostart off, or by labels a new task has none of. */
+    new_off?: true;
+  };
 }
 
 export interface NodeProjectView {

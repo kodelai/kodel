@@ -166,6 +166,28 @@ const startedEvent = (runId: string) => {
 };
 
 describe("mstart the start under the lock", () => {
+  test("g26_a_step_of_a_plugin_that_is_not_given_names_the_plugin_and_its_need", async () => {
+    const key = await seed();
+    const refused = async (need?: string) => {
+      const h = Object.assign(host(), {
+        start: async () => {
+          throw new KodelError("PLUGIN_UNTRUSTED", "github.pr is not given", undefined, {
+            plugin: "github",
+            need,
+          });
+        },
+      });
+      const result = await startManual(deps(asManual(h), new FakeLauncher()), manager(key));
+      return result.status === "refused" ? result.connectors : undefined;
+    };
+    expect(await refused("plugin_off")).toEqual([{ name: "github", status: "plugin_off" }]);
+    // Changed since it was trusted: it is on, and "off" would lead the person nowhere.
+    expect(await refused("plugin_untrusted")).toEqual([
+      { name: "github", status: "plugin_untrusted" },
+    ]);
+    expect(await refused()).toEqual([{ name: "github", status: "plugin_untrusted" }]);
+  });
+
   test("mstart_start_needs_no_daemon", async () => {
     const key = await seed();
     const launcher = new FakeLauncher();

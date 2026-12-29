@@ -5407,15 +5407,13 @@ body:has(.ws) {
 .ws-tn .ws-seg {
   justify-self: start;
 }
-.ws-tn-note {
-  font-size: 11.5px;
-}
 .ws-tn-btns {
   display: flex;
   gap: 8px;
 }
 .ws-tn .ws-ap-acts {
   align-items: center;
+  justify-content: flex-end;
 }
 
 /* The task screen of a run (task-feed.tsx): one feed of cards in the centre; the run's panel is a window. */
@@ -5753,6 +5751,10 @@ body:has(.ws) {
 .tf-st.approved {
   background: var(--tf-done-soft);
   color: var(--ws-done);
+}
+.tf-st.accepted {
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
 }
 .tf-st.running {
   background: var(--ws-run-soft);
@@ -12958,6 +12960,30 @@ body:has(.ws.phone) {
   text-decoration: none;
 }
 
+/* A column with no card says why, on the cards' edge and with no box: the lanes keep their height. */
+.ws-col-none {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: 0;
+  padding: 4px 12px;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ws-list .ws-col-none {
+  padding-inline: 2px;
+}
+#ws-tn-start,
+.tf-none {
+  color: var(--ws-muted);
+}
+/* A target of 24px that takes no more room than the line. */
+.ws-col-none .ws-lane-link {
+  margin: -4px -4px;
+  padding: 4px;
+}
+
 /* The Queue's controls in the lanes (TASK-NBWQ). */
 .ws-lane-sw {
   display: inline-flex;
@@ -13410,12 +13436,13 @@ body:has(.ws.phone) {
   gap: 4px 12px;
 }
 .ip-part {
+  white-space: nowrap;
   display: inline-flex;
   gap: 4px;
   align-items: center;
   font-size: 12.5px;
 }
-.ip-part.is-off {
+.ip-part.is-why {
   color: var(--ws-wait);
 }
 .ip-word {

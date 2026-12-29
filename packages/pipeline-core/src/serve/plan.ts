@@ -245,6 +245,8 @@ export interface ServeInput {
    * candidate, as before the Queue. A Queue that cannot be read starts nothing.
    */
   queue?: { record: QueueRecord } | { unreadable: string };
+  /** Tasks whose start a person is being asked about now ("Start?" is open): nothing else starts them meanwhile. */
+  asked?: readonly string[];
   /**
    * A person said to start past the engine's limit at this time: a limit met at or before it holds nothing. Without
    * it, the Queue's record says it (`limits_passed_at`).
@@ -1179,6 +1181,7 @@ export function planServe(input: ServeInput): ServePlan {
     const pool = input.queue === undefined ? input.tasks.list : members.map((m) => m.task);
     for (const task of pool) {
       if (task.source !== undefined && heldSources.has(task.source)) continue;
+      if (input.asked?.includes(task.key)) continue;
       if (input.queue === undefined && !autostartAdmits(autostartOf(input.autostart, task), task)) {
         continue;
       }

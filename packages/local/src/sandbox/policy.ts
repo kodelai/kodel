@@ -237,6 +237,8 @@ export interface DiskPolicyInput {
   writePaths?: readonly string[];
   /** Folders of programs the process runs (the engine, the toolchains on `PATH`): read only. */
   programPaths?: readonly string[];
+  /** Links on the way to those folders (macOS), each by its own path: passed through, never read into. */
+  programLinks?: readonly string[];
   /** Folders of the state base one start reads: a sidecar's install, only inside `plugins/install`. */
   installPaths?: readonly string[];
   /** Paths inside the opened folders that stay read-only (`.git/hooks` and `.git/config` of a main checkout). */
@@ -265,7 +267,10 @@ export interface DiskPolicy {
    * entry itself (`literal`); bubblewrap and docker mount each on itself, and a mount point cannot be renamed.
    */
   fixed: string[];
-  /** The parents of the opened folders: metadata only (`getcwd`, `realpath`), no listing. */
+  /**
+   * The parents of the opened folders and the links on the way to a program: metadata only (`getcwd`, `realpath`), no
+   * listing.
+   */
   ancestors: string[];
   /**
    * The direct parents of the area and of the private home: their listing is open (names, not contents). Real tools
@@ -378,7 +383,10 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
     ]),
   ].filter((p) => !allowReadWrite.includes(p));
   const opened = [...allowReadWrite, ...allowRead];
-  const ancestors = [...new Set(opened.flatMap(ancestorsOf))].filter((p) => !opened.includes(p));
+  const links = (input.programLinks ?? []).map((p) => assertSafePath(p, "program link"));
+  const ancestors = [
+    ...new Set([...opened.flatMap(ancestorsOf), ...links.flatMap((p) => [...ancestorsOf(p), p])]),
+  ].filter((p) => !opened.includes(p));
   const listable =
     input.platform === "darwin" ? [...new Set([dirname(area), dirname(privateHome)])] : [];
   const readOnly = readOnlyPaths(input.platform, [

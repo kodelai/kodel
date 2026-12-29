@@ -19,8 +19,15 @@ import {
   type PluginFocus,
   takeFocus,
 } from "./installed";
-import { installedBadge, installedSource, projectRowOf, projectRows } from "./installed-model";
+import {
+  installedBadge,
+  installedSource,
+  projectRowOf,
+  projectRows,
+  switchGithub,
+} from "./installed-model";
 import { openPluginWindow, PluginAuth, PluginNodeSettings } from "./plugin-screen";
+import { CONNECTORS_CHANGED_EVENT, GITHUB_CONNECTOR } from "./plugin-screen-model";
 import { nodeSettingsHash, pluginsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -236,6 +243,55 @@ export function NodePluginsSection() {
   );
 }
 
+/** The GitHub that comes with kodel while the node has no record of it: its row, with its one switch off (G-26). */
+function GithubOffer(props: { project: string }) {
+  const api = useClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const turnOn = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await switchGithub(api, props.project, true);
+      changed(GITHUB_CONNECTOR);
+      window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="ip-row" data-plugin={GITHUB_CONNECTOR} data-project={props.project}>
+      <span class="ip-name">
+        <button
+          type="button"
+          class="pp-link ip-open"
+          onClick={() => openPluginWindow(props.project, GITHUB_CONNECTOR)}
+        >
+          GitHub
+        </button>
+      </span>
+      <span class="ip-parts">
+        <label class="ip-part">
+          <input
+            type="checkbox"
+            data-part="tools"
+            checked={false}
+            disabled={busy}
+            onChange={() => void turnOn()}
+          />
+          Pull requests
+        </label>
+      </span>
+      <span class="ip-word" data-word="Off">
+        Off
+      </span>
+      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+    </div>
+  );
+}
+
 /** A project's settings, Plugins: every plugin installed on the node and the parts it has in this project. */
 export function ProjectPluginsSection(props: { project: string }) {
   const { list, error, put } = useRecords();
@@ -258,9 +314,15 @@ export function ProjectPluginsSection(props: { project: string }) {
       </div>
       {error !== undefined ? <p class="ws-bad">{error}</p> : null}
       {list === undefined && error === undefined ? <p class="ws-faint">Reading…</p> : null}
+      {list !== undefined && !(list ?? []).some((v) => v.plugin === GITHUB_CONNECTOR) ? (
+        <div class="ip-rows">
+          <GithubOffer project={project} />
+        </div>
+      ) : null}
       {list === null || list?.length === 0 ? (
         <p class="ws-faint">
-          No plugin is installed on this node. <a href={pluginsHash("browse")}>Browse plugins</a>
+          No other plugin is installed on this node.{" "}
+          <a href={pluginsHash("browse")}>Browse plugins</a>
         </p>
       ) : null}
       <div class="ip-rows" id="pp-projects-rows">

@@ -11,9 +11,7 @@
  * fields out.
  */
 import type {
-  ConnectorProbeView,
   InstalledPluginView,
-  NodeConnectorView,
   PluginAuthView,
   PluginDoctorEntryView,
   PluginOptionsSchema,
@@ -22,13 +20,11 @@ import type {
   PluginSignInView,
   PluginUpdateView,
   PluginView,
-  ProjectConnectorView,
 } from "@kodel-ai/node-client";
 import { ApiError } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
-import { pluginMayDo } from "./connectors-model";
 import { useClient } from "./context";
 import {
   focusPlugin,
@@ -36,7 +32,14 @@ import {
   changed as installedChanged,
   openInstalledWindow,
 } from "./installed";
-import { installedSource, projectMenu } from "./installed-model";
+import {
+  installedSource,
+  isBundledGithub,
+  mayTurnOn,
+  ownSettingsText,
+  projectMenu,
+  switchGithub,
+} from "./installed-model";
 import { Picker } from "./picker";
 import {
   allowedKeys,
@@ -45,7 +48,6 @@ import {
   dayWords,
   features,
   fieldLabel,
-  finishTools,
   flowEnd,
   GITHUB_CONNECTOR,
   type MainAction,
@@ -57,17 +59,13 @@ import {
   pluginSource,
   pluginState,
   pluginTitle,
-  prepareTools,
   scopeWords,
   secretWords,
   signInButton,
   signInWords,
-  toolsState,
-  turnOffTools,
   updateLabel,
   verificationLink,
   versionsWay,
-  type WhereAction,
   whereItWorks,
   whoWords,
 } from "./plugin-screen-model";
@@ -289,6 +287,15 @@ export function PluginPanel(props: { project: string; plugin: string }) {
           }
           removeWords={`Remove ${record.title ?? record.plugin} from Kodel? It stops in every project; their tasks stay in the tracker.`}
         />
+        {/* First, as before there is a record: the switch stays where it was clicked. */}
+        {isBundledGithub(record) ? (
+          <WhereItWorks
+            project={project}
+            source={undefined}
+            record={record}
+            onChanged={() => changed(project, "panel")}
+          />
+        ) : null}
         <Description id={record.plugin} summary={record.summary} />
         <Permissions p={record} />
       </div>
@@ -307,6 +314,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         <WhereItWorks
           project={project}
           source={undefined}
+          record={record}
           onChanged={() => changed(project, "panel")}
         />
       </div>
@@ -466,20 +474,21 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         />
       ) : null}
 
+      {builtin ? (
+        <WhereItWorks
+          project={project}
+          source={source ?? p.source}
+          record={record}
+          onChanged={() => changed(project, "panel")}
+        />
+      ) : null}
+
       <Description id={p.id} summary={p.summary} />
 
       <Permissions p={p} />
 
       {record === null ? (
         <ProjectScopedSettings project={project} p={p} busy={busy} act={act} />
-      ) : null}
-
-      {builtin && record === null ? (
-        <WhereItWorks
-          project={project}
-          source={source ?? p.source}
-          onChanged={() => changed(project, "panel")}
-        />
       ) : null}
 
       <Versions
@@ -1534,168 +1543,75 @@ function Versions(props: {
 // ── where it works (F38) ─────────────────────────────────────────────────────────
 
 /**
- * The bundled GitHub's two places in the project: its issues as a task source, and its tools and steps as a
- * connector of the node granted to the project. Each is turned on here; approving the connector shows first what
- * its code may do, as Node → Connectors does.
+ * The bundled GitHub in the project: its issues, a task source, and its pull requests, one switch over its tools, its
+ * steps and its code host (G-26). Both read the node's record, as the project's Plugins and Connectors do.
  */
-function WhereItWorks(props: { project: string; source: string | undefined; onChanged(): void }) {
+function WhereItWorks(props: {
+  project: string;
+  source: string | undefined;
+  record: InstalledPluginView | null | undefined;
+  onChanged(): void;
+}) {
   const api = useClient();
-  const { project } = props;
-  const [node, setNode] = useState<NodeConnectorView[] | undefined>(undefined);
-  const [granted, setGranted] = useState<ProjectConnectorView[]>([]);
+  const { project, record } = props;
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState<{ id: string; probe: ConnectorProbeView } | undefined>(
-    undefined,
-  );
-  const load = async () => {
-    const [list, of] = await Promise.all([api.connectors(), api.projectConnectors(project)]);
-    setNode(list);
-    setGranted(of);
-  };
-  useEffect(() => {
-    setNode(undefined);
-    setReview(undefined);
-    load().catch((e) => setError(messageOf(e)));
-  }, [project]);
-  // A grant, a revoke or an approval made in the Connectors screens.
-  useEffect(() => {
-    const onChanged = () => void load().catch(() => undefined);
-    window.addEventListener(CONNECTORS_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, onChanged);
-  }, [project]);
-  const run = async (work: () => Promise<void>) => {
+  const turn = async (on: boolean) => {
     setBusy(true);
     setError(undefined);
     try {
-      await work();
-      await load();
-      props.onChanged();
+      await switchGithub(
+        api,
+        project,
+        on,
+        (row) => globalThis.confirm?.(`Turn on in ${row.name}?\n${ownSettingsText(row)}`) ?? true,
+      );
     } catch (e) {
       setError(messageOf(e));
-      await load().catch(() => undefined);
     } finally {
       setBusy(false);
+      installedChanged(GITHUB_CONNECTOR);
+      window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
+      props.onChanged();
     }
   };
-  const tools = node === undefined ? undefined : toolsState(node, granted);
-  const rows = whereItWorks(props.source, tools ?? { kind: "none" });
-  const onAction = (a: WhereAction) => {
-    if (a.kind === "add_source") addGithubSource(project);
-    else if (a.kind === "tools_off" && tools !== undefined && tools.kind === "granted") {
-      const id = tools.id;
-      void run(() => turnOffTools(api, project, id).then(() => undefined));
-    } else if (a.kind === "tools_on" && tools !== undefined) {
-      void run(async () => {
-        const ready = await prepareTools(api, project, tools);
-        // Approving waits for the person to read what its code may do; a granted-only step goes on at once.
-        if (ready.probe !== undefined) setReview({ id: ready.id, probe: ready.probe });
-        else await finishTools(api, project, ready.id, undefined);
-      });
-    }
-  };
+  const may = record === null || record === undefined || mayTurnOn(record);
   return (
     <Section title="Where it works" id="pp-where">
-      {rows.map((r) => (
+      {whereItWorks(props.source, record ?? null, project).map((r) => (
         <div class={`pp-line pp-where is-${r.tone}`} key={r.key} data-where={r.key}>
           <i />
           <span class="pp-lt">
             <b>{r.title}</b> <span class="pp-sub">{r.what}</span>
           </span>
           <span class="pp-where-state" data-where-state={r.key}>
-            {r.key === "tools" && node === undefined && error === undefined ? "…" : r.state}
+            {r.key === "pulls" && record === undefined ? "…" : r.state}
           </span>
           <span class="r">
-            {r.actions.map((a) =>
-              a.kind === "sources" || a.kind === "connectors" ? (
-                <a
-                  key={a.kind}
-                  href={settingsHash(project, a.kind === "sources" ? "sources" : "connectors")}
-                >
-                  {a.label}
-                </a>
-              ) : a.kind === "tools_off" ? (
-                <button
-                  key={a.kind}
-                  type="button"
-                  class="pp-link"
-                  disabled={busy}
-                  onClick={() => onAction(a)}
-                >
-                  {a.label}
-                </button>
-              ) : (
-                <button
-                  key={a.kind}
-                  type="button"
-                  class="ws-btn"
-                  id={`pp-where-${r.key}-on`}
-                  disabled={
-                    busy || (a.kind === "tools_on" && (node === undefined || review !== undefined))
-                  }
-                  onClick={() => onAction(a)}
-                >
-                  {a.label}
-                </button>
-              ),
+            {r.key === "pulls" ? (
+              <Switch
+                id="pp-where-pulls-on"
+                label={`GitHub pull requests in ${project}`}
+                checked={r.state === "On" || r.state === "Not trusted"}
+                disabled={busy || record === undefined || (!may && r.state === "Off")}
+                {...(may ? {} : { title: "Trust it in Settings first" })}
+                onChange={(on) => void turn(on)}
+              />
+            ) : props.source !== undefined ? (
+              <a href={settingsHash(project, "sources")}>Task sources →</a>
+            ) : (
+              <button
+                type="button"
+                class="ws-btn"
+                id="pp-where-tasks-on"
+                onClick={() => addGithubSource(project)}
+              >
+                Turn on
+              </button>
             )}
           </span>
         </div>
       ))}
-      {review !== undefined ? (
-        <section class="pp-box" id="pp-tools-review" aria-label="Approve GitHub's tools">
-          <h3>Turn on GitHub's tools and steps in {project}?</h3>
-          <p class="pp-lead">
-            {review.probe.tools.length} tool{review.probe.tools.length === 1 ? "" : "s"}:{" "}
-            {review.probe.tools.map((t) => t.name).join(", ")}
-          </p>
-          {review.probe.plugin !== undefined
-            ? pluginMayDo(review.probe.plugin).map((l) => (
-                <div
-                  key={l.key}
-                  class={`pp-line${l.risk === "high" ? " red" : ""}`}
-                  data-perm={l.key}
-                >
-                  <i />
-                  <span class="pp-lt">{l.text}</span>
-                </div>
-              ))
-            : null}
-          <p class="pp-lead">
-            Approving lets its code run on the node with what is listed above, for the projects it
-            is granted to. Agents of {project} get its tools and the github.pr step.
-          </p>
-          <div class="pp-actrow">
-            <button
-              type="button"
-              class="ws-btn primary pp-btnlg"
-              id="pp-tools-approve"
-              disabled={busy}
-              onClick={() => {
-                const shown = review;
-                void run(async () => {
-                  try {
-                    await finishTools(api, project, shown.id, shown.probe);
-                  } finally {
-                    // Approved, or refused (changed since it was shown): either way what was shown is gone.
-                    setReview(undefined);
-                  }
-                });
-              }}
-            >
-              Approve and turn on
-            </button>
-            <button
-              type="button"
-              class="ws-btn"
-              disabled={busy}
-              onClick={() => setReview(undefined)}
-            >
-              Cancel
-            </button>
-          </div>
-        </section>
-      ) : null}
       {error !== undefined ? (
         <p class="ws-bad" id="pp-where-error">
           {error}

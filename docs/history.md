@@ -257,7 +257,10 @@ Only the sessions of Kodel projects: a directory tree with the Kodel marker (`.k
 
 ### Claude Code
 
-Logs are in `$CLAUDE_CONFIG_DIR/projects/<folder>/<session>.jsonl` (`~/.claude` by default). The folder name is the
+Logs are in `$CLAUDE_CONFIG_DIR/projects/<folder>/<session>.jsonl` (`~/.claude` by default). A session kodel holds
+(`worker: sdk`) has its MCP server started by the holder, not by claude, so the holder tells the server the conversation
+(`CLAUDE_CODE_SESSION_ID`) and, in a sandbox, the session's private home (`KODEL_ENGINE_HOME`), where its `.claude` is; a
+store there that is a link is not read. The folder name is the
 working directory with every character that is not a letter or digit replaced by `-`; a name over 200 characters
 is cut and followed by a hash, which is not reproduced: such a folder is found by its first 200 characters.
 The agent names the folder after the directory it really works in. A project reached through a link (on macOS the

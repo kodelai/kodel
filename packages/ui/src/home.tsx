@@ -67,6 +67,7 @@ import {
   cardAct,
   cardActId,
   DispatcherLine,
+  EmptyQueue,
   LaneSwitch,
   QueueLaneControls,
   RunningLimit,
@@ -571,6 +572,10 @@ function Board(props: {
       }
     />
   );
+  const emptyQueue =
+    one !== undefined && queueView !== undefined && board.cards.queue.length === 0 ? (
+      <EmptyQueue project={one} view={queueView} onView={setQueueView} notify={data.notify} />
+    ) : null;
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -598,6 +603,7 @@ function Board(props: {
                 </>
               ) : null}
               {id === "backlog" && one !== undefined ? backlogLane : null}
+              {id === "queue" ? emptyQueue : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -716,6 +722,7 @@ function Board(props: {
                 showProject={filter.all}
               />
             ))}
+            {c.id === "queue" ? emptyQueue : null}
             {drag === undefined ? null : (
               <DropZones
                 column={c.id}

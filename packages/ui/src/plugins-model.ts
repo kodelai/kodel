@@ -224,6 +224,9 @@ export const agentMay = (policy: TaskSourcePolicy): boolean => policy === "agent
 /** The policy a switch "the agent may" sets: the agent too, or the person alone. */
 export const agentPolicy = (on: boolean): TaskSourcePolicy => (on ? "agent" : "person");
 
+/** What a tracker added from the window starts with: the agent changes nothing in it until the person allows it (G-16). */
+export const NEW_SOURCE_POLICY: TaskSourcePolicy = agentPolicy(false);
+
 /** Kodel only reads the tracker: nobody creates tasks there or moves their status through kodel. */
 export const readOnly = (create: TaskSourcePolicy, transition: TaskSourcePolicy): boolean =>
   create === "off" && transition === "off";

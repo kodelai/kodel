@@ -29,6 +29,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   type AutostartSettings,
+  addToQueue,
   applyQueueOp,
   DEFAULT_AUTOSTART_SETTINGS,
   emptyQueueRecord,
@@ -3120,6 +3121,60 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     expect((await w.task(c)).runs).toHaveLength(0);
   });
 
+  test("t44_g08_a_task_a_window_asks_about_is_started_by_nobody_else", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 1", "  max_runs: 1", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    let asked: string[] = [];
+    const w = await world({ deps: { queue, asked: () => asked } });
+    const a = await w.make("Task A", { priority: "high" });
+    asked = [a];
+    await w.daemon.cycle();
+    // "Start?" is open for the only task: Autostart leaves it in the Backlog.
+    expect(queue.record().entries).toEqual([]);
+    expect((await w.task(a)).runs).toHaveLength(0);
+    // In the Queue already when the person asks: its turn waits for the answer too.
+    asked = [];
+    queue.set(addToQueue(queue.record(), [a], { by: "person", at: 1 }));
+    asked = [a];
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(0);
+    asked = [];
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(1);
+  });
+
+  test("t44_g08_asked_about_after_the_plan_it_is_not_started_either", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 1", "  max_runs: 1", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    let asked: string[] = [];
+    let key = "";
+    const real = serveTasksOf(await openTasks());
+    const w = await world({
+      deps: {
+        queue,
+        asked: () => asked,
+        // The start reads the task again under the lock: the person pressed Start just before.
+        tasks: {
+          ...real,
+          get: async (k) => {
+            if (k === key) asked = [k];
+            return real.get(k);
+          },
+        },
+      },
+    });
+    key = await w.make("Task A", { priority: "high" });
+    asked = [];
+    await w.daemon.cycle();
+    expect(asked).toEqual([key]);
+    key = "";
+    expect((await w.task(asked[0] ?? "")).runs).toHaveLength(0);
+  });
+
   /**
    * A tracker like GitHub's (F2 of the GitHub e2e): its source is not `local`, so nothing of it starts unless the
    * node's policy says so, and the policy names a label the person put on the issue, in another case.
@@ -3141,6 +3196,7 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
       comment: real.comment.bind(real),
       priorities: real.priorities.bind(real),
       autostart: () => autostart,
+      defaultSource: () => "github",
     };
     return port;
   };
@@ -3167,6 +3223,8 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     const view = result.kind === "active" ? result.queue : undefined;
     expect(view?.why).toBeUndefined();
     expect(view?.why_not?.[other]).toBe("source off");
+    // A new task goes there with no label, so the window promises no start (G-09).
+    expect(view?.autostart?.new_off).toBe(true);
   });
 
   test("t44_ghpol_an_empty_serve_start_says_why_the_labelled_issue_does_not_start", async () => {

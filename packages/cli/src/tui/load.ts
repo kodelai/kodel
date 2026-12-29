@@ -9,6 +9,8 @@ import {
   type JournalRecord,
   KodelError,
   type NextStep,
+  overrideTargetOf,
+  type PipelineSpec,
   type Question,
   type RunState,
   runSlug,
@@ -40,6 +42,8 @@ export interface RunHandle {
   sealStatus(): Promise<"sealed" | "modified" | "unsealed" | "open">;
   inspect(): Promise<NextStep>;
   journal(): Promise<JournalRecord[]>;
+  /** The pipeline the run follows now: with it a pause says whether a failed check can be overridden. */
+  currentSpec?(state?: RunState): Promise<PipelineSpec>;
 }
 
 /** The part of the host the screens read; `LocalPipelineHost` fits it. */
@@ -329,7 +333,10 @@ async function buildSession(
     ("running" in next && next.running.pipeline_change !== undefined) ||
     ("stopped" in next && next.stopped.pipeline_change !== undefined);
   const marked = (s: Session): Session => (changeWaits ? { ...s, pipelineChange: true } : s);
-  if ("waiting" in next) return marked(fromWaiting(full, state, journal, next.waiting));
+  if ("waiting" in next) {
+    const waits = fromWaiting(full, state, journal, next.waiting);
+    return marked(await withOverrides(waits, run, state));
+  }
   // Stopped after its step and standing: it waits for the person's resume like a pause.
   if ("stopped" in next && next.stopped.standing && next.stopped.node_slug !== undefined) {
     const stood = fromWaiting(full, state, journal, {
@@ -485,6 +492,20 @@ function decisionsOf(state: RunState, w: Waiting): DecisionRef[] {
         : ref("pause", e.node_slug, undefined, e.prompt, commandOf(e.how_to_decide)),
   );
   return [first, ...others];
+}
+
+/** The pauses that hold a failed check say so: there alone an override has something to pass over (G-10). */
+async function withOverrides(s: Session, run: RunHandle, state: RunState): Promise<Session> {
+  if (!s.decisions?.some((d) => d.kind === "pause")) return s;
+  const spec = await run.currentSpec?.(state).catch(() => undefined);
+  if (spec === undefined) return s;
+  const decisions = s.decisions.map((d): DecisionRef => {
+    const pause = d.kind === "pause" ? state.pauses.find((p) => p.node === d.node) : undefined;
+    return pause !== undefined && overrideTargetOf(pause, state, spec) !== undefined
+      ? { ...d, overridable: true }
+      : d;
+  });
+  return { ...s, decisions };
 }
 
 /**

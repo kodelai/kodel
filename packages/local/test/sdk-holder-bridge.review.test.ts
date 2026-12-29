@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { decodeEvents } from "@kodel-ai/pipeline-core";
 import { FakeEngineAdapter } from "../../testkit/src/fake-engine-adapter";
 import { ChatFileStore } from "../src/chat-files";
+import { detectDiskBackend } from "../src/sandbox";
+import { canonicalPath, privateHomeFor } from "../src/sandbox/policy";
 import { type HolderInput, runHolder } from "../src/session-holder";
 import { readStatus } from "../src/session-records";
 import type {
@@ -87,6 +89,7 @@ function start(
   engine: SpyEngine,
   bridge: Bridge | undefined,
   more: Partial<NonNullable<HolderInput["sdk"]>> = {},
+  sandbox?: HolderInput["sandbox"],
 ) {
   const lines: string[] = [];
   const signals: (() => void)[] = [];
@@ -104,7 +107,7 @@ function start(
     v: 2,
     dir,
     argv: ["sleep", "600"],
-    cwd: base,
+    cwd: sandbox?.area ?? base,
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", OWN: "own-value" },
     graceMs: 30_000,
     started: Date.now(),
@@ -118,12 +121,13 @@ function start(
     },
     socket: { runDir: join(base, "run"), uid, checkoutKey: "abcdef012345", id: ID },
     timeoutMs: 60_000,
+    ...(sandbox === undefined ? {} : { sandbox }),
   };
   const done = runHolder({
     input,
     boot: (line) => lines.push(line),
     sdk: {
-      engines: { fake: () => engine },
+      engines: { fake: () => engine, claude: () => engine },
       bind,
       watchMs: 10,
       flushMs: 1,
@@ -169,6 +173,51 @@ describe("review the MCP endpoint of an sdk session", () => {
     await world.done;
     expect(bridge.closed).toBe(1);
   });
+
+  test("g14_the_server_is_told_the_conversation_of_claude_and_of_no_other_engine", async () => {
+    const told = async (more: Partial<NonNullable<HolderInput["sdk"]>>) => {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { mode: 0o700 });
+      const bridge = bridgeOf();
+      const world = start(new SpyEngine(), bridge, more);
+      await eventually(() => world.lines.includes("ready"));
+      world.signal();
+      await world.done;
+      return bridge.asked[0]?.env;
+    };
+    const fresh = await told({ engine: "claude", session: "conv-1" });
+    expect(fresh?.CLAUDE_CODE_SESSION_ID).toBe("conv-1");
+    // With no sandbox claude keeps its logs where it always does.
+    expect(fresh?.KODEL_ENGINE_HOME).toBeUndefined();
+    expect((await told({ engine: "claude", resume: "conv-0" }))?.CLAUDE_CODE_SESSION_ID).toBe(
+      "conv-0",
+    );
+    expect((await told({ session: "conv-1" }))?.CLAUDE_CODE_SESSION_ID).toBeUndefined();
+  });
+
+  test.skipIf(!detectDiskBackend().ok)(
+    "g14_the_server_of_a_sandboxed_session_is_told_where_the_engine_keeps_its_logs",
+    async () => {
+      const bridge = bridgeOf();
+      const state = join(base, "state");
+      const area = join(base, "area");
+      mkdirSync(state);
+      mkdirSync(area);
+      const world = start(
+        new SpyEngine(),
+        bridge,
+        { engine: "claude", session: "conv-1" },
+        { settings: { mode: "disk", read_paths: [], write_paths: [] }, stateBase: state, area },
+      );
+      await eventually(() => world.lines.length > 0);
+      world.signal();
+      await world.done;
+      expect(world.lines).toContain("ready");
+      expect(bridge.asked[0]?.env.KODEL_ENGINE_HOME).toBe(
+        privateHomeFor(canonicalPath(state), canonicalPath(area)),
+      );
+    },
+  );
 
   test("review_sdk_bridge_a_holder_that_cannot_serve_it_starts_no_engine", async () => {
     const engine = new SpyEngine();

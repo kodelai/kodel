@@ -112,7 +112,13 @@ const projectSchema = z.object({
       places: z.record(z.number()).optional(),
       counts: countsSchema.optional(),
       autostart: z
-        .object({ enabled: z.boolean(), size: z.number(), min: z.number(), hold_new: z.boolean() })
+        .object({
+          enabled: z.boolean(),
+          size: z.number(),
+          min: z.number(),
+          hold_new: z.boolean(),
+          new_off: z.literal(true).optional(),
+        })
         .optional(),
     })
     .optional(),
@@ -208,6 +214,7 @@ const decisionRefSchema = z.object({
   prompt: z.string(),
   command: z.string(),
   question: z.string().optional(),
+  overridable: z.literal(true).optional(),
 });
 
 /** A question a step asks the person (`OpenQuestion`, TASK-F8Y4): the agent's or the engine's. */

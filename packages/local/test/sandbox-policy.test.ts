@@ -28,6 +28,7 @@ import {
   gitAccessOf,
   packageRootOf,
   programFolders,
+  programLinks,
   quoteSbpl,
   SandboxUnavailableError,
   sandboxEnvOverrides,
@@ -418,6 +419,41 @@ describe("TASK-M4CA disk policy", () => {
     expect(folders).not.toContain("/usr/bin");
     expect(packageRootOf("/a/node_modules/@s/p/bin/x")).toBe("/a/node_modules/@s/p");
     expect(packageRootOf("/a/b/c")).toBeUndefined();
+  });
+});
+
+describe("G-02 a linked folder on PATH", () => {
+  test("g02_links_on_the_way_to_a_program_folder_are_passed_not_read", () => {
+    const f = fixture();
+    const java = join(f.home, "sdk", "java");
+    const bin = join(f.home, ".local", "bin");
+    mkdirSync(join(java, "21", "bin"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(java, "21", "bin", "java"), "");
+    symlinkSync("21", join(java, "current"));
+    symlinkSync(join(java, "current", "bin", "java"), join(bin, "java"));
+    symlinkSync("java", join(bin, "odd\nname"));
+    symlinkSync("loop", join(bin, "loop"));
+    const pathEnv = [join(java, "current", "bin"), bin, join(f.home, "none"), "rel"].join(":");
+    const links = programLinks({ pathEnv, home: f.home });
+    expect(links).toContain(join(java, "current"));
+    expect(links).toContain(join(bin, "java"));
+    expect(links.some((l) => l.includes("\n"))).toBe(false);
+    // Only links of the home: the system's own are open already.
+    expect(programLinks({ pathEnv: "/tmp:/var", home: f.home })).toEqual([]);
+    const policy = buildDiskPolicy({
+      platform: "darwin",
+      stateBase: f.base,
+      homeDir: f.home,
+      area: f.repo,
+      programLinks: links,
+    });
+    expect(policy.ancestors).toContain(join(java, "current"));
+    expect(policy.ancestors).toContain(java);
+    expect(policy.allowRead).toEqual([]);
+    const profile = buildSeatbeltProfile(policy);
+    const metadata = profile.split("\n").find((l) => l.startsWith("(allow file-read-metadata"));
+    expect(metadata).toContain(`(literal ${quoteSbpl(join(java, "current"))})`);
   });
 });
 

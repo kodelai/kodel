@@ -283,7 +283,7 @@ export function evaluateResult(
   if (!report) {
     return {
       passed: false,
-      reason: "no result was reported for this attempt",
+      reason: "the agent did not hand in its report",
       code: "MISSING_REQUIRED_RESULT",
     };
   }

@@ -180,8 +180,8 @@ the node keeps its own.
 | `person` | you: `kodel task add` / `kodel task set`, New task, the board. The agent's `task_create` goes to `default_create`, and naming this source is refused (`TASK_UNSUPPORTED`); its change of a status is refused (`TASK_TRANSITION_REFUSED`), and it tells you which status the task should have |
 | `agent` | you and the agent; for `transition` also the engine's own moves of `tasks.on_run` (see "Runs for a task") |
 
-The local source is `agent` for both by default; a plugin's source is `off` for both once it is added from the window or
-with `kodel plugin add` (another source the settings name without them is `person`). `default_create` must name a source whose
+The local source is `agent` for both by default; a plugin's source is `person` for both once it is added from the
+window (the form's two switches for the agent start off) and `off` for both with `kodel plugin add` (another source the settings name without them is `person`). `default_create` must name a source whose
 `create` is not `off`. A comment, a run noted on a task and the other changes are not a move of the status: they follow
 the source's capabilities alone. `task_schema` lists each source with its `create` and `transition`, and `kodel task
 doctor` shows them.

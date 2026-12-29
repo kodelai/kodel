@@ -186,6 +186,7 @@ import {
   type TaskSourcePolicy,
   TELL_ATTACHMENTS,
   TELL_CHANGES_NOTE,
+  UNREPORTED_HAND_IN,
   unheldCheckFeature,
   unknownReason,
   validateReport,
@@ -1282,7 +1283,7 @@ export class LocalHost {
             "PLUGIN_UNTRUSTED",
             `the pipeline ${spec.name} names ${kind} (step ${node.slug}) of the plugin ${plugin}, which is not given to this project: ${why}`,
             undefined,
-            { plugin },
+            { plugin, need: steps.withheldNeed?.(plugin) },
           );
         }
       }
@@ -6125,6 +6126,7 @@ export class LocalRun {
       } satisfies Decision;
     }
     this.watchAgentLog();
+    const unreported = await this.owesReport(node, attempt);
     // The agent's log up to its last closed response, copied before the step is judged: once the last step is
     // completed the run ends, and nothing is written to a run that has ended.
     // The count of usage runs under the same lock, right after the copy; it has a switch of its own.
@@ -6208,17 +6210,41 @@ export class LocalRun {
         ...(recorded.changesNote === undefined ? {} : { changesNote: recorded.changesNote }),
         ...(rounds?.recheck === undefined ? {} : { recheck: rounds.recheck }),
         ...(rounds?.replies === undefined ? {} : { replies: rounds.replies }),
+        ...(unreported ? { unreported: true as const } : {}),
       });
     } catch (error) {
       // A file no event points to is of no use to anyone.
       await dropPatch();
       throw error;
     }
+    // The engine counted the hand-in and left the step open: for the agent that is a refusal like any other.
+    if (decision.ok && unreported && decision.journal.some((r) => r.event === "call_refused")) {
+      await dropPatch();
+      return {
+        ok: false as const,
+        error: new KodelError("MISSING_REQUIRED_RESULT", UNREPORTED_HAND_IN),
+      };
+    }
     if (!decision.ok || decision.noop) await dropPatch();
     if (!decision.ok) {
       await this.recordRefusal("complete_step", node, attempt, decision.error);
     }
     return decision;
+  }
+
+  /** Whether a check of the step reads the agent's report and none was taken for this attempt (G-13). */
+  private async owesReport(node: string, attempt: number): Promise<boolean> {
+    try {
+      const { engine, store } = this.host;
+      const registry = engine.registry ?? defaultRegistry();
+      const spec = await this.currentSpec(await this.state());
+      const checks = spec.nodes.find((n) => n.slug === node)?.checks ?? [];
+      if (!checks.some((c) => registry.check(c.kind)?.exposeSpec)) return false;
+      return (await store.readReport(this.runId, node, attempt)) === undefined;
+    } catch {
+      // What cannot be read here is the check's to say.
+      return false;
+    }
   }
 
   /** Start the timer that copies the agent's log, if this process has timers and the run asked for one. */

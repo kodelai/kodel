@@ -618,6 +618,13 @@ export function clockOf(at: string | undefined): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** Whether the step passed because a check that did not pass was taken as it is, or overridden (G-31). */
+export const isAccepted = (step: Pick<RunStep, "status" | "checks">): boolean =>
+  step.status === "passed" && step.checks?.some((c) => c.status === "overridden") === true;
+
+/** What such a step says in place of an ordinary pass. */
+export const ACCEPTED = "Accepted";
+
 /** The symbol in a status circle. */
 export function statusMark(step: Pick<RunStep, "status">): string {
   switch (step.status) {
@@ -660,6 +667,7 @@ export function cardMeta(step: RunStep, now: number): MetaPart[] {
     return [{ text: `${word} ${clockOf(step.endedAt)}`.trim() }];
   }
   const span = spanText(stepSpan(step, now));
+  if (isAccepted(step)) parts.push(ACCEPTED);
   if (label === "command") {
     const c = step.metrics?.checks;
     if (c) {
@@ -725,7 +733,8 @@ export function railOf(run: RunView, now: number): RailItem[] {
     else if (step.status === "failed") meta = "failed";
     else if (step.status === "running") {
       meta = ["running", tokensText(step.metrics?.tokens)].filter(Boolean).join(" · ");
-    } else if (step.status === "passed") {
+    } else if (isAccepted(step)) meta = ACCEPTED;
+    else if (step.status === "passed") {
       const c = step.metrics?.checks;
       meta = [
         label === "command" && c ? `${c.passed}/${c.passed + c.failed}` : "",
@@ -1026,17 +1035,18 @@ export interface TimePart {
 export interface RunTime {
   parts: TimePart[];
   totalMs: number;
-  tokens: number;
+  /** Absent: no step's use was counted. */
+  tokens?: number;
   costUsd: number;
 }
 
 /** Where the run's time went, step by step in the order they first ran, and what it spent. */
 export function timeOf(run: RunView, now: number): RunTime {
   const parts = new Map<string, TimePart>();
-  let tokens = 0;
+  let tokens: number | undefined;
   let costUsd = 0;
   for (const s of run.steps) {
-    tokens += s.metrics?.tokens ?? 0;
+    if (s.metrics?.tokens !== undefined) tokens = (tokens ?? 0) + s.metrics.tokens;
     costUsd += s.metrics?.costUsd ?? 0;
     const ms = stepSpan(s, now);
     if (ms === undefined || ms <= 0) continue;
@@ -1053,7 +1063,12 @@ export function timeOf(run: RunView, now: number): RunTime {
   }
   // The wait goes last, as the legend reads it.
   const list = [...parts.values()].sort((a, b) => Number(a.wait) - Number(b.wait));
-  return { parts: list, totalMs: list.reduce((n, p) => n + p.ms, 0), tokens, costUsd };
+  return {
+    parts: list,
+    totalMs: list.reduce((n, p) => n + p.ms, 0),
+    ...(tokens === undefined ? {} : { tokens }),
+    costUsd,
+  };
 }
 
 /**
@@ -1064,14 +1079,6 @@ export function idleAgentStep(run: RunView): RunStep | null {
   if (run.status !== "running") return null;
   const cur = currentStep(run);
   return cur?.status === "running" && cur.agentStopped !== undefined ? cur : null;
-}
-
-/**
- * Whether the pause at `node` waits for the person to fix a plugin's environment (`ENV_*`): no check failed, so there
- * is nothing to override; Resume, once it is fixed, or a skip goes on (TASK-RDET part 6).
- */
-export function pausedForEnvironment(run: RunView | undefined, node: string): boolean {
-  return run?.steps.findLast((s) => s.slug === node)?.plugin?.env !== undefined;
 }
 
 /** `Waiting for you · the agent stopped (17:37)`: what an idle agent's step and the run say. */

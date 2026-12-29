@@ -9,7 +9,7 @@ import type { AutostartView, QueueChangeInput, QueueView, WorkerView } from "@ko
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AnalyzerSection } from "./analyzer";
-import type { Card } from "./board-model";
+import { type Card, offersAutostart } from "./board-model";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Picker } from "./picker";
@@ -264,6 +264,36 @@ export function QueueLaneControls(props: {
   );
 }
 
+/** The empty Queue of a project whose Autostart is off: why nothing comes to it, and the way to turn it on (G-08). */
+export function EmptyQueue(props: {
+  project: string;
+  view: QueueView;
+  onView: (view: QueueView) => void;
+  notify: (text: string, ok: boolean) => void;
+}) {
+  // The line goes once it is on: the focus moves to the switch that shows it.
+  const shown = (view: QueueView) => {
+    props.onView(view);
+    document.getElementById("ws-autostart-on")?.focus();
+  };
+  const { busy, change } = useChange(props.project, shown, props.notify);
+  if (!offersAutostart(props.view)) return null;
+  return (
+    <p class="ws-col-none" id="ws-autostart-offer">
+      Autostart is off
+      <button
+        type="button"
+        class="ws-lane-link"
+        id="ws-autostart-offer-on"
+        disabled={busy}
+        onClick={() => change("change Autostart", { autostart: { enabled: true } })}
+      >
+        Turn on
+      </button>
+    </p>
+  );
+}
+
 /** The Dispatcher's state under the Queue's title: its error and Retry, or its calls of the day. */
 export function DispatcherLine(props: {
   project: string;
@@ -441,7 +471,7 @@ export function CardActions(props: {
   };
   return (
     <span class={`ws-cico${open ? " open" : ""}`}>
-      {starting.busy ? (
+      {starting.starting ? (
         <span
           class="ws-cstarting"
           data-starting={card.task.key}

@@ -92,6 +92,8 @@ import {
 import { type AttachTimers, realAttachTimers } from "./attach-server";
 import { ChatFileStore } from "./chat-files";
 import { KILL_GRACE_MS } from "./command";
+import { SESSION_ENV } from "./executor";
+import { ENGINE_HOME_ENV } from "./history/claude-code/locate";
 import { appendAuditLine, ManagerWatcher } from "./manager-watch";
 import { descendantGroupsOf, processIdentity } from "./process-table";
 import { newUuid } from "./project-identity";
@@ -1872,6 +1874,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
       try {
         const endpoint = (sandbox ?? noneSandbox).endpoint(area);
+        const conversation = sdk.resume ?? sdk.session;
+        const engineHome = sandbox?.home?.(area);
         bridge = await parts.mcpBridge({
           // A window opened before the session's server started watched nothing there: its watch is told again.
           onScreenServer: () => {
@@ -1899,6 +1903,11 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
               ...(sessionNameOf(input.dir) === undefined ? {} : { name: sessionNameOf(input.dir) }),
               workspace: area,
             }),
+            // The conversation, for the count of tokens: claude names it only to the processes it starts itself.
+            ...(sdk.engine === "claude" && conversation !== undefined
+              ? { [SESSION_ENV]: conversation }
+              : {}),
+            ...(engineHome === undefined ? {} : { [ENGINE_HOME_ENV]: engineHome }),
             ...sdk.mcp.env,
           },
           cwd: input.cwd,

@@ -114,10 +114,6 @@ function NewTaskSheet(props: {
           </button>
         ))}
       </div>
-      <p class="muted small">
-        A new task is not started by <code>kodel daemon</code> until you run{" "}
-        <code>kodel task approve</code>.
-      </p>
     </Modal>
   );
 }
@@ -285,6 +281,8 @@ export function StartSheet(props: {
   project?: string;
   ask: StartAsk;
   onClose: () => void;
+  /** The person answered yes: the start is on its way. */
+  onGo?: () => void;
   onAnswer: (result: StartResultView) => void;
   notify: Notify;
 }) {
@@ -299,6 +297,7 @@ export function StartSheet(props: {
   const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true);
+    props.onGo?.();
     try {
       const r = await api.startTask(
         props.taskKey,

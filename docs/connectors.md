@@ -301,15 +301,16 @@ In the window (the desktop app, the web UI):
   `${secret:NAME}`), set the node's secrets, **Review the tools** (a local program is started only after a yes: its
   tools are listed as the server gives them now, marked `new` or `changed` against the last approval, with any
   that an engine could not be given) and **Approve** them; **Withdraw approval**, **Remove**. While the catalog has no
-  GitHub that comes with Kodel, a row offers to **Add** it (`kodel connector add github --plugin builtin:github`); only
-  under the name `github`, which serves the step `github.pr`, so not while another connector holds that name.
+  GitHub that comes with Kodel, a row says where it is turned on (opened from a project, it leads to its panel); its
+  name `github` serves the step `github.pr`, so it cannot be turned on while another connector holds that name.
 - **A project's settings → Connectors**: each connector of the catalog with its state for the project; **Grant** it
-  (every approved tool, or masks), change the masks, **Revoke**.
+  (every approved tool, or masks), change the masks, **Revoke**. The bundled GitHub's card only says its state and opens
+  its panel, where its one switch is.
 - **GitHub's panel** (**Plugin** on its connector, here or in a project's Connectors, or on its task source): *Where
-  it works* in the project. **Tasks** turns its issues on as a task source (the add form of Task sources). **Tools and
-  steps** turns on the pull request tools and the step `github.pr` in one action of the person: the connector is added
-  if missing, what its code may do is shown, and on **Approve and turn on** it is approved as shown and granted to the
-  project. **Turn off** takes only the project's grant.
+  it works* in the project. **Tasks** turns its issues on as a task source (the add form of Task sources). **Pull
+  requests** is one switch over the pull request tools, the step `github.pr` and the code host, kept in the plugin's
+  one record (`docs/plugins.md`): the panel, the project's Plugins and its Connectors show the same state, and a run
+  reads it too. It comes with Kodel, so nothing is approved.
 
 The window's calls are the node's API (`docs/web.md`); like the person's commands they are open to every paired
 device and audited, and an approval names the device:

@@ -35,10 +35,10 @@ import { openPluginWindow, PLUGIN_CHANGED_EVENT } from "./plugin-screen";
 import {
   CONNECTORS_CHANGED_EVENT,
   GITHUB_CONNECTOR,
-  githubConnectorBody,
   githubConnectorOf,
   githubNameTaken,
   isBuiltinGithub,
+  whereItWorks,
 } from "./plugin-screen-model";
 import { PLAIN_TEXT } from "./prompt";
 import { pluginsHash } from "./workspace-model";
@@ -157,21 +157,17 @@ export function NodeConnectorsSection(props: { project?: string }) {
               <span class="ws-cn-kind">Own tools</span>
             </div>
             <div class="ws-cn-acts">
-              <button
-                type="button"
-                class="ws-btn"
-                id="ws-connector-github-add"
-                disabled={busy || githubNameTaken(list)}
-                onClick={() => void act(() => api.addBuiltinConnector(githubConnectorBody()))}
-              >
-                Add
-              </button>
+              {githubNameTaken(list) || props.project === undefined ? null : (
+                <PluginLink plugin={GITHUB_CONNECTOR} project={props.project} />
+              )}
             </div>
           </div>
           <div class="ws-cn-reach">
             {githubNameTaken(list)
               ? "Another connector is named github: remove or rename it to add this one"
-              : "Pull requests: the github.pr step and its tools"}
+              : props.project === undefined
+                ? "Runs open pull requests. Turn it on in a project's Plugins"
+                : "Runs open pull requests"}
           </div>
         </div>
       ) : null}
@@ -735,12 +731,16 @@ export function ProjectConnectorsSection(props: { project: string }) {
   const [github, setGithub] = useState<string | undefined>(undefined);
   // The connectors that are the tools of a plugin's one record, by name: its plugin (TASK-Y5R7).
   const [records, setRecords] = useState<Record<string, string>>({});
+  // GitHub's one switch as the node keeps it: its card here says the same as its panel (G-26).
+  const [pulls, setPulls] = useState<string | undefined>(undefined);
   const [missing, setMissing] = useState(false);
   const load = async () => {
-    const [of, node] = await Promise.all([
+    const [of, node, record] = await Promise.all([
       api.projectConnectors(project),
       api.connectors().catch(() => undefined),
+      api.installedPlugin(GITHUB_CONNECTOR).catch(() => null),
     ]);
+    setPulls(whereItWorks(undefined, record, project).find((r) => r.key === "pulls")?.state);
     setList(of);
     setGithub(node === undefined ? undefined : githubConnectorOf(node)?.id);
     setRecords(
@@ -762,8 +762,13 @@ export function ProjectConnectorsSection(props: { project: string }) {
       if ((e as CustomEvent<{ project: string }>).detail?.project === project)
         void load().catch(() => undefined);
     };
+    const onRecord = () => void load().catch(() => undefined);
     window.addEventListener(PLUGIN_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+    window.addEventListener(CONNECTORS_CHANGED_EVENT, onRecord);
+    return () => {
+      window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+      window.removeEventListener(CONNECTORS_CHANGED_EVENT, onRecord);
+    };
   }, [project]);
   if (missing) return null;
   return (
@@ -793,6 +798,7 @@ export function ProjectConnectorsSection(props: { project: string }) {
               onGrant={(tools) => act(() => api.grantConnector(project, c.id, tools))}
               onRevoke={() => act(() => api.revokeConnector(project, c.id))}
               project={project}
+              {...(c.id === github && pulls !== undefined ? { pulls } : {})}
               {...(records[c.id] !== undefined
                 ? { record: records[c.id] }
                 : c.id === github
@@ -815,6 +821,8 @@ function GrantCard(props: {
   plugin?: string;
   /** The plugin whose one record these tools are (TASK-Y5R7): its panel trusts it. */
   record?: string;
+  /** The bundled GitHub: the state of its one switch, which is in its panel. */
+  pulls?: string;
   busy: boolean;
   onGrant(tools: string[] | undefined): void;
   onRevoke(): void;
@@ -855,27 +863,38 @@ function GrantCard(props: {
                   : "HTTP"}
           </span>
         </div>
-        <Badge {...badge} />
+        {props.pulls === undefined ? (
+          <Badge {...badge} />
+        ) : (
+          <Badge
+            tone={props.pulls === "On" ? "done" : props.pulls === "Off" ? "off" : "wait"}
+            text={props.pulls}
+          />
+        )}
         {props.record !== undefined ? (
           <PluginLink plugin={props.record} project={props.project} />
         ) : props.plugin !== undefined ? (
           <PluginLink plugin={GITHUB_CONNECTOR} project={props.plugin} />
         ) : null}
-        <fieldset class="ws-seg ws-cn-acts" aria-label={`Tools of ${c.id} this project may call`}>
-          {(["off", "all", "some"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={shown === m}
-              disabled={props.busy}
-              onClick={() => choose(m)}
-            >
-              {m === "off" ? "Off" : m === "all" ? "All tools" : "Some"}
-            </button>
-          ))}
-        </fieldset>
+        {props.pulls === undefined ? (
+          <fieldset class="ws-seg ws-cn-acts" aria-label={`Tools of ${c.id} this project may call`}>
+            {(["off", "all", "some"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={shown === m}
+                disabled={props.busy}
+                onClick={() => choose(m)}
+              >
+                {m === "off" ? "Off" : m === "all" ? "All tools" : "Some"}
+              </button>
+            ))}
+          </fieldset>
+        ) : null}
       </div>
-      {c.facts.state === "untrusted" && (props.record === undefined || grant !== undefined) ? (
+      {props.pulls === undefined &&
+      c.facts.state === "untrusted" &&
+      (props.record === undefined || grant !== undefined) ? (
         <div class="ws-cn-quiet-line">
           {props.record === undefined
             ? "Approve it in the node's settings to use it here."

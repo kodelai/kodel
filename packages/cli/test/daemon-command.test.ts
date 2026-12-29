@@ -122,7 +122,7 @@ describe("the node's commands", () => {
     const added = await cli({}, ["project", "add", "--id", "etude"]);
     expect(added.code).toBe(0);
     expect(added.out).toContain(
-      `added etude: ${dir} (the node starts its ready tasks by the serve.start rules; pause with kodel project pause)`,
+      `added etude: ${dir} (its ready tasks start by hand until its Autostart is on: kodel queue autostart on)`,
     );
     expect(added.out).toContain("0 paired devices and 0 tokens can now reach this project");
     expect(added.out).toContain(

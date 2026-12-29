@@ -97,6 +97,8 @@ export interface ProcessSandbox {
    * host on the containers' network and `host.docker.internal`.
    */
   endpoint(area: string): { listen: string; connect: string };
+  /** The home folder an area's processes get, as the host sees it. Absent: the person's own (`none`). */
+  home?(area: string): string;
   /** Releases what the sandbox keeps for an area (a container, a private home), whoever still uses it. */
   release(area: string): Promise<void>;
   /**

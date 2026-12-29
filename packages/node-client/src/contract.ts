@@ -140,6 +140,8 @@ export interface DecisionRef {
   command: string;
   /** Of a question: its id (`OpenQuestion.id`), which the answer names. */
   question?: string;
+  /** Of a pause: a check failed, and the person may override it. */
+  overridable?: true;
 }
 
 /** One option of a question to the person. */
@@ -1485,7 +1487,14 @@ export interface AutostartView {
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
   counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
-  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
+  autostart?: {
+    enabled: boolean;
+    size: number;
+    min: number;
+    hold_new: boolean;
+    /** The source a new task goes to has its autostart off, or by labels a new task has none of. */
+    new_off?: true;
+  };
 }
 
 /** One engine the node can start on this machine (`GET /v1/engines`); `problem` is in kodel's own words. */

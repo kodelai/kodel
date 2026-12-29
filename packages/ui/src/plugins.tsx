@@ -31,6 +31,7 @@ import {
   agentPolicy,
   autostartOf,
   BUILTIN_GITHUB,
+  NEW_SOURCE_POLICY,
   problemText,
   readOnly,
   sourceBadge,
@@ -862,8 +863,8 @@ function NewSourceForm(props: {
   const [ref, setRef] = useState("");
   const [path, setPath] = useState("");
   const [folder, setFolder] = useState("");
-  const [create, setCreate] = useState<TaskSourcePolicy>("agent");
-  const [transition, setTransition] = useState<TaskSourcePolicy>("agent");
+  const [create, setCreate] = useState<TaskSourcePolicy>(NEW_SOURCE_POLICY);
+  const [transition, setTransition] = useState<TaskSourcePolicy>(NEW_SOURCE_POLICY);
   const [starts, setStarts] = useState<Starts>("off");
   const [labels, setLabels] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);

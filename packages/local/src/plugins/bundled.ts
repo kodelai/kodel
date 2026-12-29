@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 /** The variable that points the bundled GitHub plugin at another API (a fake one in tests). */
 export const GITHUB_API_ENV = "KODEL_GITHUB_API";
 
+/** The bundled plugin that serves github.com where no plugin of the person's does. */
+export const BUNDLED_CODE_HOST = "builtin:github";
+
 export function bundledPluginsDir(env: Record<string, string | undefined> = process.env): string {
   const given = env.KODEL_BUNDLED_PLUGINS;
   if (given) return given;

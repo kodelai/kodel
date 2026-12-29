@@ -1,180 +1,145 @@
 /**
- * F38 (Task 0 of the plugin marketplace plan): the panel of the bundled GitHub says where it works in a project, its
- * task source and its connector, and turns each on from the window (`packages/ui/src/plugin-screen-model.ts`).
+ * G-26 (and F38): the bundled GitHub has one switch in a project, over its tools, its steps and its code host. Its
+ * panel, the project's Plugins and the project's Connectors read it from the node's one record.
  */
 import { describe, expect, test } from "bun:test";
 import type {
-  BuiltinConnectorBody,
-  ConnectorProbeView,
+  InstalledPluginView,
+  InstalledProjectView,
   NodeConnectorView,
-  ProjectConnectorView,
 } from "@kodel-ai/node-client";
+import { TURNED_OFF } from "../../local/src/plugins/admin";
 import {
-  finishTools,
-  githubConnectorBody,
+  type GithubSwitchClient,
+  projectRowOf,
+  saysWhy,
+  switchGithub,
+} from "../../ui/src/installed-model";
+import {
   githubNameTaken,
   panelPluginOf,
   pendingSource,
-  prepareTools,
-  type ToolsClient,
-  toolsState,
-  turnOffTools,
   whereItWorks,
 } from "../../ui/src/plugin-screen-model";
 
-const github = (over: Partial<NodeConnectorView> = {}): NodeConnectorView => ({
-  id: "github",
-  entry: { title: "GitHub", transport: { kind: "plugin", from: "builtin:github" } },
-  secrets: [],
-  config: "c".repeat(64),
+type Parts = InstalledProjectView["parts"];
+const on = { on: true };
+const off = { on: false, reason: "turned off by the person" };
+const record = (parts: Parts, over: Partial<InstalledPluginView> = {}): InstalledPluginView => ({
+  plugin: "github",
+  title: "GitHub",
+  from: "builtin:github",
+  state: "bundled",
+  parts: ["tasks", "tools", "steps", "code"],
+  off: [],
+  options: {},
+  projects: [
+    { project: "projects/app", id: "app", name: "app", parts, config: "c1", own_network: false },
+  ],
   ...over,
 });
-const approved = (fits = true): NodeConnectorView["approval"] => ({
-  at: "2026-12-18T10:00:00Z",
-  by: "device d1",
-  fits,
-  tools: 2,
-  served: ["github__pr_open", "github__pr_status"],
-});
-const grantOf = (id: string, grant?: "all"): ProjectConnectorView => ({
-  id,
-  transport: "plugin",
-  source: "local",
-  facts: { id, state: "ready", tools: [], ...(grant === undefined ? {} : { grant }) },
-});
-const probe: ConnectorProbeView = {
-  config: "c".repeat(64),
-  tools: [{ name: "pr_open", input_schema: {} }],
-  tools_hash: "t".repeat(64),
-  plugin: { talks_to: ["api.github.com"] },
-};
 
 /** A node that answers as the real one would, and writes down every call. */
-function fakeNode(calls: string[]): ToolsClient {
+function fakeNode(calls: string[], kept?: InstalledPluginView): GithubSwitchClient {
+  let now = kept;
   return {
-    addBuiltinConnector: async (body: BuiltinConnectorBody) => {
-      calls.push(`add ${body.id} ${body.plugin}`);
-      return github({ id: body.id });
+    installedPlugin: async (id) => {
+      calls.push(`read ${id}`);
+      if (now === undefined) throw new Error("not installed");
+      return now;
     },
-    probeConnector: async (id, project) => {
-      calls.push(`probe ${id} ${project}`);
-      return probe;
+    installPlugin: async (body) => {
+      calls.push(`install ${body.folder}`);
+      now = record({});
+      return now;
     },
-    approveConnector: async (id, shown, project) => {
+    enableInstalled: async (id, project, body) => {
       calls.push(
-        `approve ${id} ${shown.config.slice(0, 1)}${shown.tools_hash.slice(0, 1)} ${project}`,
+        `on ${id} ${project} ${body.parts.join(",")} ${body.shown_config} ${body.allow?.length}`,
       );
-      return github({ id, approval: approved() });
+      return record({ tools: on, steps: on, code: on });
     },
-    grantConnector: async (project, id, tools) => {
-      calls.push(`grant ${project} ${id}${tools === undefined ? "" : ` ${tools.join(",")}`}`);
-      return [];
-    },
-    revokeConnector: async (project, id) => {
-      calls.push(`revoke ${project} ${id}`);
-      return [];
+    disableInstalled: async (id, project, parts) => {
+      calls.push(`off ${id} ${project} ${parts?.join(",")}`);
+      return record({ tools: off, steps: off, code: off });
     },
   };
 }
 
-describe("y5r7 where the bundled GitHub works", () => {
-  test("y5r7_where_it_works_rows", () => {
-    const row = (
-      source: string | undefined,
-      node: NodeConnectorView[],
-      of: ProjectConnectorView[],
-    ) =>
-      whereItWorks(source, toolsState(node, of)).map((r) => [
-        r.key,
-        r.state,
-        r.actions.map((a) => `${a.kind}:${a.label}`).join(" "),
-      ]);
-    // Nothing yet: both rows offer to turn it on.
-    expect(row(undefined, [], [])).toEqual([
-      ["tasks", "Off", "add_source:Turn on"],
-      ["tools", "Off", "tools_on:Turn on"],
-    ]);
-    // A source of issues, and the connector added but not approved.
-    expect(row("github", [github()], [])).toEqual([
-      ["tasks", "On", "sources:Task sources →"],
-      ["tools", "Not approved", "tools_on:Approve"],
-    ]);
-    // Approved, then changed since: it waits for an approval again.
-    expect(row("github", [github({ approval: approved(false) })], [])[1]).toEqual([
-      "tools",
-      "Changed, not approved",
-      "tools_on:Approve",
-    ]);
-    // Approved on the node, not granted to this project.
-    expect(row("github", [github({ approval: approved() })], [grantOf("github")])[1]).toEqual([
-      "tools",
-      "Off in this project",
-      "tools_on:Turn on",
-    ]);
-    // Granted: a way to the Connectors and a way to take it off.
-    expect(
-      row("github", [github({ approval: approved() })], [grantOf("github", "all")])[1],
-    ).toEqual(["tools", "On", "connectors:Connectors → tools_off:Turn off"]);
-    // A connector of the person named `github` that is not the bundled one is not taken for it, nor overwritten,
-    // and the bundled one is not added under another name: a step `github.pr` is served only by `github`.
-    const theirs = github({ entry: { transport: { kind: "http", url: "https://mcp.example" } } });
-    expect(toolsState([theirs], [])).toEqual({ kind: "taken" });
-    expect(row("github", [theirs], [])[1]).toEqual([
-      "tools",
-      "Name github is taken",
-      "connectors:Connectors →",
-    ]);
-    expect(githubNameTaken([theirs])).toBe(true);
-    expect(githubNameTaken([github()])).toBe(false);
-    expect(githubConnectorBody()).toEqual({
-      id: "github",
-      plugin: "builtin:github",
-      title: "GitHub",
-    });
-  });
-
-  test("y5r7_turn_on_tools_adds_approves_grants", async () => {
-    const calls: string[] = [];
-    const api = fakeNode(calls);
-    // From nothing: added, then what approving shows is read; nothing is approved before the person confirms.
-    const ready = await prepareTools(api, "app", { kind: "none" });
-    expect(ready).toEqual({ id: "github", probe });
-    expect(calls).toEqual(["add github builtin:github", "probe github app"]);
-    await finishTools(api, "app", ready.id, ready.probe);
-    expect(calls.slice(2)).toEqual(["approve github ct app", "grant app github"]);
-
-    // Approved already: no probe, no approval, only the grant.
-    const again: string[] = [];
-    const granted = await prepareTools(fakeNode(again), "app", {
-      kind: "not_granted",
-      id: "github",
-    });
-    expect(granted).toEqual({ id: "github" });
-    await finishTools(fakeNode(again), "app", granted.id, granted.probe);
-    expect(again).toEqual(["grant app github"]);
-
-    // Changed since its approval: it is shown again, not added again.
-    const changed: string[] = [];
-    await prepareTools(fakeNode(changed), "app", {
-      kind: "unapproved",
-      id: "github",
-      changed: true,
-    });
-    expect(changed).toEqual(["probe github app"]);
-
-    // The name taken by another connector: nothing is added, the person is told why.
-    const taken: string[] = [];
-    await expect(prepareTools(fakeNode(taken), "app", { kind: "taken" })).rejects.toThrow(
-      "Another connector is named github",
+describe("g26 one switch of the bundled GitHub", () => {
+  test("g26_the_switch_says_on_only_when_a_step_would_start", () => {
+    const state = (v: InstalledPluginView | null) =>
+      whereItWorks(undefined, v, "app").find((r) => r.key === "pulls")?.state;
+    expect(state(null)).toBe("Off");
+    expect(state(record({}))).toBe("Off");
+    // The issues alone (a task source) do not turn the pull requests on.
+    expect(state(record({ tasks: on, code: on }))).toBe("Off");
+    expect(state(record({ tools: on, steps: on, code: on }))).toBe("On");
+    // A record that says nothing of the code host leaves github.com to it: the step works.
+    expect(state(record({ tools: on, steps: on }))).toBe("On");
+    expect(state(record({ tools: on }))).toBe("Partly on");
+    expect(state(record({ tools: on, steps: on, code: off }))).toBe("Partly on");
+    // Given some of its tools only, by an older kodel's grant: a step that needs another is refused.
+    expect(state(record({ tools: { on: true, allow: ["pr_list"] }, steps: on, code: on }))).toBe(
+      "Partly on",
     );
-    expect(taken).toEqual([]);
+    expect(state(record({ tools: off, steps: off, code: off }))).toBe("Off");
+    expect(state(record({ tools: on, steps: on, code: on }, { state: "changed" }))).toBe(
+      "Not trusted",
+    );
+    expect(whereItWorks("github", null, "app")[0]).toMatchObject({ key: "tasks", state: "On" });
   });
 
-  test("y5r7_turn_off_tools_revokes_grant_only", async () => {
+  test("g26_a_project_shows_one_box_for_the_pull_requests", () => {
+    const boxes = (v: InstalledPluginView) =>
+      projectRowOf(v, "app")
+        ?.cells.filter((c) => c.elsewhere !== true)
+        .map((c) => [c.label, c.state, c.parts.join(",")]);
+    expect(boxes(record({ tools: on, steps: on, code: on }))).toEqual([
+      ["Pull requests", "on", "tools,steps,code"],
+    ]);
+    expect(boxes(record({ tools: off }))).toEqual([["Pull requests", "off", "tools,steps,code"]]);
+    // Another plugin keeps a box per part.
+    expect(boxes(record({ tools: on }, { from: "/p/jira", parts: ["tools", "steps"] }))).toEqual([
+      ["Tools", "on", "tools"],
+      ["Steps", "none", "steps"],
+    ]);
+  });
+
+  test("g26_the_switch_turns_everything_on_and_off_together", async () => {
     const calls: string[] = [];
-    await turnOffTools(fakeNode(calls), "app", "github");
-    // The connector and its approval stay for the other projects.
-    expect(calls).toEqual(["revoke app github"]);
+    await switchGithub(fakeNode(calls), "app", true);
+    expect(calls).toEqual([
+      "read github",
+      "install builtin:github",
+      "on github app tools,steps,code c1 0",
+    ]);
+    const kept: string[] = [];
+    await switchGithub(fakeNode(kept, record({})), "app", true);
+    expect(kept).toEqual(["read github", "on github app tools,steps,code c1 0"]);
+    const gone: string[] = [];
+    await switchGithub(fakeNode(gone, record({ tools: on })), "app", false);
+    expect(gone).toEqual(["off github app tools,steps,code"]);
+  });
+
+  test("g26_settings_of_the_projects_own_are_asked_about_first", async () => {
+    const own = record({});
+    const p = own.projects[0] as InstalledProjectView;
+    own.projects = [{ ...p, own_network: true, options: { api_url: "https://ghe.acme.dev" } }];
+    const calls: string[] = [];
+    expect(await switchGithub(fakeNode(calls, own), "app", true, () => false)).toBeUndefined();
+    expect(calls).toEqual(["read github"]);
+  });
+
+  test("g26_a_foreign_connector_named_github_is_not_taken_for_it", () => {
+    const c = (from: NodeConnectorView["entry"]["transport"]): NodeConnectorView => ({
+      id: "github",
+      entry: { transport: from },
+      secrets: [],
+      config: "",
+    });
+    expect(githubNameTaken([c({ kind: "http", url: "https://mcp.example" })])).toBe(true);
+    expect(githubNameTaken([c({ kind: "plugin", from: "builtin:github" })])).toBe(false);
   });
 });
 
@@ -199,4 +164,15 @@ describe("y5r7 GitHub's panel opened from its connector", () => {
     // What the Task sources read from PENDING_SOURCE_KEY to open their add form (plugins.tsx).
     expect(pendingSource("app", "github")).toEqual({ project: "app", kind: "github" });
   });
+});
+
+test("g26_a_part_the_person_turned_off_gives_no_reason", () => {
+  const cell = { part: "tools", parts: ["tools"], label: "Pull requests" } as const;
+  const why = (state: "on" | "off" | "partly" | "none", reason?: string) =>
+    saysWhy({ ...cell, parts: ["tools"], state, ...(reason === undefined ? {} : { reason }) });
+  expect(why("off", TURNED_OFF)).toBe(false);
+  expect(why("none")).toBe(false);
+  expect(why("on")).toBe(false);
+  expect(why("off", "its code changed")).toBe(true);
+  expect(why("partly", TURNED_OFF)).toBe(true);
 });

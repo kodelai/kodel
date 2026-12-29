@@ -30,6 +30,7 @@ import {
 import {
   agentMay,
   agentPolicy,
+  NEW_SOURCE_POLICY,
   optionLabel,
   optionsFromInputs,
   optionText,
@@ -174,6 +175,9 @@ describe("ui_rules task source cards", () => {
     expect(agentMay("off")).toBe(false);
     expect(agentPolicy(true)).toBe("agent");
     expect(agentPolicy(false)).toBe("person");
+    // G-16: a tracker just added gives the agent nothing; the person still moves its tasks on the board.
+    expect(NEW_SOURCE_POLICY).toBe("person");
+    expect(agentMay(NEW_SOURCE_POLICY)).toBe(false);
     expect(readOnly("off", "off")).toBe(true);
     expect(readOnly("off", "person")).toBe(false);
   });

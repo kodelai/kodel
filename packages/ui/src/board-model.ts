@@ -15,7 +15,13 @@
  *
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
-import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
+import type {
+  AutostartPause,
+  AutostartView,
+  QueueView,
+  Session,
+  TaskRow,
+} from "@kodel-ai/node-client";
 import { connectorsOfRefusal } from "@kodel-ai/pipeline-core";
 import { isNoStartRule } from "@kodel-ai/pipeline-core/serve";
 import { type ConnectorNeed, needsLong, needsShort } from "./connector-needs";
@@ -457,6 +463,16 @@ const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
     ? `limit reached: ${f.workers} of ${f.max_workers} agents at work`
     : `limit reached: ${f.workers + f.waiting} of ${f.max_open} runs are open`;
 
+/** What happens to a task the person makes now, by the project's Autostart. Pure. */
+export function newTaskWords(a: AutostartView | undefined): string {
+  if (a === undefined) return "Waits on the board.";
+  const auto = a.autostart;
+  if (!a.setting || auto?.enabled === false || auto?.hold_new === true || auto?.new_off === true)
+    return "Starts when you start it.";
+  // Something stops the starts for now (a pause, a limit, no pipeline): the board says what.
+  return a.on ? "Starts automatically." : "Waits on the board.";
+}
+
 /**
  * The head of the Queue column for the projects on the board: one project (`all` false) or every one. Pure.
  */
@@ -627,3 +643,7 @@ export function tasksAfterRead<R>(
   if (rows === undefined && old.get(project) !== undefined) return old;
   return new Map(old).set(project, rows);
 }
+
+/** Whether an empty Queue offers Autostart: settings that cannot be read are repaired, not turned on. */
+export const offersAutostart = (view: Pick<QueueView, "autostart">): boolean =>
+  !view.autostart.enabled && view.autostart.readable;

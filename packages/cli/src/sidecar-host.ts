@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { resolveBase } from "@kodel-ai/local";
+import { ENGINE_HOME_ENV } from "@kodel-ai/local/history";
 
 /** What a session's server starts the host with. */
 export interface SidecarHostStart {
@@ -28,7 +29,7 @@ export function spawnSidecarHost(
   // The host is no agent's: what marks a session's server is not passed on.
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(environment)) {
-    if (v === undefined || k === "KODEL_SIDECAR_SESSION") continue;
+    if (v === undefined || k === "KODEL_SIDECAR_SESSION" || k === ENGINE_HOME_ENV) continue;
     env[k] = v;
   }
   if (start.lifetime !== undefined) env.KODEL_SIDECAR_LIFETIME = JSON.stringify(start.lifetime);

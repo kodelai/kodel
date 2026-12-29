@@ -433,9 +433,77 @@ describe("result reports", () => {
     const state = await finish(run);
     expect(state.nodes.review).toMatchObject({ status: "rework", attempt: 2 });
     expect(state.nodes.review?.lastFailure?.reason).toContain("1 blocking finding");
-    await run.completeStep("review", 2); // no report for this attempt
+    // no report for this attempt: refused twice, then the attempt fails
+    for (let i = 0; i < 3; i++) await run.completeStep("review", 2);
     const after = await finish(run);
-    expect(after.nodes.review?.lastFailure?.reason).toContain("no result was reported");
+    expect(after.nodes.review?.lastFailure?.reason).toContain("did not hand in its report");
+  });
+
+  /** A review whose findings go back to the author's step, as the `feature` template has it. */
+  const LOOP = [
+    "version: 1",
+    "name: loop",
+    "nodes:",
+    "  - { slug: impl, kind: agent, prompt: do it }",
+    "  - slug: review",
+    "    kind: agent",
+    "    prompt: review it",
+    "    checks:",
+    "      - kind: result",
+    "        columns: { severity: { enum: [major, minor] } }",
+    "        fail_when: { severity: [major] }",
+    "        on_fail: blocking_findings",
+    "  - { slug: end, kind: agent, prompt: end }",
+    "edges:",
+    "  - { from: impl, to: review }",
+    "  - { from: review, to: impl, when: blocking_findings }",
+    "  - { from: review, to: end }",
+    "",
+  ].join("\n");
+
+  const atReview = async () => {
+    const h = host(parsePipeline(LOOP));
+    const { run } = await h.start("t");
+    await run.completeStep("impl", 1);
+    await finish(run);
+    return { h, run };
+  };
+
+  test("g13_a_hand_in_without_its_report_is_refused_and_the_attempt_goes_on", async () => {
+    const { h, run } = await atReview();
+    // The report the reviewer got wrong is not taken, and the step is handed in all the same.
+    expect(await run.reportResult("review", 1, { rows: [] })).toMatchObject({ ok: false });
+    const refused = await run.completeStep("review", 1);
+    expect(refused).toMatchObject({ ok: false, error: { code: "MISSING_REQUIRED_RESULT" } });
+    if (!refused.ok) expect(refused.error.message).toContain("pipeline_report_result");
+    const open = await run.state();
+    expect(open.active).toMatchObject([{ node: "review", attempt: 1, phase: "agent" }]);
+    const said = (await h.store.readJournal(run.runId)).filter((r) => r.event === "call_refused");
+    expect(said.map((r) => [r.about, r.code])).toEqual([
+      ["report_result", "MISSING_REQUIRED_VALUE"],
+      ["complete_step", "MISSING_REQUIRED_RESULT"],
+    ]);
+
+    await run.reportResult("review", 1, { completeness: "complete", rows: [] });
+    expect((await run.completeStep("review", 1)).ok).toBe(true);
+    expect((await finish(run)).trail).toEqual(["impl", "review", "end"]);
+  });
+
+  test("g13_an_agent_that_never_reports_repeats_the_review_not_the_work", async () => {
+    const { run } = await atReview();
+    expect((await run.completeStep("review", 1)).ok).toBe(false);
+    expect((await run.completeStep("review", 1)).ok).toBe(false);
+    expect((await run.completeStep("review", 1)).ok).toBe(true);
+    const state = await finish(run);
+    expect(state.nodes.review).toMatchObject({ status: "rework", attempt: 2 });
+    expect(state.nodes.impl?.attempt).toBe(1);
+    // A finding still goes to the author.
+    await run.reportResult("review", 2, {
+      completeness: "complete",
+      rows: [{ severity: "major" }],
+    });
+    await run.completeStep("review", 2);
+    expect((await finish(run)).nodes.impl?.attempt).toBe(2);
   });
 
   test("a rejected report is explained and not stored", async () => {

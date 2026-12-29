@@ -156,13 +156,24 @@ export function installedBadge(v: InstalledPluginView): { tone: InstalledTone; t
 export const mayTurnOn = (v: InstalledPluginView): boolean =>
   v.state === "trusted" || v.state === "bundled";
 
-/** One part of a plugin in one project, as a checkbox shows it. */
+/** The GitHub that comes with kodel. */
+export const isBundledGithub = (v: Pick<InstalledPluginView, "from">): boolean =>
+  v.from === "builtin:github";
+
+/** What GitHub's one switch turns on and off together (G-26): the pull requests of a run need all three. */
+export const PULL_REQUEST_PARTS: PluginPartName[] = ["tools", "steps", "code"];
+
+/** One part of a plugin in one project, as a checkbox shows it; GitHub's pull requests are one box of three parts. */
 export interface PartCell {
   part: PluginPartName;
+  /** What the box turns on and off. */
+  parts: PluginPartName[];
   label: string;
-  /** `on`, `off` (turned off, with its reason), `none` (the plugin was never there). */
-  state: "on" | "off" | "none";
+  /** `on`, `partly` (some of its parts), `off` (turned off, with its reason), `none` (the plugin was never there). */
+  state: "on" | "partly" | "off" | "none";
   reason?: string;
+  /** Turned on and off in another place (GitHub's issues, in Task sources): no box here. */
+  elsewhere?: true;
 }
 
 export interface ProjectRow {
@@ -182,21 +193,58 @@ export interface ProjectRow {
 
 const cellOf = (part: PluginPartName, x: InstalledPartView | undefined): PartCell => ({
   part,
+  parts: [part],
   label: partLabel(part),
   state: x === undefined ? "none" : x.on ? "on" : "off",
   ...(x?.on === false && x.reason !== undefined ? { reason: x.reason } : {}),
 });
 
+/** Whether a box says why it is not on: not when the person turned it off themselves, the box shows that. */
+export const saysWhy = (c: PartCell): boolean =>
+  c.state === "partly" ||
+  (c.state === "off" && c.reason !== undefined && c.reason !== "turned off by the person");
+
+/** GitHub's pull requests in a project: on only when a step `github.pr` would really start. */
+function pullRequestsCell(p: InstalledProjectView): PartCell {
+  const { tools, steps, code } = p.parts;
+  const base = { part: "tools" as const, parts: PULL_REQUEST_PARTS, label: "Pull requests" };
+  // A record that says nothing of the code host leaves github.com to it (docs/plugins.md, "One plugin, one record").
+  if (tools?.on === true && steps?.on === true && code?.on !== false)
+    // A grant of some of its tools, from before the one switch: a step that needs another is refused.
+    return (tools.allow?.length ?? 0) > 0
+      ? { ...base, state: "partly", reason: "only some tools" }
+      : { ...base, state: "on" };
+  const reason = [tools, steps, code].find(
+    (x) => x?.on === false && x.reason !== undefined,
+  )?.reason;
+  const why = reason === undefined ? {} : { reason };
+  if (tools?.on === true || steps?.on === true) return { ...base, state: "partly", ...why };
+  return { ...base, state: tools === undefined && steps === undefined ? "none" : "off", ...why };
+}
+
 function rowOf(v: InstalledPluginView, p: InstalledProjectView): ProjectRow {
-  const cells = v.parts.map((part) => cellOf(part, p.parts[part]));
-  const on = cells.filter((c) => c.state === "on").length;
-  const off = cells.filter((c) => c.state === "off").length;
+  const github = isBundledGithub(v);
+  const cells: PartCell[] = github
+    ? [{ ...cellOf("tasks", p.parts.tasks), elsewhere: true }, pullRequestsCell(p)]
+    : v.parts.map((part) => cellOf(part, p.parts[part]));
+  const boxes = cells.filter((c) => c.elsewhere !== true);
+  const on = boxes.filter((c) => c.state === "on").length;
+  const partly = boxes.some((c) => c.state === "partly");
+  const off = boxes.filter((c) => c.state === "off").length;
   return {
     key: p.project,
     ...(p.id === undefined ? {} : { id: p.id }),
     name: p.name ?? p.id ?? p.project,
     cells,
-    word: on > 0 ? (off > 0 ? "Partly on" : "On") : off > 0 ? "Off" : "Not used",
+    word: partly
+      ? "Partly on"
+      : on > 0
+        ? off > 0
+          ? "Partly on"
+          : "On"
+        : off > 0 || github
+          ? "Off"
+          : "Not used",
     ownNetwork: p.own_network,
     config: p.config,
     ...(p.options === undefined ? {} : { options: p.options }),
@@ -240,6 +288,52 @@ export function projectMenu(
 /** The row of one project of the node, as its settings' Plugins section shows it; undefined outside the record. */
 export const projectRowOf = (v: InstalledPluginView, project: string): ProjectRow | undefined =>
   projectRows(v).find((r) => r.id === project);
+
+/** The calls GitHub's switch makes. */
+export interface GithubSwitchClient {
+  installedPlugin(id: string): Promise<InstalledPluginView>;
+  installPlugin(body: { folder: string }): Promise<InstalledPluginView>;
+  enableInstalled(
+    id: string,
+    project: string,
+    body: { parts: PluginPartName[]; shown_config: string; allow?: string[] },
+  ): Promise<InstalledPluginView>;
+  disableInstalled(
+    id: string,
+    project: string,
+    parts?: PluginPartName[],
+  ): Promise<InstalledPluginView>;
+}
+
+/**
+ * GitHub's one switch (G-26): the pull requests of a project's runs, on or off as a whole. A node with no record of
+ * the bundled plugin gets it first; it comes with kodel, so there is nothing to approve. `confirm` is asked where the
+ * project's settings of it pin a host of their own; an answer of no changes nothing.
+ */
+export async function switchGithub(
+  api: GithubSwitchClient,
+  project: string,
+  on: boolean,
+  confirm: (row: ProjectRow) => boolean = () => true,
+): Promise<InstalledPluginView | undefined> {
+  if (!on) return api.disableInstalled("github", project, PULL_REQUEST_PARTS);
+  const v = await api.installedPlugin("github").catch(() =>
+    api.installPlugin({ folder: "builtin:github" }).catch((e) =>
+      // The node may make the record itself, from an older kodel's settings, before it installs.
+      api.installedPlugin("github").catch(() => {
+        throw e;
+      }),
+    ),
+  );
+  const row = projectRowOf(v, project);
+  if (row === undefined) throw new Error(`The node has no project ${project}`);
+  if (row.ownNetwork && !confirm(row)) return undefined;
+  return api.enableInstalled("github", project, {
+    parts: PULL_REQUEST_PARTS,
+    shown_config: row.config,
+    allow: [],
+  });
+}
 
 /** What a person reads before turning a part on where its settings are the project's own. */
 export function ownSettingsText(row: ProjectRow): string {

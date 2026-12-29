@@ -103,6 +103,7 @@ import {
 import { PullRequestChips, RunPanelViews, useRunViews } from "./run-views";
 import { RestartButton } from "./start";
 import {
+  ACCEPTED,
   agentStateWord,
   agentStoppedWords,
   artifactsOf,
@@ -121,8 +122,8 @@ import {
   gateReviewOf,
   holderLabel,
   idleAgentStep,
+  isAccepted,
   openByDefault,
-  pausedForEnvironment,
   type RailItem,
   type RunChanges,
   railOf,
@@ -473,7 +474,9 @@ const statusClass = (step: RunStep, stopped: boolean, asking = false) =>
         ? "failed"
         : step.status === "running" && step.agentStopped !== undefined
           ? "waiting"
-          : step.status;
+          : isAccepted(step)
+            ? "accepted"
+            : step.status;
 
 // The files the run changed or kept, each opening in a window of its own on the right.
 
@@ -1118,6 +1121,7 @@ function CardView(props: {
       ) : null}
       {props.waiting !== undefined ? <span class="tf-waitb">Waiting for you</span> : null}
       <span class="tf-meta">
+        {lastAttempt !== undefined && isAccepted(lastAttempt) ? <span>{ACCEPTED}</span> : null}
         {meta.map((p) => (
           <span key={p.text} class={p.art ? "art" : undefined}>
             {p.text}
@@ -1278,7 +1282,8 @@ export function PluginCardView(props: {
       ? [{ text: "waits for your answer" }, ...cardMeta(counted, now).slice(1)]
       : cardMeta(counted, now);
   const running = step.status === "running" && !stopped;
-  const fix = fixLabel(visitFix(steps), step.status);
+  // An accepted step was not fixed: its line says so, and the check who accepted it.
+  const fix = isAccepted(step) ? undefined : fixLabel(visitFix(steps), step.status);
   const first = steps[0] ?? step;
   const waiting = step.plugin?.waiting;
   const agentBusy = log.some((e) => e.pending === true || e.streaming === true);
@@ -2071,7 +2076,9 @@ export function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void; 
               title={markable && r.skipMark === undefined ? "Skip…" : undefined}
               onClick={() => (markable ? setOpen(shown ? undefined : r.key) : props.onGo(r.step))}
             >
-              <span class={`tf-st ${r.step.status === "rejected" ? "failed" : r.step.status}`}>
+              <span
+                class={`tf-st ${r.step.status === "rejected" ? "failed" : isAccepted(r.step) ? "accepted" : r.step.status}`}
+              >
                 {statusMark(r.step)}
               </span>
               <span class="n">
@@ -2786,9 +2793,8 @@ export function RunPanel(props: {
         <div class="tf-kv">
           <span>Tokens</span>
           <span>
-            {[tokensText(time.tokens) || "—", costText(time.costUsd || undefined)]
-              .filter(Boolean)
-              .join(" · ")}
+            {tokensText(time.tokens) || <span class="tf-none">not counted</span>}
+            {time.costUsd ? ` · ${costText(time.costUsd)}` : null}
           </span>
           {agent ? (
             <>
@@ -3520,7 +3526,7 @@ export function TaskFeedScreen(props: {
           runId={runId}
           pause={pause}
           canDecide={me.canDecide}
-          canOverride={me.canOverride === true && !pausedForEnvironment(run, pause.node)}
+          canOverride={me.canOverride === true && pause.overridable === true}
           canSkip={me.canSkip === true}
           notify={data.notify}
           onResumed={reload}

@@ -41,7 +41,7 @@ import { projectBoundRepos } from "../project-remote";
 import { projectHome, readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { runtimeAuthOf } from "./auth-service";
-import { GITHUB_API_ENV } from "./bundled";
+import { BUNDLED_CODE_HOST, GITHUB_API_ENV } from "./bundled";
 import { defaultPluginHost } from "./host-script";
 import { hostEntryOf, PluginProcess, permissionsOf } from "./process";
 import { pluginPartsOf } from "./record-view";
@@ -319,7 +319,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
 /** The source entry that runs the bundled GitHub plugin as a code host. */
 export const BUNDLED_GITHUB_ENTRY: PluginEntry = {
   kind: "plugin:github",
-  from: "builtin:github",
+  from: BUNDLED_CODE_HOST,
   options: {},
 };
 
