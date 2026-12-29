@@ -140,6 +140,8 @@ export interface DecisionRef {
   command: string;
   /** Of a question: its id (`OpenQuestion.id`), which the answer names. */
   question?: string;
+  /** Of a pause: a check failed, and the person may override it. */
+  overridable?: true;
 }
 
 /** One option of a question to the person. */

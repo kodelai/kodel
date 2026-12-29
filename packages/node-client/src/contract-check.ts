@@ -208,6 +208,7 @@ const decisionRefSchema = z.object({
   prompt: z.string(),
   command: z.string(),
   question: z.string().optional(),
+  overridable: z.literal(true).optional(),
 });
 
 /** A question a step asks the person (`OpenQuestion`, TASK-F8Y4): the agent's or the engine's. */

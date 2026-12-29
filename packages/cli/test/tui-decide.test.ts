@@ -86,6 +86,22 @@ const PAUSED = [
   "",
 ].join("\n");
 
+/** An agent's step whose check fails: the run pauses holding a failed check. */
+const CHECKED = [
+  "name: checked",
+  "nodes:",
+  "  - slug: write",
+  "    kind: agent",
+  "    prompt: write",
+  "    max_consecutive_failures: 1",
+  `    checks: [{ kind: command, command: "node -e \\"process.exit(1)\\"" }]`,
+  "  - { slug: fix, kind: agent, prompt: fix }",
+  "edges:",
+  "  - { from: write, to: fix, when: failed }",
+  "  - { from: fix, to: write }",
+  "",
+].join("\n");
+
 /** Two command branches that fail at once and pause their branches; an agent branch moves beside them. */
 const BESIDE = [
   "name: beside",
@@ -141,6 +157,7 @@ beforeEach(async () => {
     ["one", ONE],
     ["gates", GATES],
     ["paused", PAUSED],
+    ["checked", CHECKED],
     ["beside", BESIDE],
     ["gate-pause", GATE_PAUSE],
   ]) {
@@ -618,6 +635,24 @@ describe("task_dxn6 resume", () => {
     await paused.waitForRest(10_000);
     const m2 = await press(await modelOf(h, paused.runId), tools, "r");
     expect(m2.flow).toBeNull();
+  });
+
+  test("g10_only_a_pause_that_holds_a_failed_check_offers_an_override", async () => {
+    const h = host();
+    const overridable = async (runId: string) =>
+      (await modelOf(h, runId)).sessions
+        .find((s) => s.id === runId)
+        ?.decisions?.map((d) => [d.kind, d.node, d.overridable]);
+    // The command itself failed: there is no check to pass over.
+    const command = await start(h, "paused");
+    await command.completeStep("write", 1);
+    await command.waitForRest(10_000);
+    expect(await overridable(command.runId)).toEqual([["pause", "check", undefined]]);
+    const checked = await start(h, "checked", "again");
+    await checked.completeStep("write", 1);
+    await checked.waitForRest(10_000);
+    expect((await checked.state()).status).toBe("paused");
+    expect(await overridable(checked.runId)).toEqual([["pause", "write", true]]);
   });
 
   test("a paused branch beside a branch that moves is not decided by a key; the command is", async () => {
