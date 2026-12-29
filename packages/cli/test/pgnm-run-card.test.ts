@@ -92,7 +92,8 @@ test("pgnm_run_card_takes_the_files_once_with_the_same_answer", async () => {
   });
   snap.taken = 0;
   const before = await loadRunCard(source(unshared(run)), run.runId, NOW);
-  expect(snap.taken).toBe(3);
+  // The changes since the start, those since the gate, the freshness and what the approval ends with (G-04).
+  expect(snap.taken).toBe(4);
   snap.taken = 0;
   opened = 0;
   const after = await loadRunCard(source(run), run.runId, NOW);
